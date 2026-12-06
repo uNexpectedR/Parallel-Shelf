@@ -1,6 +1,7 @@
 #include "parallel_shelf_core_impl.h"
 #include "file_read.h"
 #include "page_render.h"
+#include "path_guard.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -36,15 +37,24 @@ std::string ParallelShelfCoreImpl::fetchDest(const std::string& id, const std::s
 {
     QString dest = parallelShelfFetchDest(QString::fromStdString(id),
                                          QString::fromStdString(ext));
-    if (dest.isEmpty() || dest.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dest))
+    if (dest.isEmpty() || dest.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dest)
+            || !parallelShelfAllowDiskWrite(dest))
         dest = parallelShelfFetchDest(QStringLiteral("book"), QStringLiteral("pdf"));
-    QDir().mkpath(QFileInfo(dest).absolutePath());
+    if (dest.isEmpty() || !parallelShelfAllowDiskWrite(dest))
+        return reply(false, QJsonValue(), QStringLiteral("Could not write the file."));
+    const QString parentDir = QFileInfo(dest).absolutePath();
+    if (!parallelShelfAllowMkdir(parentDir))
+        return reply(false, QJsonValue(), QStringLiteral("Could not write the file."));
+    QDir().mkpath(parentDir);
     return reply(true, QJsonValue(dest), QString());
 }
 
 std::string ParallelShelfCoreImpl::fileSize(const std::string& path)
 {
-    const qint64 n = parallelShelfFileSize(QString::fromStdString(path));
+    const QString qpath = QString::fromStdString(path);
+    if (!parallelShelfAllowRead(qpath))
+        return reply(false, QJsonValue(), QStringLiteral("File not found."));
+    const qint64 n = parallelShelfFileSize(qpath);
     if (n < 0)
         return reply(false, QJsonValue(), QStringLiteral("File not found."));
     return reply(true, QJsonValue(static_cast<double>(n)), QString());
@@ -52,7 +62,10 @@ std::string ParallelShelfCoreImpl::fileSize(const std::string& path)
 
 std::string ParallelShelfCoreImpl::readPiece(const std::string& path, int64_t offset, int64_t size)
 {
-    const QString piece = parallelShelfReadPiece(QString::fromStdString(path), offset, size);
+    const QString qpath = QString::fromStdString(path);
+    if (!parallelShelfAllowRead(qpath))
+        return reply(false, QJsonValue(QString()), QStringLiteral("Could not read the file."));
+    const QString piece = parallelShelfReadPiece(qpath, offset, size);
     if (piece.isEmpty() && size > 0)
         return reply(false, QJsonValue(QString()), QStringLiteral("Could not read the file."));
     return reply(true, QJsonValue(piece), QString());
@@ -60,24 +73,28 @@ std::string ParallelShelfCoreImpl::readPiece(const std::string& path, int64_t of
 
 std::string ParallelShelfCoreImpl::writePiece(const std::string& path, int64_t offset, const std::string& piece)
 {
+    const QString qpath = QString::fromStdString(path);
+    if (!parallelShelfAllowWrite(qpath))
+        return reply(false, QJsonValue(), QStringLiteral("Could not write the file."));
     const QString qpiece = QString::fromStdString(piece);
-    if (!parallelShelfWritePiece(QString::fromStdString(path), offset, qpiece))
+    if (!parallelShelfWritePiece(qpath, offset, qpiece))
         return reply(false, QJsonValue(), QStringLiteral("Could not write the file."));
     return reply(true, QJsonValue(static_cast<double>(offset + static_cast<qint64>(piece.size()))), QString());
 }
 
 std::string ParallelShelfCoreImpl::mkdir(const std::string& path)
 {
-    QString raw = QString::fromStdString(path);
-    QString dir;
-    if (raw.trimmed().isEmpty() || !raw.trimmed().startsWith(QLatin1Char('/')))
-        dir = parallelShelfCacheDir();
-    else
-        dir = parallelShelfMkdir(raw);
-    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir))
-        dir = parallelShelfCacheDir();
-    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir))
-        dir = parallelShelfPickDir(parallelShelfUnixHome());
+    const QString raw = QString::fromStdString(path);
+    QString dir = parallelShelfMkdir(raw);
+    if (dir.isEmpty() || !parallelShelfAllowMkdir(dir)) {
+        const QString fallback = parallelShelfCacheDir();
+        if (!fallback.isEmpty() && parallelShelfAllowMkdir(fallback))
+            dir = parallelShelfResolvePath(fallback);
+        else
+            dir.clear();
+    }
+    if (dir.isEmpty() || !parallelShelfAllowMkdir(dir))
+        return reply(false, QJsonValue(), QStringLiteral("Could not write the file."));
     QDir().mkpath(dir);
     return reply(true, QJsonValue(dir), QString());
 }
@@ -85,7 +102,7 @@ std::string ParallelShelfCoreImpl::mkdir(const std::string& path)
 std::string ParallelShelfCoreImpl::holdFile(const std::string& cid)
 {
     const QString path = parallelShelfHoldFile(QString::fromStdString(cid));
-    if (path.isEmpty() || path.at(0) != QLatin1Char('/'))
+    if (path.isEmpty() || path.at(0) != QLatin1Char('/') || !parallelShelfAllowDiskWrite(path))
         return reply(false, QJsonValue(), QStringLiteral("No hold path."));
     return reply(true, QJsonValue(path), QString());
 }
@@ -93,21 +110,34 @@ std::string ParallelShelfCoreImpl::holdFile(const std::string& cid)
 std::string ParallelShelfCoreImpl::writeHold(const std::string& cid, const std::string& path)
 {
     const QString qcid = QString::fromStdString(cid);
-    QString stored = QString::fromStdString(path);
-    if (!parallelShelfWriteHold(qcid, stored))
+    const QString qpath = QString::fromStdString(path);
+    if (!qpath.trimmed().isEmpty()) {
+        if (!parallelShelfAllowDiskRead(qpath))
+            return reply(false, QJsonValue(), QStringLiteral("Could not remember the hold."));
+    } else {
+        const QString defHold = parallelShelfHoldFile(qcid);
+        if (defHold.isEmpty() || !parallelShelfAllowDiskWrite(defHold))
+            return reply(false, QJsonValue(), QStringLiteral("Could not remember the hold."));
+    }
+    if (!parallelShelfWriteHold(qcid, qpath))
         return reply(false, QJsonValue(), QStringLiteral("Could not remember the hold."));
-    stored = parallelShelfReadHold(qcid);
+    QString stored = parallelShelfReadHold(qcid);
+    if (stored.isEmpty() && !qpath.trimmed().isEmpty() && parallelShelfAllowDiskRead(qpath))
+        stored = parallelShelfResolvePath(qpath);
+    if (stored.isEmpty()) {
+        const QString defHold = parallelShelfHoldFile(qcid);
+        if (!defHold.isEmpty() && parallelShelfAllowDiskWrite(defHold))
+            stored = defHold;
+    }
     if (stored.isEmpty())
-        stored = parallelShelfPath(QString::fromStdString(path));
-    if (stored.isEmpty())
-        stored = parallelShelfHoldFile(qcid);
+        return reply(false, QJsonValue(), QStringLiteral("Could not remember the hold."));
     return reply(true, QJsonValue(stored), QString());
 }
 
 std::string ParallelShelfCoreImpl::readHold(const std::string& cid)
 {
     const QString path = parallelShelfReadHold(QString::fromStdString(cid));
-    if (path.isEmpty() || path.at(0) != QLatin1Char('/'))
+    if (path.isEmpty() || path.at(0) != QLatin1Char('/') || !parallelShelfAllowDiskRead(path))
         return reply(false, QJsonValue(), QStringLiteral("No hold."));
     return reply(true, QJsonValue(path), QString());
 }
@@ -115,7 +145,10 @@ std::string ParallelShelfCoreImpl::readHold(const std::string& cid)
 std::string ParallelShelfCoreImpl::holdRead(const std::string& path, int64_t offset, int64_t size,
                                            const std::string& key)
 {
-    const QString piece = parallelShelfHoldRead(QString::fromStdString(path), offset, size,
+    const QString qpath = QString::fromStdString(path);
+    if (!parallelShelfAllowRead(qpath))
+        return reply(false, QJsonValue(QString()), QStringLiteral("Could not read the file."));
+    const QString piece = parallelShelfHoldRead(qpath, offset, size,
                                                QString::fromStdString(key));
     if (piece.isEmpty() && size > 0)
         return reply(false, QJsonValue(QString()), QStringLiteral("Could not read the file."));
@@ -124,18 +157,24 @@ std::string ParallelShelfCoreImpl::holdRead(const std::string& path, int64_t off
 
 std::string ParallelShelfCoreImpl::keepHold(const std::string& key, const std::string& cid)
 {
-    const QString path = parallelShelfKeepHold(QString::fromStdString(key),
-                                              QString::fromStdString(cid));
-    if (path.isEmpty() || path.at(0) != QLatin1Char('/'))
+    const QString qcid = QString::fromStdString(cid);
+    const QString target = parallelShelfHoldFile(qcid);
+    if (target.isEmpty() || !parallelShelfAllowDiskWrite(target))
+        return reply(false, QJsonValue(), QStringLiteral("Could not keep the hold."));
+    const QString path = parallelShelfKeepHold(QString::fromStdString(key), qcid);
+    if (path.isEmpty() || path.at(0) != QLatin1Char('/') || !parallelShelfAllowDiskWrite(path))
         return reply(false, QJsonValue(), QStringLiteral("Could not keep the hold."));
     return reply(true, QJsonValue(path), QString());
 }
 
 std::string ParallelShelfCoreImpl::stageShare(const std::string& path)
 {
-    const QString dest = parallelShelfStageShare(QString::fromStdString(path));
+    const QString qpath = QString::fromStdString(path);
+    if (!parallelShelfAllowDiskRead(qpath))
+        return reply(false, QJsonValue(), QStringLiteral("Could not copy the file."));
+    const QString dest = parallelShelfStageShare(qpath);
     if (dest.isEmpty() || dest.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dest)
-            || dest.contains(QLatin1String("/Downloads/")))
+            || dest.contains(QLatin1String("/Downloads/")) || !parallelShelfAllowDiskWrite(dest))
         return reply(false, QJsonValue(), QStringLiteral("Could not copy the file."));
     return reply(true, QJsonValue(dest), QString());
 }
@@ -144,6 +183,8 @@ std::string ParallelShelfCoreImpl::rememberSource(const std::string& cid, const 
 {
     const QString qcid = QString::fromStdString(cid);
     const QString qpath = QString::fromStdString(path);
+    if (!qpath.trimmed().isEmpty() && !parallelShelfAllowDiskRead(qpath))
+        return reply(false, QJsonValue(), QStringLiteral("Could not remember the source."));
     if (!parallelShelfRememberSource(qcid, qpath))
         return reply(false, QJsonValue(), QStringLiteral("Could not remember the source."));
     const QString stored = parallelShelfReadSource(qcid);
@@ -153,7 +194,7 @@ std::string ParallelShelfCoreImpl::rememberSource(const std::string& cid, const 
 std::string ParallelShelfCoreImpl::readSource(const std::string& cid)
 {
     const QString path = parallelShelfReadSource(QString::fromStdString(cid));
-    if (path.isEmpty() || path.at(0) != QLatin1Char('/'))
+    if (path.isEmpty() || path.at(0) != QLatin1Char('/') || !parallelShelfAllowDiskRead(path))
         return reply(false, QJsonValue(), QStringLiteral("No source."));
     return reply(true, QJsonValue(path), QString());
 }
@@ -162,19 +203,24 @@ std::string ParallelShelfCoreImpl::copyFile(const std::string& src, const std::s
 {
     const QString from = QString::fromStdString(src);
     const QString to = QString::fromStdString(dest);
+    if (!parallelShelfAllowDiskRead(from) || !parallelShelfAllowDiskWrite(to))
+        return reply(false, QJsonValue(), QStringLiteral("Could not copy the file."));
     if (!parallelShelfCopyFile(from, to))
         return reply(false, QJsonValue(), QStringLiteral("Could not copy the file."));
-    return reply(true, QJsonValue(parallelShelfPath(to)), QString());
+    return reply(true, QJsonValue(parallelShelfResolvePath(to)), QString());
 }
 
 std::string ParallelShelfCoreImpl::renderPage(const std::string& cid, int64_t page, int64_t width,
                                              const std::string& dest)
 {
-    const QString path = parallelShelfRenderPage(QString::fromStdString(cid),
-                                                int(page), int(width),
-                                                QString::fromStdString(dest));
+    const QString qcid = QString::fromStdString(cid);
+    const QString qdest = QString::fromStdString(dest);
+    if (!qdest.trimmed().isEmpty() && !parallelShelfAllowDiskWrite(qdest))
+        return reply(false, QJsonValue(), QStringLiteral("pdftoppm could not be run."));
+    const QString path = parallelShelfRenderPage(qcid, int(page), int(width), qdest);
     if (path.isEmpty() || path.at(0) != QLatin1Char('/')
             || !path.endsWith(QLatin1String(".png"))
+            || !parallelShelfAllowDiskRead(path)
             || parallelShelfFileSize(path) < 32) {
         if (parallelShelfPdftoppmBin().isEmpty())
             return reply(false, QJsonValue(),

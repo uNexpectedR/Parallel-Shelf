@@ -1,6 +1,9 @@
 #pragma once
 
+#include "path_guard.h"
+
 #include <QByteArray>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -9,35 +12,9 @@
 #include <QJsonObject>
 #include <QMutex>
 #include <QMutexLocker>
-#include <QStandardPaths>
-#include <cstring>
-#include <QDateTime>
 #include <QString>
 #include <QStringList>
-
-#if defined(Q_OS_UNIX)
-#include <pwd.h>
-#include <unistd.h>
-#endif
-
-// QFile in the Logos host process (parallel_shelf_core), not in QmlSandbox.
-inline QString parallelShelfPath(const QString &raw)
-{
-    QString path = raw.trimmed();
-    if (path.startsWith(QLatin1String("file://"))) {
-        path = path.mid(7);
-        if (path.startsWith(QLatin1String("localhost/")))
-            path = path.mid(9);
-        if (!path.startsWith(QLatin1Char('/')))
-            path.prepend(QLatin1Char('/'));
-    }
-    return path;
-}
-
-inline bool parallelShelfIsMemory(const QString &path)
-{
-    return path.startsWith(QLatin1String("memory:"));
-}
+#include <cstring>
 
 inline QMutex &parallelShelfHoldLock()
 {
@@ -91,6 +68,8 @@ inline QString parallelShelfFromBytes(const QByteArray &bytes)
 
 inline qint64 parallelShelfFileSize(const QString &raw)
 {
+    if (!parallelShelfAllowRead(raw))
+        return -1;
     const QString path = parallelShelfPath(raw);
     if (parallelShelfIsMemory(path)) {
         QMutexLocker lock(&parallelShelfHoldLock());
@@ -99,7 +78,10 @@ inline qint64 parallelShelfFileSize(const QString &raw)
             return -1;
         return it.value().size();
     }
-    const QFileInfo info(path);
+    const QString resolved = parallelShelfResolvePath(raw);
+    if (resolved.isEmpty())
+        return -1;
+    const QFileInfo info(resolved);
     if (!info.isFile())
         return -1;
     return info.size();
@@ -109,6 +91,8 @@ inline QString parallelShelfReadPiece(const QString &raw, qint64 offset, qint64 
 {
     if (offset < 0 || size <= 0)
         return QString();
+    if (!parallelShelfAllowRead(raw))
+        return QString();
     const QString path = parallelShelfPath(raw);
     if (parallelShelfIsMemory(path)) {
         QMutexLocker lock(&parallelShelfHoldLock());
@@ -117,7 +101,10 @@ inline QString parallelShelfReadPiece(const QString &raw, qint64 offset, qint64 
             return QString();
         return parallelShelfFromBytes(it.value().mid(offset, size));
     }
-    QFile file(path);
+    const QString resolved = parallelShelfResolvePath(raw);
+    if (resolved.isEmpty())
+        return QString();
+    QFile file(resolved);
     if (!file.open(QIODevice::ReadOnly))
         return QString();
     if (!file.seek(offset))
@@ -125,34 +112,40 @@ inline QString parallelShelfReadPiece(const QString &raw, qint64 offset, qint64 
     return parallelShelfFromBytes(file.read(size));
 }
 
-inline bool parallelShelfIsGlobalTmp(const QString &dir);
-inline QString parallelShelfCacheDir();
-inline QString parallelShelfWorkDir();
-
 // Mirror of readPiece: downloadChunks → disk, the reverse of Share → uploadChunk.
 inline QString parallelShelfMkdir(const QString &raw)
 {
-    QString path = parallelShelfPath(raw);
-    QString dir = path;
-    if (path.isEmpty() || !path.startsWith(QLatin1Char('/')))
-        return parallelShelfCacheDir();
-    if (!path.endsWith(QLatin1Char('/'))) {
-        const QFileInfo info(path);
-        const QString name = info.fileName();
-        if (name.contains(QLatin1Char('.')))
-            dir = info.absolutePath();
+    const QString stripped = parallelShelfPath(raw);
+    QString dir;
+    if (!stripped.isEmpty() && !parallelShelfIsMemory(stripped)) {
+        QString resolved = parallelShelfResolvePath(raw);
+        if (!resolved.isEmpty()) {
+            if (!stripped.endsWith(QLatin1Char('/'))) {
+                const QFileInfo info(resolved);
+                const QString name = info.fileName();
+                if (name.contains(QLatin1Char('.')))
+                    resolved = info.absolutePath();
+            }
+            if (parallelShelfAllowMkdir(resolved))
+                dir = resolved;
+        }
     }
-    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir))
-        dir = parallelShelfCacheDir();
+    if (dir.isEmpty()) {
+        const QString fallback = parallelShelfCacheDir();
+        if (!fallback.isEmpty() && parallelShelfAllowMkdir(fallback))
+            dir = parallelShelfResolvePath(fallback);
+    }
+    if (dir.isEmpty() || !parallelShelfAllowMkdir(dir))
+        return QString();
     QDir().mkpath(dir);
-    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir))
-        return parallelShelfCacheDir();
     return dir;
 }
 
 inline bool parallelShelfWritePiece(const QString &raw, qint64 offset, const QString &piece)
 {
     if (offset < 0)
+        return false;
+    if (!parallelShelfAllowWrite(raw))
         return false;
     const QString path = parallelShelfPath(raw);
     const QByteArray bytes = parallelShelfToBytes(piece);
@@ -170,12 +163,17 @@ inline bool parallelShelfWritePiece(const QString &raw, qint64 offset, const QSt
         }
         return true;
     }
-    QDir().mkpath(QFileInfo(path).absolutePath());
+    const QString resolved = parallelShelfResolvePath(raw);
+    if (resolved.isEmpty() || !parallelShelfAllowDiskWrite(resolved))
+        return false;
+    const QString parentDir = QFileInfo(resolved).absolutePath();
+    if (!parallelShelfAllowMkdir(parentDir))
+        return false;
+    QDir().mkpath(parentDir);
     if (piece.isEmpty())
         return true;
-    QFile file(path);
+    QFile file(resolved);
     if (offset == 0) {
-        QDir().mkpath(QFileInfo(path).absolutePath());
         if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
             return false;
         return file.write(bytes) == bytes.size();
@@ -185,51 +183,6 @@ inline bool parallelShelfWritePiece(const QString &raw, qint64 offset, const QSt
     if (!file.seek(offset))
         return false;
     return file.write(bytes) == bytes.size();
-}
-
-// Mac Storage cannot write a file sitting in global /tmp. Skip that root
-// and keep looking; fetchDest must still return a path.
-inline bool parallelShelfIsGlobalTmp(const QString &dir)
-{
-    QString abs = QDir(dir).absolutePath();
-    while (abs.endsWith(QLatin1Char('/')) && abs.size() > 1)
-        abs.chop(1);
-    if (abs == QLatin1String("/tmp") || abs == QLatin1String("/private/tmp")
-            || abs == QLatin1String("/var/tmp") || abs == QLatin1String("/private/var/tmp"))
-        return true;
-    if (abs.startsWith(QLatin1String("/tmp/"))
-            || abs.startsWith(QLatin1String("/private/tmp/"))
-            || abs.startsWith(QLatin1String("/var/tmp/"))
-            || abs.startsWith(QLatin1String("/private/var/tmp/")))
-        return true;
-    return false;
-}
-
-inline QString parallelShelfJoinCache(const QString &root)
-{
-    if (root.trimmed().isEmpty())
-        return QString();
-    QString abs = QDir(root.trimmed()).absolutePath();
-    while (abs.endsWith(QLatin1Char('/')) && abs.size() > 1)
-        abs.chop(1);
-    if (abs.isEmpty())
-        return QString();
-    if (QFileInfo(abs).fileName() == QLatin1String("parallel-shelf"))
-        return abs;
-    return QDir(abs).filePath(QStringLiteral("parallel-shelf"));
-}
-
-inline QString parallelShelfTryRoot(const QString &root, bool skipGlobalTmp)
-{
-    if (root.trimmed().isEmpty())
-        return QString();
-    if (skipGlobalTmp && parallelShelfIsGlobalTmp(root))
-        return QString();
-    const QString dir = parallelShelfJoinCache(root);
-    if (dir.isEmpty())
-        return QString();
-    QDir().mkpath(dir);
-    return dir;
 }
 
 inline QString parallelShelfSafeId(const QString &raw)
@@ -263,90 +216,6 @@ inline QString parallelShelfSafeExt(const QString &raw)
     return ext;
 }
 
-inline bool parallelShelfCanWriteDir(const QString &dir)
-{
-    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir))
-        return false;
-    QDir().mkpath(dir);
-    if (!QFileInfo(dir).isDir())
-        return false;
-    const QString probe = QDir(dir).filePath(QStringLiteral(".ps-write"));
-    QFile file(probe);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        return false;
-    const bool ok = file.write("ok") == 2;
-    file.close();
-    QFile::remove(probe);
-    return ok;
-}
-
-inline QString parallelShelfPickDir(const QString &root)
-{
-    const QString dir = parallelShelfTryRoot(root, true);
-    if (parallelShelfCanWriteDir(dir))
-        return dir;
-    return QString();
-}
-
-// Mac Offscreen / a helper with HOME=/tmp still has a real account home.
-inline QString parallelShelfUnixHome()
-{
-    auto take = [](const QString &raw) {
-        QString p = raw.trimmed();
-        if (p.isEmpty() || p.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(p))
-            return QString();
-        return QDir(p).absolutePath();
-    };
-    const QString fromEnv = take(QString::fromLocal8Bit(qgetenv("HOME")));
-    if (!fromEnv.isEmpty())
-        return fromEnv;
-    const QString user = QString::fromLocal8Bit(qgetenv("USER"));
-    if (!user.isEmpty() && !user.contains(QLatin1Char('/'))) {
-        const QString mac = take(QStringLiteral("/Users/") + user);
-        if (!mac.isEmpty() && QFileInfo(mac).isDir())
-            return mac;
-        const QString lin = take(QStringLiteral("/home/") + user);
-        if (!lin.isEmpty() && QFileInfo(lin).isDir())
-            return lin;
-    }
-#if defined(Q_OS_UNIX)
-    struct passwd *pw = getpwuid(getuid());
-    if (pw && pw->pw_dir)
-        return take(QString::fromLocal8Bit(pw->pw_dir));
-#endif
-    return take(QDir::homePath());
-}
-
-inline QString parallelShelfCacheDir()
-{
-    const QString home = parallelShelfUnixHome();
-    const QString candidates[] = {
-        QStandardPaths::writableLocation(QStandardPaths::CacheLocation),
-        QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation),
-        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation),
-        QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation),
-        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation),
-        QStandardPaths::writableLocation(QStandardPaths::TempLocation),
-        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
-        QStandardPaths::writableLocation(QStandardPaths::HomeLocation),
-        home.isEmpty() ? QString() : QDir(home).filePath(QStringLiteral("Library/Caches")),
-        home.isEmpty() ? QString() : QDir(home).filePath(QStringLiteral("Library/Application Support")),
-        home.isEmpty() ? QString() : QDir(home).filePath(QStringLiteral(".cache")),
-        home.isEmpty() ? QString() : QDir(home).filePath(QStringLiteral(".local/share")),
-        home,
-        QDir::currentPath()
-    };
-    for (const QString &root : candidates) {
-        const QString dir = parallelShelfPickDir(root);
-        if (!dir.isEmpty())
-            return dir;
-    }
-    const QString fallback = parallelShelfJoinCache(home);
-    if (parallelShelfCanWriteDir(fallback))
-        return fallback;
-    return QString();
-}
-
 inline QString parallelShelfFetchDest(const QString &rawId, const QString &rawExt)
 {
     QString id = parallelShelfSafeId(rawId);
@@ -355,9 +224,14 @@ inline QString parallelShelfFetchDest(const QString &rawId, const QString &rawEx
         id = QStringLiteral("book");
     if (ext.isEmpty())
         ext = QStringLiteral("pdf");
-    QString dir = parallelShelfCacheDir();
+    const QString dir = parallelShelfCacheDir();
+    if (dir.isEmpty() || !parallelShelfAllowMkdir(dir))
+        return QString();
+    const QString dest = QDir(dir).filePath(QStringLiteral("parallel-shelf-%1.%2").arg(id, ext));
+    if (!parallelShelfAllowDiskWrite(dest))
+        return QString();
     QDir().mkpath(dir);
-    return QDir(dir).filePath(QStringLiteral("parallel-shelf-%1.%2").arg(id, ext));
+    return parallelShelfResolvePath(dest);
 }
 
 // Hold file named for the CID, next to a cid→path map the core process owns.
@@ -380,20 +254,26 @@ inline QString parallelShelfWorkIndex(const QString &name)
     QString dir = parallelShelfWorkDir();
     if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir))
         dir = parallelShelfCacheDir();
-    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/'))
+    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || !parallelShelfAllowMkdir(dir))
+        return QString();
+    const QString out = QDir(dir).filePath(name);
+    if (!parallelShelfAllowDiskWrite(out))
         return QString();
     QDir().mkpath(dir);
-    return QDir(dir).filePath(name);
+    return parallelShelfResolvePath(out);
 }
 
 inline void parallelShelfWriteIndex(const QString &indexPath, const QHash<QString, QString> &map)
 {
-    if (indexPath.isEmpty())
+    if (indexPath.isEmpty() || !parallelShelfAllowDiskWrite(indexPath))
+        return;
+    const QString resolved = parallelShelfResolvePath(indexPath);
+    if (resolved.isEmpty())
         return;
     QJsonObject obj;
     for (auto it = map.constBegin(); it != map.constEnd(); ++it)
         obj.insert(it.key(), it.value());
-    QFile index(indexPath);
+    QFile index(resolved);
     if (!index.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return;
     index.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
@@ -401,9 +281,12 @@ inline void parallelShelfWriteIndex(const QString &indexPath, const QHash<QStrin
 
 inline QString parallelShelfIndexLookup(const QString &indexPath, const QString &cid)
 {
-    if (indexPath.isEmpty() || cid.isEmpty())
+    if (indexPath.isEmpty() || cid.isEmpty() || !parallelShelfAllowDiskRead(indexPath))
         return QString();
-    QFile index(indexPath);
+    const QString resolved = parallelShelfResolvePath(indexPath);
+    if (resolved.isEmpty())
+        return QString();
+    QFile index(resolved);
     if (!index.open(QIODevice::ReadOnly))
         return QString();
     const QJsonObject map = QJsonDocument::fromJson(index.readAll()).object();
@@ -419,11 +302,15 @@ inline QString parallelShelfHoldFile(const QString &cid)
     if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir)
             || dir.contains(QLatin1String("/Downloads/")))
         dir = parallelShelfCacheDir();
-    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir))
+    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir)
+            || !parallelShelfAllowMkdir(dir))
+        return QString();
+    const QString dest = QDir(dir).filePath(QStringLiteral("parallel-shelf-hold-") + name
+                                            + QStringLiteral(".bin"));
+    if (!parallelShelfAllowDiskWrite(dest))
         return QString();
     QDir().mkpath(dir);
-    return QDir(dir).filePath(QStringLiteral("parallel-shelf-hold-") + name
-                             + QStringLiteral(".bin"));
+    return parallelShelfResolvePath(dest);
 }
 
 inline QString parallelShelfHoldsIndex(const QString &holdPath)
@@ -439,10 +326,19 @@ inline QString parallelShelfHoldsIndex(const QString &holdPath)
 inline bool parallelShelfWriteHold(const QString &rawCid, const QString &rawPath)
 {
     const QString cid = rawCid.trimmed();
-    QString path = parallelShelfPath(rawPath);
-    if (path.isEmpty())
+    if (cid.isEmpty())
+        return false;
+    QString path;
+    if (rawPath.trimmed().isEmpty()) {
         path = parallelShelfHoldFile(cid);
-    if (cid.isEmpty() || path.isEmpty() || path.at(0) != QLatin1Char('/'))
+        if (path.isEmpty() || !parallelShelfAllowDiskWrite(path))
+            return false;
+    } else {
+        if (!parallelShelfAllowDiskRead(rawPath))
+            return false;
+        path = parallelShelfResolvePath(rawPath);
+    }
+    if (path.isEmpty() || path.at(0) != QLatin1Char('/'))
         return false;
     {
         QMutexLocker lock(&parallelShelfHoldLock());
@@ -450,22 +346,32 @@ inline bool parallelShelfWriteHold(const QString &rawCid, const QString &rawPath
         parallelShelfWriteIndex(parallelShelfWorkIndex(QStringLiteral("parallel-shelf-holds.json")),
                                 parallelShelfHoldPaths());
     }
-    if (!parallelShelfIsGlobalTmp(path) && !path.contains(QLatin1String("/Downloads/"))) {
-        QDir().mkpath(QFileInfo(path).absolutePath());
-        QFile sidecar(path + QStringLiteral(".cid"));
-        if (sidecar.open(QIODevice::WriteOnly | QIODevice::Truncate))
-            sidecar.write(cid.toUtf8());
-        const QString indexPath = parallelShelfHoldsIndex(path);
-        if (!indexPath.isEmpty()) {
-            QJsonObject map;
-            QFile index(indexPath);
-            if (index.open(QIODevice::ReadOnly)) {
-                map = QJsonDocument::fromJson(index.readAll()).object();
-                index.close();
+    const QString sidecarPath = path + QStringLiteral(".cid");
+    if (parallelShelfAllowDiskWrite(sidecarPath)) {
+        const QString resolvedSidecar = parallelShelfResolvePath(sidecarPath);
+        if (!resolvedSidecar.isEmpty()) {
+            const QString parentDir = QFileInfo(resolvedSidecar).absolutePath();
+            if (parallelShelfAllowMkdir(parentDir)) {
+                QDir().mkpath(parentDir);
+                QFile sidecar(resolvedSidecar);
+                if (sidecar.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    sidecar.write(cid.toUtf8());
             }
-            map.insert(cid, path);
-            if (index.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                index.write(QJsonDocument(map).toJson(QJsonDocument::Compact));
+        }
+        const QString indexPath = parallelShelfHoldsIndex(path);
+        if (!indexPath.isEmpty() && parallelShelfAllowDiskWrite(indexPath)) {
+            const QString resolvedIndex = parallelShelfResolvePath(indexPath);
+            if (!resolvedIndex.isEmpty()) {
+                QJsonObject map;
+                QFile index(resolvedIndex);
+                if (index.open(QIODevice::ReadOnly)) {
+                    map = QJsonDocument::fromJson(index.readAll()).object();
+                    index.close();
+                }
+                map.insert(cid, path);
+                if (index.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    index.write(QJsonDocument(map).toJson(QJsonDocument::Compact));
+            }
         }
     }
     return true;
@@ -479,30 +385,40 @@ inline QString parallelShelfReadHold(const QString &rawCid)
     {
         QMutexLocker lock(&parallelShelfHoldLock());
         const QString got = parallelShelfPath(parallelShelfHoldPaths().value(cid));
-        if (!got.isEmpty() && got.at(0) == QLatin1Char('/'))
-            return got;
+        if (!got.isEmpty() && parallelShelfAllowDiskRead(got)) {
+            const QString resolved = parallelShelfResolvePath(got);
+            if (!resolved.isEmpty())
+                return resolved;
+        }
     }
     const QString fromWork = parallelShelfIndexLookup(
         parallelShelfWorkIndex(QStringLiteral("parallel-shelf-holds.json")), cid);
-    if (!fromWork.isEmpty() && fromWork.at(0) == QLatin1Char('/')) {
-        QMutexLocker lock(&parallelShelfHoldLock());
-        parallelShelfHoldPaths().insert(cid, fromWork);
-        return fromWork;
+    if (!fromWork.isEmpty() && parallelShelfAllowDiskRead(fromWork)) {
+        const QString resolved = parallelShelfResolvePath(fromWork);
+        if (!resolved.isEmpty()) {
+            QMutexLocker lock(&parallelShelfHoldLock());
+            parallelShelfHoldPaths().insert(cid, resolved);
+            return resolved;
+        }
     }
     const QString fallback = parallelShelfHoldFile(cid);
-    QString dir = fallback.isEmpty() ? parallelShelfCacheDir()
-                                     : QFileInfo(fallback).absolutePath();
+    const QString dir = fallback.isEmpty() ? parallelShelfCacheDir()
+                                           : QFileInfo(fallback).absolutePath();
     if (!dir.isEmpty() && dir.at(0) == QLatin1Char('/')) {
         const QString got = parallelShelfIndexLookup(
             QDir(dir).filePath(QStringLiteral("parallel-shelf-holds.json")), cid);
-        if (!got.isEmpty() && got.at(0) == QLatin1Char('/')) {
-            QMutexLocker lock(&parallelShelfHoldLock());
-            parallelShelfHoldPaths().insert(cid, got);
-            return got;
+        if (!got.isEmpty() && parallelShelfAllowDiskRead(got)) {
+            const QString resolved = parallelShelfResolvePath(got);
+            if (!resolved.isEmpty()) {
+                QMutexLocker lock(&parallelShelfHoldLock());
+                parallelShelfHoldPaths().insert(cid, resolved);
+                return resolved;
+            }
         }
     }
-    if (!fallback.isEmpty() && parallelShelfFileSize(fallback) > 0)
-        return fallback;
+    if (!fallback.isEmpty() && parallelShelfAllowDiskRead(fallback)
+            && parallelShelfFileSize(fallback) > 0)
+        return parallelShelfResolvePath(fallback);
     return QString();
 }
 
@@ -511,17 +427,23 @@ inline QString parallelShelfReadHold(const QString &rawCid)
 inline bool parallelShelfRememberSource(const QString &rawCid, const QString &rawPath)
 {
     const QString cid = rawCid.trimmed();
-    const QString path = parallelShelfPath(rawPath);
     if (cid.isEmpty())
+        return false;
+    if (rawPath.trimmed().isEmpty()) {
+        QMutexLocker lock(&parallelShelfHoldLock());
+        parallelShelfSourcePaths().remove(cid);
+        parallelShelfWriteIndex(parallelShelfWorkIndex(QStringLiteral("parallel-shelf-sources.json")),
+                                parallelShelfSourcePaths());
+        return true;
+    }
+    if (!parallelShelfAllowDiskRead(rawPath))
+        return false;
+    const QString resolved = parallelShelfResolvePath(rawPath);
+    if (resolved.isEmpty() || resolved.at(0) != QLatin1Char('/'))
         return false;
     {
         QMutexLocker lock(&parallelShelfHoldLock());
-        if (path.isEmpty())
-            parallelShelfSourcePaths().remove(cid);
-        else if (path.at(0) == QLatin1Char('/'))
-            parallelShelfSourcePaths().insert(cid, path);
-        else
-            return false;
+        parallelShelfSourcePaths().insert(cid, resolved);
         parallelShelfWriteIndex(parallelShelfWorkIndex(QStringLiteral("parallel-shelf-sources.json")),
                                 parallelShelfSourcePaths());
     }
@@ -536,15 +458,21 @@ inline QString parallelShelfReadSource(const QString &rawCid)
     {
         QMutexLocker lock(&parallelShelfHoldLock());
         const QString got = parallelShelfPath(parallelShelfSourcePaths().value(cid));
-        if (!got.isEmpty() && got.at(0) == QLatin1Char('/'))
-            return got;
+        if (!got.isEmpty() && parallelShelfAllowDiskRead(got)) {
+            const QString resolved = parallelShelfResolvePath(got);
+            if (!resolved.isEmpty())
+                return resolved;
+        }
     }
     const QString fromWork = parallelShelfIndexLookup(
         parallelShelfWorkIndex(QStringLiteral("parallel-shelf-sources.json")), cid);
-    if (!fromWork.isEmpty() && fromWork.at(0) == QLatin1Char('/')) {
-        QMutexLocker lock(&parallelShelfHoldLock());
-        parallelShelfSourcePaths().insert(cid, fromWork);
-        return fromWork;
+    if (!fromWork.isEmpty() && parallelShelfAllowDiskRead(fromWork)) {
+        const QString resolved = parallelShelfResolvePath(fromWork);
+        if (!resolved.isEmpty()) {
+            QMutexLocker lock(&parallelShelfHoldLock());
+            parallelShelfSourcePaths().insert(cid, resolved);
+            return resolved;
+        }
     }
     return QString();
 }
@@ -552,14 +480,19 @@ inline QString parallelShelfReadSource(const QString &rawCid)
 // 64 KiB QFile copy. Open/Download use this so the PDF does not ride QML IPC.
 inline bool parallelShelfCopyFile(const QString &rawSrc, const QString &rawDest)
 {
-    const QString src = parallelShelfPath(rawSrc);
-    const QString dest = parallelShelfPath(rawDest);
+    if (!parallelShelfAllowDiskRead(rawSrc) || !parallelShelfAllowDiskWrite(rawDest))
+        return false;
+    const QString src = parallelShelfResolvePath(rawSrc);
+    const QString dest = parallelShelfResolvePath(rawDest);
     if (src.isEmpty() || dest.isEmpty() || src.at(0) != QLatin1Char('/')
             || dest.at(0) != QLatin1Char('/'))
         return false;
     if (src == dest)
         return parallelShelfFileSize(src) > 0 || QFile(src).open(QIODevice::ReadOnly);
-    QDir().mkpath(QFileInfo(dest).absolutePath());
+    const QString parentDir = QFileInfo(dest).absolutePath();
+    if (!parallelShelfAllowMkdir(parentDir))
+        return false;
+    QDir().mkpath(parentDir);
     if (QFile::exists(dest) && dest != src)
         QFile::remove(dest);
     QFile in(src);
@@ -604,6 +537,8 @@ inline bool parallelShelfCopyFile(const QString &rawSrc, const QString &rawDest)
 inline QString parallelShelfHoldRead(const QString &raw, qint64 offset, qint64 size,
                                      const QString &key)
 {
+    if (!parallelShelfAllowRead(raw))
+        return QString();
     const QString piece = parallelShelfReadPiece(raw, offset, size);
     const QString k = key.trimmed();
     if (k.isEmpty() || piece.isEmpty())
@@ -633,6 +568,13 @@ inline QString parallelShelfKeepHold(const QString &key, const QString &rawCid)
     const QString cid = rawCid.trimmed();
     if (k.isEmpty() || cid.isEmpty())
         return QString();
+    const QString path = parallelShelfHoldFile(cid);
+    if (path.isEmpty() || path.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(path)
+            || !parallelShelfAllowDiskWrite(path))
+        return QString();
+    const QString resolved = parallelShelfResolvePath(path);
+    if (resolved.isEmpty() || !parallelShelfAllowDiskWrite(resolved))
+        return QString();
     QByteArray bytes;
     {
         QMutexLocker lock(&parallelShelfHoldLock());
@@ -640,73 +582,52 @@ inline QString parallelShelfKeepHold(const QString &key, const QString &rawCid)
         if (bytes.isEmpty())
             return QString();
     }
-    const QString path = parallelShelfHoldFile(cid);
-    if (path.isEmpty() || path.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(path))
+    const QString parentDir = QFileInfo(resolved).absolutePath();
+    if (!parallelShelfAllowMkdir(parentDir))
         return QString();
-    QDir().mkpath(QFileInfo(path).absolutePath());
-    QFile file(path);
+    QDir().mkpath(parentDir);
+    QFile file(resolved);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return QString();
     if (file.write(bytes) != bytes.size())
         return QString();
     file.close();
-    if (!parallelShelfWriteHold(cid, path))
+    if (!parallelShelfWriteHold(cid, resolved))
         return QString();
-    return path;
-}
-
-// Muster swarmWorkDir: instance persistence / AppData, never global /tmp
-// and never Cache (Mac wipes Cache across Basecamp restarts).
-inline QString parallelShelfWorkDir()
-{
-    const QString home = parallelShelfUnixHome();
-    const QString candidates[] = {
-        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation),
-        QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation),
-        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation),
-        QStandardPaths::writableLocation(QStandardPaths::CacheLocation),
-        QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation),
-        home.isEmpty() ? QString() : QDir(home).filePath(QStringLiteral("Library/Application Support")),
-        home.isEmpty() ? QString() : QDir(home).filePath(QStringLiteral(".local/share")),
-        home.isEmpty() ? QString() : QDir(home).filePath(QStringLiteral("Library/Caches")),
-        home.isEmpty() ? QString() : QDir(home).filePath(QStringLiteral(".cache")),
-        home,
-        QDir::currentPath()
-    };
-    for (const QString &root : candidates) {
-        const QString dir = parallelShelfPickDir(root);
-        if (!dir.isEmpty())
-            return dir;
-    }
-    return parallelShelfCacheDir();
+    return resolved;
 }
 
 // Muster sealFile: 64 KiB read of src into the work dir, then uploadUrl that
-// dest. Do not require QFileInfo::isFile() first — Mac TCC can make isFile()
-// lie while a ReadOnly open still works. Never write dest under ~/Downloads
-// or global /tmp: Storage cannot QFile-open those.
+// dest. Never write dest under ~/Downloads or global /tmp: Storage cannot
+// QFile-open those.
 inline QString parallelShelfStageShare(const QString &raw)
 {
-    const QString src = parallelShelfPath(raw);
+    if (!parallelShelfAllowDiskRead(raw))
+        return QString();
+    const QString src = parallelShelfResolvePath(raw);
     if (src.isEmpty() || src.at(0) != QLatin1Char('/'))
         return QString();
     QString dir = parallelShelfWorkDir();
     if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir)
-            || dir.contains(QLatin1String("/Downloads/")))
+            || dir.contains(QLatin1String("/Downloads/")) || !parallelShelfAllowMkdir(dir))
         dir = parallelShelfCacheDir();
     if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir)
-            || dir.contains(QLatin1String("/Downloads/")))
+            || dir.contains(QLatin1String("/Downloads/")) || !parallelShelfAllowMkdir(dir))
         return QString();
-    QDir().mkpath(dir);
     QString name = QFileInfo(src).fileName();
     name.replace(QLatin1Char('/'), QLatin1Char('_'));
     if (name.isEmpty())
         name = QStringLiteral("file.bin");
-    const QString dest = QDir(dir).filePath(
+    const QString rawDest = QDir(dir).filePath(
         QStringLiteral("parallel-shelf-stage-%1-%2")
             .arg(QString::number(QDateTime::currentMSecsSinceEpoch()), name));
-    if (dest.contains(QLatin1String("/Downloads/")) || parallelShelfIsGlobalTmp(dest))
+    if (rawDest.contains(QLatin1String("/Downloads/")) || parallelShelfIsGlobalTmp(rawDest)
+            || !parallelShelfAllowDiskWrite(rawDest))
         return QString();
+    const QString dest = parallelShelfResolvePath(rawDest);
+    if (dest.isEmpty() || !parallelShelfAllowDiskWrite(dest))
+        return QString();
+    QDir().mkpath(QFileInfo(dest).absolutePath());
     if (QFile::exists(dest))
         QFile::remove(dest);
     QFile in(src);

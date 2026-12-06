@@ -165,6 +165,12 @@ Item {
             else
                 others.push(w)
         }
+        // A book you shared that also comes back from the catalog history
+        // stands on Your Shelf only.
+        var mineCids = {}
+        for (i = 0; i < mine.length; i++)
+            if (mine[i] && mine[i].cid) mineCids[String(mine[i].cid)] = true
+        others = others.filter(function (o) { return !(o && o.cid && mineCids[String(o.cid)]) })
         shownMine = Catalog.byAddTime(Catalog.uniqueCid(mine))
         shownOthers = Catalog.byAddTime(Catalog.uniqueCid(others))
         shown = mine.concat(others)

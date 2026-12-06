@@ -60,7 +60,9 @@ Item {
     }
 
     property int loadTries: 0
-    property int maxLoadTries: 25
+    // 200 ms a try: 150 tries = 30 s, longer than one core render (12 s IPC
+    // timeout + copy). 25 (5 s) gave up while page 2 was still being drawn.
+    property int maxLoadTries: 150
     property bool loadExhausted: false
     property string imageSource: ""
     onFailTextChanged: {

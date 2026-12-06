@@ -287,7 +287,7 @@ Item {
                             }
                             property string coverSrc: ""
                             property int coverTries: 0
-                            property int maxCoverTries: 25
+                            property int maxCoverTries: 250  // 120 ms a try = 30 s
                             source: coverSrc
                             function armCover() {
                                 coverRetry.stop()

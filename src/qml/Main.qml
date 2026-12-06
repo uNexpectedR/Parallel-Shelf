@@ -573,15 +573,12 @@ Item {
             works: root.shownMine
             heading: "Your Shelf"
             emptyLine: root.mineEmptyLine()
-            anchors.left: parent.left
-            anchors.leftMargin: 18
-            anchors.right: root.narrow ? parent.right : undefined
-            anchors.rightMargin: 18
-            anchors.top: root.narrow ? search.bottom : parent.top
-            anchors.topMargin: root.narrow ? 12 : 148
-            anchors.bottom: root.narrow ? undefined : floor.top
-            width: (parent.width - 168) / 2
-            height: root.narrow ? Math.max(160, (floor.y - search.y - search.height - 32) / 2) : 0
+            // Plain geometry, no anchors: switching anchors on and off at
+            // runtime left stale sizes when the window crossed 700 px.
+            x: 18
+            y: root.narrow ? search.y + search.height + 12 : 148
+            width: root.narrow ? parent.width - 36 : (parent.width - 168) / 2
+            height: root.narrow ? Math.max(140, (floor.y - y - 20) / 2) : floor.y - y
             z: 2
         }
 
@@ -594,14 +591,10 @@ Item {
             works: root.shownOthers
             heading: "Parallel Shelf"
             emptyLine: root.othersEmptyLine()
-            anchors.right: parent.right
-            anchors.rightMargin: 18
-            anchors.left: root.narrow ? parent.left : undefined
-            anchors.leftMargin: 18
-            anchors.top: root.narrow ? leftCase.bottom : parent.top
-            anchors.topMargin: root.narrow ? 8 : 148
-            anchors.bottom: floor.top
-            width: (parent.width - 168) / 2
+            x: parent.width - 18 - width
+            y: root.narrow ? leftCase.y + leftCase.height + 8 : 148
+            width: leftCase.width
+            height: floor.y - y - (root.narrow ? 12 : 0)
             z: 2
         }
 
@@ -710,12 +703,8 @@ Item {
             id: add
             objectName: "shelf.add"
             z: 9
-            anchors.right: root.narrow ? undefined : parent.right
-            anchors.left: root.narrow ? parent.left : undefined
-            anchors.leftMargin: 18
-            anchors.top: root.narrow ? heading.bottom : parent.top
-            anchors.topMargin: root.narrow ? 8 : 16
-            anchors.rightMargin: 18
+            x: root.narrow ? 18 : parent.width - 18 - width
+            y: root.narrow ? heading.y + heading.height + 8 : 16
             pal: root.roomPal
             primary: true
             text: "Add to the shelf"
@@ -732,8 +721,7 @@ Item {
             anchors.top: parent.top
             anchors.topMargin: 12
             anchors.leftMargin: 18
-            anchors.right: root.narrow ? parent.right : add.left
-            anchors.rightMargin: root.narrow ? 18 : 12
+            width: root.narrow ? parent.width - 36 : add.x - 12 - 18
             spacing: 12
 
             Image {
@@ -779,11 +767,9 @@ Item {
             id: noticeText
             objectName: "shelf.notice"
             z: 9
-            anchors.left: heading.left
-            anchors.top: root.narrow ? add.bottom : heading.bottom
-            anchors.topMargin: root.narrow ? 6 : 2
-            anchors.right: root.narrow ? parent.right : add.left
-            anchors.rightMargin: root.narrow ? 18 : 0
+            x: 18
+            y: root.narrow ? add.y + add.height + 6 : heading.y + heading.height + 2
+            width: root.narrow ? parent.width - 36 : add.x - 18
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
             color: "#f5fbff"
@@ -801,8 +787,7 @@ Item {
             z: 9
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.top: root.narrow ? (noticeText.visible ? noticeText.bottom : add.bottom) : parent.top
-            anchors.topMargin: root.narrow ? 10 : 96
+            y: root.narrow ? (noticeText.visible ? noticeText.y + noticeText.height : add.y + add.height) + 10 : 96
             anchors.leftMargin: 18
             anchors.rightMargin: 18
             pal: root.roomPal

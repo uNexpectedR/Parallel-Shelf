@@ -1,4 +1,5 @@
 import QtQuick 2.15
+import QtCore
 import "catalog.js" as Catalog
 
 // The "Add to the shelf" form.
@@ -14,12 +15,26 @@ Rectangle {
     property string note: ""
     property string chosen: ""
 
+    // Tests (e.g. offscreen qmltestrunner) can set this true to open the
+    // custom Browse/Picker fallback directly instead of a native FileDialog.
+    property bool useFallbackPicker: false
+    property var nativeDialog: null
+    property string nativeDialogQml: (
+        'import QtQuick.Dialogs; FileDialog { ' +
+        'title: "Choose a book or audiobook"; ' +
+        'nameFilters: [' +
+        '"Books and audiobooks (*.txt *.md *.pdf *.mp3 *.m4a *.ogg)", ' +
+        '"Books (*.txt *.md *.pdf)", ' +
+        '"Audiobooks (*.mp3 *.m4a *.ogg)"' +
+        '] }'
+    )
+
     signal share(string title, string author, string source)
     signal cancel()
     signal pickRequested()
 
-    // The picker is a list in this panel. Native FileDialog attaches to
-    // Basecamp's hidden Offscreen window.
+    // Fallback in-view picker (Browse.qml -> Picker.qml), used only if a
+    // Basecamp build refuses QtQuick.Dialogs or when useFallbackPicker is set.
     readonly property bool hasDialog: dialog.status === Loader.Ready
     readonly property bool picking: dialog.item && dialog.item.picking
     readonly property bool listsInView: dialog.source.toString().indexOf("Browse.qml") >= 0
@@ -32,6 +47,11 @@ Rectangle {
     readonly property var picker: dialog.item
     readonly property string pickerHere: dialog.item ? dialog.item.here : ""
 
+    onVisibleChanged: {
+        if (!visible) panel.closeNativeDialog()
+    }
+    Component.onDestruction: panel.closeNativeDialog()
+
     function reset() {
         titleField.text = ""
         authorField.text = ""
@@ -41,10 +61,103 @@ Rectangle {
     }
 
     function setSource(url) {
-        chosen = url
         var path = Catalog.pathOf(url)
+        chosen = path || String(url || "")
         if (path) pathField.text = path
         note = ""
+    }
+
+    function folderUrlOf(raw) {
+        if (raw === null || raw === undefined) return ""
+        var s = String(raw).replace(/^\s+|\s+$/g, "")
+        if (!s) return ""
+        if (s.indexOf("file:") === 0)
+            return Catalog.pathOf(s) ? raw : ""
+        if (s.charAt(0) === "/")
+            return "file://" + encodeURI(s).replace(/#/g, "%23").replace(/\?/g, "%3F")
+        return ""
+    }
+
+    // Native dialog starting folder: Downloads, falling back to home.
+    function defaultFolderUrl() {
+        var u = ""
+        try {
+            u = panel.folderUrlOf(StandardPaths.writableLocation(StandardPaths.DownloadLocation))
+        } catch (e1) {
+            u = ""
+        }
+        if (u) return u
+        try {
+            u = panel.folderUrlOf(StandardPaths.writableLocation(StandardPaths.HomeLocation))
+        } catch (e2) {
+            u = ""
+        }
+        if (u) return u
+        return panel.folderUrlOf(panel.homeDir)
+    }
+
+    function closeNativeDialog() {
+        var dlg = panel.nativeDialog
+        panel.nativeDialog = null
+        if (!dlg) return
+        try {
+            if (typeof dlg.close === "function") dlg.close()
+        } catch (e1) {
+        }
+        try {
+            dlg.destroy()
+        } catch (e2) {
+        }
+    }
+
+    function openNativeDialog() {
+        if (panel.nativeDialog) {
+            try {
+                if (panel.nativeDialog.visible) return true
+            } catch (e0) {
+            }
+            panel.closeNativeDialog()
+        }
+        try {
+            var dlg = Qt.createQmlObject(
+                panel.nativeDialogQml,
+                panel,
+                "shelfFileOpen"
+            )
+            if (!dlg) return false
+            var folder = panel.defaultFolderUrl()
+            if (folder) dlg.currentFolder = folder
+            var finished = false
+            function cleanup() {
+                if (panel.nativeDialog === dlg) panel.nativeDialog = null
+                try {
+                    if (typeof dlg.close === "function") dlg.close()
+                } catch (e1) {
+                }
+                try {
+                    dlg.destroy()
+                } catch (e2) {
+                }
+            }
+            dlg.accepted.connect(function () {
+                if (finished || panel.nativeDialog !== dlg) return
+                finished = true
+                var picked = Catalog.pathOf(dlg.selectedFile)
+                if (picked) panel.setSource(picked)
+                cleanup()
+            })
+            dlg.rejected.connect(function () {
+                if (finished || panel.nativeDialog !== dlg) return
+                finished = true
+                cleanup()
+            })
+            panel.nativeDialog = dlg
+            dlg.open()
+            return true
+        } catch (err) {
+            panel.closeNativeDialog()
+            return false
+        }
     }
 
     function startDir() {
@@ -75,6 +188,8 @@ Rectangle {
     }
 
     function chooseFile() {
+        if (!panel.useFallbackPicker && panel.openNativeDialog())
+            return
         if (panel.hasDialog) {
             panel.openPicker()
             return

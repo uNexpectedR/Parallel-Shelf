@@ -2074,8 +2074,10 @@ Item {
             var ana = install()
             running(ana)
             ana.shelf.adding = true
+            ana.shelf.uploadPanel.useFallbackPicker = true
             wait(80)
             verify(ana.shelf.uploadPanel.chooseButton.visible)
+            compare(ana.shelf.uploadPanel.chooseButton.objectName, "shelf.add.choose")
             mouseClick(ana.shelf.uploadPanel.chooseButton)
             wait(80)
             compare(ana.basecamp.pickFileCalled, false)
@@ -2088,6 +2090,7 @@ Item {
             running(ana)
             var book = dir + "/farewell-to-westphalia-foss-edition.pdf"
             ana.shelf.adding = true
+            ana.shelf.uploadPanel.useFallbackPicker = true
             wait(80)
             ana.shelf.uploadPanel.setSource(book)
             compare(ana.shelf.uploadPanel.pathInput.text, book)
@@ -2101,6 +2104,68 @@ Item {
                 }, 3000, "the PDF is in the list and can be chosen")
                 compare(ana.shelf.uploadPanel.pathInput.text, book)
             }
+        }
+
+        function test_choose_file_native_dialog_and_fallback() {
+            var ana = install()
+            running(ana)
+            ana.shelf.adding = true
+            wait(80)
+            compare(ana.shelf.uploadPanel.useFallbackPicker, false)
+            compare(ana.shelf.uploadPanel.chooseButton.objectName, "shelf.add.choose")
+            var defaultFolder = String(ana.shelf.uploadPanel.defaultFolderUrl())
+            verify(defaultFolder.indexOf("file://") === 0, "defaultFolderUrl resolves Downloads or home")
+
+            ana.shelf.uploadPanel.setSource("/tmp/keep-on-cancel.pdf")
+            mouseClick(ana.shelf.uploadPanel.chooseButton)
+            wait(80)
+            if (ana.shelf.uploadPanel.nativeDialog) {
+                var dlg = ana.shelf.uploadPanel.nativeDialog
+                compare(ana.shelf.uploadPanel.picking, false, "native dialog skips custom picker")
+                compare(dlg.title, "Choose a book or audiobook")
+                compare(dlg.nameFilters.length, 3)
+                var allFilter = String(dlg.nameFilters[0])
+                var bookFilter = String(dlg.nameFilters[1])
+                var audioFilter = String(dlg.nameFilters[2])
+                verify(allFilter.indexOf("*.txt") >= 0 && allFilter.indexOf("*.md") >= 0
+                       && allFilter.indexOf("*.pdf") >= 0 && allFilter.indexOf("*.mp3") >= 0
+                       && allFilter.indexOf("*.m4a") >= 0 && allFilter.indexOf("*.ogg") >= 0)
+                verify(bookFilter.indexOf("*.txt") >= 0 && bookFilter.indexOf("*.md") >= 0
+                       && bookFilter.indexOf("*.pdf") >= 0 && bookFilter.indexOf("*.mp3") < 0)
+                verify(audioFilter.indexOf("*.mp3") >= 0 && audioFilter.indexOf("*.m4a") >= 0
+                       && audioFilter.indexOf("*.ogg") >= 0 && audioFilter.indexOf("*.pdf") < 0)
+                verify(String(dlg.currentFolder).indexOf("file://") === 0)
+
+                // Cancel leaves the path field untouched.
+                dlg.rejected()
+                compare(ana.shelf.uploadPanel.nativeDialog, null)
+                compare(ana.shelf.uploadPanel.pathInput.text, "/tmp/keep-on-cancel.pdf")
+
+                // Accept decodes file:// URL and percent-escapes into the path field.
+                wait(40)
+                ana.shelf.uploadPanel.chooseFile()
+                var dlg2 = ana.shelf.uploadPanel.nativeDialog
+                verify(dlg2 !== null)
+                dlg2.selectedFile = "file:///tmp/parallel-shelf-tests/My%20Book%20%231.pdf"
+                dlg2.accepted()
+                compare(ana.shelf.uploadPanel.nativeDialog, null)
+                compare(ana.shelf.uploadPanel.pathInput.text, "/tmp/parallel-shelf-tests/My Book #1.pdf")
+                compare(ana.shelf.uploadPanel.chosen, "/tmp/parallel-shelf-tests/My Book #1.pdf")
+            } else if (ana.shelf.uploadPanel.hasDialog) {
+                verify(ana.shelf.uploadPanel.picking, "falls back to custom picker when QtQuick.Dialogs is missing")
+            }
+
+            // If a Basecamp build refuses the QtQuick.Dialogs import, Choose file falls back to the custom picker.
+            var blocked = install()
+            running(blocked)
+            blocked.shelf.adding = true
+            blocked.shelf.uploadPanel.nativeDialogQml = 'import No.Such.BlockedModule 1.0; Item {}'
+            wait(80)
+            mouseClick(blocked.shelf.uploadPanel.chooseButton)
+            wait(80)
+            compare(blocked.shelf.uploadPanel.nativeDialog, null)
+            if (blocked.shelf.uploadPanel.hasDialog)
+                verify(blocked.shelf.uploadPanel.picking, "refused import falls back to custom picker")
         }
 
         function test_the_path_field_keeps_the_full_file_name() {

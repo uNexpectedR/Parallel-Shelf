@@ -90,8 +90,11 @@ Item {
     property bool deliveryStartPending: false
     property bool deliverySubscribed: false
     property bool deliveryHistoryReceived: false
-    property int historyFallbackMs: 3000
+    property int historyFallbackMs: 2000
     property string lastDeliveryError: ""
+    property int deliveryProbeTries: 0
+    property int deliveryProbeMax: 40
+    property bool deliveryProbeBusy: false
     property int storePeer: 0
     readonly property int seenCap: 2000
     property var seenMessages: ({})
@@ -158,11 +161,17 @@ Item {
     property int catalogChunkGen: 0
     property int catalogChunkTimeoutMs: 30000
 
+    // The logos.dev store nodes, copied from logos-delivery
+    // logos_delivery/waku/factory/networks_config.nim, LogosDevConf.storeNodes,
+    // at the revision Delivery 0.4.0 pins (686d3b78). The peer ids change when
+    // the fleet is redeployed: copy them again on every Delivery bump.
     readonly property var storePeers: [
-        "/dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby",
-        "/dns4/delivery-02.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmMK7PYygBtKUQ8EHp7EfaD3bCEsJrkFooK8RQ2PVpJprH",
-        "/dns4/delivery-01.gc-us-central1-a.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAm4S1JYkuzDKLKQvwgAhZKs9otxXqt8SCGtB4hoJP1S397",
-        "/dns4/delivery-02.gc-us-central1-a.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAm8Y9kgBNtjxvCnf1X6gnZJW5EGE4UwwCL3CCm55TwqBiH"
+        "/dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmQabBHENv6kgCHAT8Cic517WQqE6RRtrmKVRCDVfazVNj",
+        "/dns4/delivery-02.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmHCgyhHbfhoSdWcsU1ka7Dpx9ZEXfi2qDqSGL2RwnNv4t",
+        "/dns4/delivery-01.gc-us-central1-a.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAkwEoBh8ALMQDQbK2augCbpc4Ex8mt4e2JWpP9xnSPetoi",
+        "/dns4/delivery-02.gc-us-central1-a.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAm9FDUrL2iGDsEFYntjLAFrZEoENgEYjHvPvM14acFCZ3Z",
+        "/dns4/delivery-01.ac-cn-hongkong-c.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmGrh92YTu2UpCHeY8tWAfUhwCkzt48zcX2jjrimQrbEbq",
+        "/dns4/delivery-02.ac-cn-hongkong-c.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAm4e3iRT5XumvXDGy2Xa2XybTJsLtqkTiEQacjs2zq661K"
     ]
 
     Settings {
@@ -182,6 +191,7 @@ Item {
     Timer { id: giveUp; interval: 25000; onTriggered: lib.stopWaiting() }
     Timer { id: storageStartPoll; interval: 1000; repeat: true; onTriggered: lib.pollStorageStart() }
     Timer { id: deliveryRetry; interval: 1500; onTriggered: lib.startDelivery() }
+    Timer { id: deliveryProbe; interval: 1500; repeat: true; onTriggered: lib.probeDelivery() }
     Timer { id: historyFallback; interval: lib.historyFallbackMs; repeat: false; onTriggered: lib.onHistoryFallback() }
     Timer { id: catalogChunkWatch; interval: lib.catalogChunkTimeoutMs; repeat: false; onTriggered: lib.catalogChunkTimedOut() }
     Timer { id: jobWatch; interval: 60000; onTriggered: lib.jobTimedOut() }
@@ -450,7 +460,7 @@ Item {
 
     function stopWaiting() {
         if (storageState === "starting") storageState = "down"
-        if (deliveryState === "starting") deliveryState = "down"
+        if (deliveryState === "starting" && !deliveryStartPending) deliveryState = "down"
     }
 
     // ---- Logos Storage ----------------------------------------------------
@@ -957,43 +967,49 @@ Item {
         if (idx >= 0) fetchedCatalogOrder.splice(idx, 1)
     }
 
+    // Delivery 0.4.0: createNode is synchronous; start() only dispatches and
+    // reports through nodeStarted. The node is shared by every app, so
+    // createNode may answer "already initialized" and start() "already
+    // running" or "a start is in progress". All of those mean "wait": the
+    // probe below asks subscribe() until it stops saying "not started".
     function startDelivery() {
         if (deliveryState === "running") return
         deliverySubscribed = false
-        deliveryStartPending = false
         deliveryHistoryReceived = false
         historyFallback.stop()
-        function dispatchStart() {
-            deliveryStartPending = true
-            call("delivery_module", "start", [], function (started) {
-                if (deliveryState === "running") return
-                if (started.ok) return // wait for nodeStarted event
-                deliveryStartPending = false
-                if (Catalog.alreadyDone(started.error)) {
-                    onDeliveryStarted()
-                    return
-                }
-                deliveryFailed("start", started.error)
-            })
-        }
+        deliveryState = "starting"
         call("delivery_module", "createNode",
              ['{"mode":"Edge","preset":"logos.dev","messagingOverrides":{"backfillEnabled":true}}'],
              function (created) {
-            if (created.ok) {
-                dispatchStart()
-                return
-            }
-            if (!Catalog.alreadyDone(created.error))
+            if (!created.ok && !Catalog.alreadyDone(created.error))
                 return deliveryFailed("createNode", created.error)
-            call("delivery_module", "getConnectionStatus", [], function (status) {
-                var s = status && status.ok ? String(status.value || "") : ""
-                if (s === "Connected" || s === "PartiallyConnected") {
-                    onDeliveryStarted()
+            deliveryStartPending = true
+            call("delivery_module", "start", [], function (started) {
+                if (deliveryState === "running") return
+                if (started.ok || Catalog.alreadyDone(started.error)
+                        || Catalog.startInProgress(started.error)) {
+                    startDeliveryProbe()
                     return
                 }
-                dispatchStart()
+                deliveryStartPending = false
+                deliveryFailed("start", started.error)
             })
         })
+    }
+
+    function startDeliveryProbe() {
+        deliveryProbeTries = 0
+        deliveryProbe.restart()
+    }
+
+    function probeDelivery() {
+        if (deliveryState === "running" || deliverySubscribed || deliveryProbeBusy) return
+        if (++deliveryProbeTries > deliveryProbeMax) {
+            deliveryProbe.stop()
+            deliveryStartPending = false
+            return deliveryFailed("start", "the node did not start in time")
+        }
+        subscribeCatalog()
     }
 
     function onNodeStarted(data) {
@@ -1016,6 +1032,7 @@ Item {
         if (ok) {
             onDeliveryStarted()
         } else {
+            deliveryProbe.stop()
             deliveryFailed("nodeStarted", msg || "node failed to start")
         }
     }
@@ -1044,25 +1061,35 @@ Item {
     }
 
     function onDeliveryStarted() {
-        deliveryStartPending = false
-        if (deliveryState === "running" || deliverySubscribed) return
-        deliverySubscribed = true
+        subscribeCatalog()
+    }
+
+    function subscribeCatalog() {
+        if (deliveryState === "running" || deliverySubscribed || deliveryProbeBusy) return
+        deliveryProbeBusy = true
         call("delivery_module", "subscribe", [Catalog.TOPIC], function (subscribed) {
+            deliveryProbeBusy = false
+            if (deliveryState === "running" || deliverySubscribed) return
             if (!subscribed.ok && !Catalog.alreadyDone(subscribed.error)) {
-                deliverySubscribed = false
+                if (Catalog.notStartedYet(subscribed.error) && deliveryStartPending) {
+                    if (!deliveryProbe.running) startDeliveryProbe()
+                    return
+                }
                 return deliveryFailed("subscribe", subscribed.error)
             }
+            deliveryProbe.stop()
+            deliveryStartPending = false
+            deliverySubscribed = true
+            deliveryTries = 0
             deliveryState = "running"
             storePeer = 0
-            if (!deliveryHistoryReceived)
-                historyFallback.restart()
+            historyFallback.restart()
             announce()
         })
     }
 
     function onHistoryFallback() {
-        if (deliveryState !== "running" || deliveryHistoryReceived) return
-        log("delivery backfill returned nothing; falling back to storeQuery")
+        if (deliveryState !== "running") return
         readHistory()
     }
 
@@ -1089,7 +1116,6 @@ Item {
         if (topic && topic !== Catalog.TOPIC) return
         if (source === "history") {
             deliveryHistoryReceived = true
-            historyFallback.stop()
         }
         if (hash) {
             if (seenMessages[hash]) return
@@ -1325,6 +1351,24 @@ Item {
         var path = paintPathOf(cid && lastShareFile && lastShareFile[cid])
         if (path) return "file://" + path
         return ""
+    }
+
+    // Called once the hold file is on disk (Main.qml persistHold): Open and
+    // Download read that file from then on, so the whole-file copies kept in
+    // this QML process can go.
+    function dropCachedBytes(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return
+        var k
+        var next = {}
+        for (k in lastShare) if (k !== cid) next[k] = lastShare[k]
+        lastShare = next
+        if (lastShareCid === cid) lastShareBytes = ""
+        if (shareHold && shareHold[cid] !== undefined) {
+            var held = {}
+            for (k in shareHold) if (k !== cid) held[k] = shareHold[k]
+            shareHold = held
+        }
     }
 
     function lastShareOf(cid) {
@@ -3169,15 +3213,30 @@ Item {
                 catalogFailed(sent.error)
                 return
             }
-            commitCatalogPart(gen)
+            // Storage 3.1.0: uploadChunk is asynchronous and reports with
+            // storageUploadProgress. Wait for it before the next part or
+            // uploadFinalize, or the catalog can finalize short.
+            catalogChunkGen = gen
+            catalogChunkWatch.restart()
         }, 60000)
     }
 
     function catalogProgress(p) {
+        if (!catalogBusy || !catalogChunkGen) return
+        var gen = catalogChunkGen
+        catalogChunkGen = 0
+        catalogChunkWatch.stop()
         if (p.success === false) {
             catalogFailed(p.error || "A piece of the catalog did not upload.")
             return
         }
+        commitCatalogPart(gen)
+    }
+
+    function catalogChunkTimedOut() {
+        if (!catalogBusy || !catalogChunkGen) return
+        catalogChunkGen = 0
+        catalogFailed("Logos Storage did not confirm a piece of the catalog.")
     }
 
     function commitCatalogPart(gen) {
@@ -3225,6 +3284,8 @@ Item {
         catalogBusy = false
         catalogSession = ""
         catalogGen = 0
+        catalogChunkGen = 0
+        catalogChunkWatch.stop()
         if (sharing) {
             var title = draft.title
             endShare()

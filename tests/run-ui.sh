@@ -51,11 +51,7 @@ mkdir -p "$work/config" "$work/Downloads" "$work/Users/unexpectedr/Downloads"
 
 # Same size as the 2.2 MB proof PDF, with a NUL in the first piece and 381
 # /Type/Page tokens so Share/Open tests work without external store files.
-proof="/cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/internal/farewell-to-westphalia-foss-edition.pdf"
-if [ -f "$proof" ]; then
-  cp "$proof" "$work/farewell-to-westphalia-foss-edition.pdf"
-else
-  python3 -c '
+python3 -c '
 p = bytearray(2276462)
 p[0:9] = b"%PDF-1.4\n"
 p[819] = 0
@@ -63,7 +59,6 @@ pages = b"/Type/Page\n" * 381
 p[1024:1024+len(pages)] = pages
 open("/tmp/parallel-shelf-tests/farewell-to-westphalia-foss-edition.pdf", "wb").write(p)
 '
-fi
 cp "$work/farewell-to-westphalia-foss-edition.pdf" \
    "$work/Users/unexpectedr/Downloads/farewell-to-westphalia-foss-edition.pdf"
 
@@ -137,7 +132,3 @@ export QML_XHR_ALLOW_FILE_WRITE=1
 
 export QML_XHR_ALLOW_FILE_READ=1
 "$runner" -import "$repo/src/qml" -import "$repo/tests" -input "$here/ui" "$@"
-if [ -f /cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/media/open-0.48.0-page12.png ]; then
-  python3 "$here/png_ink.py" \
-    /cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/media/open-0.48.0-page12.png
-fi

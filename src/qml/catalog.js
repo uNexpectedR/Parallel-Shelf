@@ -795,6 +795,16 @@ function alreadyDone(error) {
     return s.indexOf("already") >= 0 || s.indexOf("exist") >= 0 || s.indexOf("running") >= 0
 }
 
+// Delivery 0.4.0: start() while another start of the shared node runs.
+function startInProgress(error) {
+    return String(error || "").toLowerCase().indexOf("in progress") >= 0
+}
+
+// Delivery 0.4.0: subscribe/send before the node has finished starting.
+function notStartedYet(error) {
+    return String(error || "").toLowerCase().indexOf("not started") >= 0
+}
+
 // Mac Storage 3.0.2 returns this from exists, downloadToUrl, downloadChunks
 // and downloadManifest when the node is already up. Never a fetch failure.
 function alreadyInitialized(error) {

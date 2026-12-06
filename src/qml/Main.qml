@@ -435,6 +435,9 @@ Item {
                         library.rememberHold(work.cid, holdPath)
                         library.dropCachedBytes(work.cid)
                     }
+                    // The first paint may have raced the hold: paint again now.
+                    if (root.isOpen(root.reading, work))
+                        root.paintCorePage(work, root.readerPanel ? root.readerPanel.page : 0)
                 }, staged)
             }
             root.paintCorePage(work, root.readerPanel ? root.readerPanel.page : 0)
@@ -584,7 +587,7 @@ Item {
             x: 18
             y: root.narrow ? search.y + search.height + 12 : 148
             width: root.narrow ? parent.width - 36 : (parent.width - 168) / 2
-            height: root.narrow ? Math.max(140, (floor.y - y - 20) / 2) : floor.y - y
+            height: root.narrow ? Math.max(0, (floor.y - y - 20) / 2) : Math.max(0, floor.y - y)
             z: 2
         }
 
@@ -600,7 +603,7 @@ Item {
             x: parent.width - 18 - width
             y: root.narrow ? leftCase.y + leftCase.height + 8 : 148
             width: leftCase.width
-            height: floor.y - y - (root.narrow ? 12 : 0)
+            height: Math.max(0, floor.y - y - (root.narrow ? 12 : 0))
             z: 2
         }
 

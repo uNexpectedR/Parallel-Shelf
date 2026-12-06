@@ -742,6 +742,10 @@ function readResultOnce(payload) {
 
 // The exact shape parallel_shelf_core's reply() writes, or null.
 function coreReply(value) {
+    var k
+    for (k = 0; k < 2 && typeof value === "string" && value.charAt(0) === '"'; k++) {
+        try { value = JSON.parse(value) } catch (e0) { return null }
+    }
     if (typeof value !== "string" || value.charAt(0) !== "{") return null
     var o
     try { o = JSON.parse(value) } catch (e) { return null }

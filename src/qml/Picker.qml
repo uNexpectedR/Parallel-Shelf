@@ -6,7 +6,9 @@ import QtQuick 2.15
 Item {
     id: box
 
-    property var pal
+    // Defaults until UploadPanel's Loader sets pal (ShelfButton reads pal.*).
+    property var pal: ({ white: "#fffcf7", line: "#d5cec0", ink: "#1c2321", mute: "#5c675f",
+                         teal: "#6a838b", tealDeep: "#4f686f", paperDeep: "#e7dfd0" })
     property bool picking: false
     property string here: ""
     property var entries: []

@@ -119,10 +119,12 @@
             # re-hashes it; a variant file under assets/ next to root assets
             # (icon + lidl) can never match, so the install is refused as
             # "modified or damaged". Keep the icon out of assets/ (metadata icon).
-            if tar -tzf "$work/pkg.lgx" | sed 's|^\./||' | grep -q '^assets/[^/]' \
-               && tar -tzf "$work/pkg.lgx" | sed 's|^\./||' | grep -qE '^variants/[^/]+/assets/[^/]+'; then
+            # List once to a file: grep -q on a pipe can SIGPIPE tar under pipefail.
+            tar -tzf "$work/pkg.lgx" | sed 's|^\./||' > "$work/members.txt"
+            if grep -q '^assets/[^/]' "$work/members.txt" \
+               && grep -qE '^variants/[^/]+/assets/[^/]+' "$work/members.txt"; then
               echo "lgx-check: variant files under assets/ collide with the package root assets:" >&2
-              tar -tzf "$work/pkg.lgx" | sed 's|^\./||' | grep -E '^variants/[^/]+/assets/' >&2
+              grep -E '^variants/[^/]+/assets/' "$work/members.txt" >&2
               exit 1
             fi
             lgx verify "$work/pkg.lgx"

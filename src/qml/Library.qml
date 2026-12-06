@@ -95,6 +95,7 @@ Item {
     property int deliveryProbeTries: 0
     property int deliveryProbeMax: 40
     property bool deliveryProbeBusy: false
+    property int deliveryStartGen: 0
     property int storePeer: 0
     readonly property int seenCap: 2000
     property var seenMessages: ({})
@@ -952,7 +953,7 @@ Item {
 
     function rememberFetchedCatalog(cid) {
         if (!cid || fetchedCatalogs[cid]) return
-        fetchedCatalogs[cid] = true
+        rememberFetchedCatalog(cid)
         fetchedCatalogOrder.push(cid)
         while (fetchedCatalogOrder.length > seenCap) {
             var oldest = fetchedCatalogOrder.shift()
@@ -978,14 +979,18 @@ Item {
         deliveryHistoryReceived = false
         historyFallback.stop()
         deliveryState = "starting"
+        deliveryProbe.stop()
+        deliveryStartPending = false
+        var startGen = ++deliveryStartGen
         call("delivery_module", "createNode",
              ['{"mode":"Edge","preset":"logos.dev","messagingOverrides":{"backfillEnabled":true}}'],
              function (created) {
+            if (startGen !== deliveryStartGen) return
             if (!created.ok && !Catalog.alreadyDone(created.error))
                 return deliveryFailed("createNode", created.error)
             deliveryStartPending = true
             call("delivery_module", "start", [], function (started) {
-                if (deliveryState === "running") return
+                if (startGen !== deliveryStartGen || deliveryState === "running") return
                 if (started.ok || Catalog.alreadyDone(started.error)
                         || Catalog.startInProgress(started.error)) {
                     startDeliveryProbe()
@@ -1003,7 +1008,7 @@ Item {
     }
 
     function probeDelivery() {
-        if (deliveryState === "running" || deliverySubscribed || deliveryProbeBusy) return
+        if (deliveryState !== "starting" || deliverySubscribed || deliveryProbeBusy) return
         if (++deliveryProbeTries > deliveryProbeMax) {
             deliveryProbe.stop()
             deliveryStartPending = false
@@ -1013,6 +1018,10 @@ Item {
     }
 
     function onNodeStarted(data) {
+        if (typeof data === "string") {
+            var unwrapped = Catalog.unwrapJson(data)
+            if (unwrapped !== null && unwrapped !== undefined) data = unwrapped
+        }
         var ok = false
         var msg = ""
         if (data && data.length !== undefined && typeof data !== "string") {
@@ -1027,17 +1036,22 @@ Item {
                 ok = data === true || String(data).toLowerCase() === "true"
             }
         }
-        if (!deliveryStartPending && deliveryState === "running") return
-        deliveryStartPending = false
+        if (deliveryState === "running") return
         if (ok) {
+            // Keep deliveryStartPending until subscribe succeeds: a probe
+            // subscribe already in flight may still answer "not started".
             onDeliveryStarted()
+            if (deliveryStartPending && !deliveryProbe.running) startDeliveryProbe()
         } else {
-            deliveryProbe.stop()
             deliveryFailed("nodeStarted", msg || "node failed to start")
         }
     }
 
     function onMessageError(data) {
+        if (typeof data === "string") {
+            var unwrapped = Catalog.unwrapJson(data)
+            if (unwrapped !== null && unwrapped !== undefined) data = unwrapped
+        }
         var hash = ""
         var kind = ""
         var err = ""
@@ -1094,6 +1108,9 @@ Item {
     }
 
     function deliveryFailed(step, why) {
+        deliveryProbe.stop()
+        deliveryStartPending = false
+        deliveryStartGen++
         log("delivery " + step + ": " + why)
         if (deliveryTries < 2) {
             deliveryTries++
@@ -1672,7 +1689,7 @@ Item {
                     queued = true
             }
             if (!queued) {
-                fetchedCatalogs[cid] = true
+                rememberFetchedCatalog(cid)
                 queue = [{ cid: cid, kind: "catalog", work: null, path: "",
                            limit: Catalog.CATALOG_BYTES_MAX,
                            deliveredAt: job.deliveredAt || 0 }].concat(queue)
@@ -2526,7 +2543,7 @@ Item {
                 return
             }
             catRec.tries++
-            delete fetchedCatalogs[catCid]
+            forgetFetchedCatalog(catCid)
             wantCatalog(catCid, catRec.deliveredAt)
             return
         }
@@ -2742,7 +2759,7 @@ Item {
             } else {
                 log("catalog " + done.cid + " could not be read: " + (why || "empty"))
                 if (done.cid) {
-                    delete fetchedCatalogs[done.cid]
+                    forgetFetchedCatalog(done.cid)
                     scheduleRetryCatalog(done.cid, done.deliveredAt)
                 }
             }
@@ -3207,6 +3224,9 @@ Item {
     function sendCatalogPart() {
         if (!catalogBusy || catalogPart >= catalogParts.length) return
         var gen = ++catalogGen
+        // Arm before the call: the progress event can beat the RPC answer.
+        catalogChunkGen = gen
+        catalogChunkWatch.restart()
         call("storage_module", "uploadChunk", [catalogSession, catalogParts[catalogPart]], function (sent) {
             if (gen !== catalogGen || !catalogBusy) return
             if (!sent.ok) {
@@ -3214,10 +3234,7 @@ Item {
                 return
             }
             // Storage 3.1.0: uploadChunk is asynchronous and reports with
-            // storageUploadProgress. Wait for it before the next part or
-            // uploadFinalize, or the catalog can finalize short.
-            catalogChunkGen = gen
-            catalogChunkWatch.restart()
+            // storageUploadProgress (armed above); commitCatalogPart waits.
         }, 60000)
     }
 
@@ -3264,7 +3281,7 @@ Item {
         catalogFailures = 0
         catalogBusy = false
         catalogGen = 0
-        fetchedCatalogs[cid] = true
+        rememberFetchedCatalog(cid)
         largestCatalog = Math.max(largestCatalog, catalogCount)
         saved.catalog = cid
         unannounced = cid

@@ -102,11 +102,7 @@ g++ -std=c++17 -fPIC -o "$work/render_page" \
   -I"$repo/core/src" \
   "$here/render_page.cpp" \
   $qt_core_gui_flags
-if [ -f "$proof" ]; then
-  "$work/render_page" "$proof"
-else
-  "$work/render_page"
-fi
+"$work/render_page"
 
 export QML2_IMPORT_PATH="$repo/src/qml:$repo/tests${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
 export QML_IMPORT_PATH="$QML2_IMPORT_PATH"

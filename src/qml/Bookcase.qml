@@ -276,6 +276,7 @@ Item {
                             asynchronous: false
                             cache: false
                             visible: status === Image.Ready
+                            readonly property bool useSandboxImages: !!(bay.app && bay.app.sandboxImagesActive)
                             property string coverRel: {
                                 var cid = card.modelData ? card.modelData.cid : ""
                                 var key = Catalog.holdName(cid)
@@ -286,12 +287,55 @@ Item {
                                 return "page-" + key + "-0.png"
                             }
                             property string coverSrc: ""
+                            property string coverSandboxUrl: ""
+                            property int coverGen: 0
+                            property bool coverDestroyed: false
                             property int coverTries: 0
                             property int maxCoverTries: 250  // 120 ms a try = 30 s
                             source: coverSrc
+                            function releaseCoverSandbox() {
+                                var prev = coverArt.coverSandboxUrl
+                                coverArt.coverSandboxUrl = ""
+                                if (prev && coverArt.coverSrc === prev)
+                                    coverArt.coverSrc = ""
+                                if (prev && bay.app && typeof bay.app.releaseSandboxImageUrl === "function")
+                                    bay.app.releaseSandboxImageUrl(prev)
+                            }
                             function armCover() {
                                 coverRetry.stop()
                                 coverTries = 0
+                                var gen = ++coverArt.coverGen
+                                if (coverArt.useSandboxImages) {
+                                    var scid = card.modelData ? Catalog.cleanText(card.modelData.cid, 200) : ""
+                                    var isPdf = !!(scid && card.modelData && card.modelData.kind !== "audiobook"
+                                                   && Catalog.extensionOf(card.modelData.filename) === "pdf")
+                                    if (!isPdf) {
+                                        coverArt.releaseCoverSandbox()
+                                        coverArt.coverSrc = ""
+                                        return
+                                    }
+                                    if (bay.app && typeof bay.app.requestSandboxPage === "function") {
+                                        bay.app.requestSandboxPage(scid, 0, 640, function (res) {
+                                            var gotUrl = (res && res.ok && res.source) ? String(res.source) : ""
+                                            if (coverArt.coverDestroyed || gen !== coverArt.coverGen) {
+                                                if (gotUrl && bay.app && typeof bay.app.releaseSandboxImageUrl === "function")
+                                                    bay.app.releaseSandboxImageUrl(gotUrl)
+                                                return
+                                            }
+                                            if (gotUrl) {
+                                                var prev = coverArt.coverSandboxUrl
+                                                coverArt.coverSandboxUrl = gotUrl
+                                                coverArt.coverSrc = gotUrl
+                                                if (prev && bay.app && typeof bay.app.releaseSandboxImageUrl === "function")
+                                                    bay.app.releaseSandboxImageUrl(prev)
+                                                return
+                                            }
+                                            coverArt.releaseCoverSandbox()
+                                        })
+                                    }
+                                    return
+                                }
+                                coverArt.releaseCoverSandbox()
                                 var cid = card.modelData ? card.modelData.cid : ""
                                 coverSrc = coverRel
                                 if (coverRel && status !== Image.Ready) {
@@ -301,17 +345,25 @@ Item {
                                 }
                             }
                             Component.onCompleted: armCover()
+                            Component.onDestruction: {
+                                coverArt.coverDestroyed = true
+                                coverArt.coverGen++
+                                coverRetry.stop()
+                                coverArt.releaseCoverSandbox()
+                            }
                             onCoverRelChanged: armCover()
+                            onUseSandboxImagesChanged: armCover()
                             onStatusChanged: {
-                                var name = String(coverSrc || coverRel || "")
+                                var name = String(coverSrc || (coverArt.useSandboxImages ? "" : coverRel) || "")
                                 console.log("parallel-shelf: Image.source=" + name
                                             + " status=" + status
-                                            + " dest=" + (bay.app ? bay.app.pathFor(name) : ""))
+                                            + " dest=" + (bay.app && !coverArt.useSandboxImages ? bay.app.pathFor(name) : ""))
                                 if (status === Image.Ready) {
                                     coverRetry.stop()
                                     console.log("parallel-shelf: cover ready " + name)
                                     return
                                 }
+                                if (coverArt.useSandboxImages) return
                                 if (!name || name.indexOf("page-") !== 0) return
                                 if (coverTries >= maxCoverTries) {
                                     coverRetry.stop()
@@ -319,6 +371,17 @@ Item {
                                 }
                                 if (!coverRetry.running)
                                     coverRetry.restart()
+                            }
+                        }
+
+                        Connections {
+                            target: bay.app
+                            ignoreUnknownSignals: true
+                            function onCoverRefreshRequested(cid) {
+                                if (coverArt.coverDestroyed || !coverArt.useSandboxImages) return
+                                if (coverArt.status === Image.Ready && coverArt.coverSandboxUrl) return
+                                if (!card.modelData || String(card.modelData.cid) !== String(cid)) return
+                                coverArt.armCover()
                             }
                         }
 

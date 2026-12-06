@@ -324,13 +324,36 @@ int main(int argc, char **argv)
         check(parallelShelfViewDir() == QFileInfo(viewDir).canonicalFilePath(),
               "viewDir derived from core binary location");
 
-        // Allowed: new page-1.png directly in view dir
+        // Default 0.4.1 safe mode: refuse ALL writes into the plugin install folder
+        // until QML explicitly enables legacy view-dir mode.
         const QString page1 = viewDir + QStringLiteral("/page-1.png");
-        check(parallelShelfAllowViewPngWrite(page1), "view dir: new page-1.png allowed");
-        check(parallelShelfCopyFile(cachePng, page1), "view dir: copyFile cache PNG -> page-1.png succeeds");
-        check(parallelShelfAllowDiskRead(page1), "view dir: written page-1.png readable");
-        check(!parallelShelfAllowViewPngWrite(page1), "view dir: existing page-1.png not overwritten");
-        check(!parallelShelfCopyFile(cachePng, page1), "view dir: copyFile refuses overwriting page-1.png");
+        check(!parallelShelfLegacyViewWriteEnabled(),
+              "view dir: legacy view-dir write is disabled by default");
+        check(!parallelShelfAllowViewPngWrite(page1),
+              "view dir (0.4.1 default): page-1.png write refused");
+        check(!parallelShelfCopyFile(cachePng, page1),
+              "view dir (0.4.1 default): copyFile cache PNG -> page-1.png refused");
+        check(!QFileInfo::exists(page1),
+              "view dir (0.4.1 default): page-1.png not created");
+        check(parallelShelfRenderPage(testCid, 0, 640, page1).isEmpty(),
+              "view dir (0.4.1 default): renderPage to view dir refused");
+        check(!QFileInfo::exists(page1),
+              "view dir (0.4.1 default): renderPage did not create page-1.png");
+        check(!parallelShelfAllowDiskWrite(viewDir + QStringLiteral("/count-abc.png")),
+              "view dir: count-*.png write refused");
+        check(!parallelShelfAllowDiskWrite(viewDir + QStringLiteral("/wanted-abc-0.txt")),
+              "view dir: wanted-*.txt write refused");
+        check(!parallelShelfAllowMkdir(viewDir + QStringLiteral("/sub")),
+              "view dir: mkdir inside install dir refused");
+
+        // Legacy mode (older Basecamp without SandboxImages):
+        // Allowed: new page-1.png directly in view dir
+        parallelShelfSetLegacyViewWrite(true);
+        check(parallelShelfAllowViewPngWrite(page1), "view dir (legacy): new page-1.png allowed");
+        check(parallelShelfCopyFile(cachePng, page1), "view dir (legacy): copyFile cache PNG -> page-1.png succeeds");
+        check(parallelShelfAllowDiskRead(page1), "view dir (legacy): written page-1.png readable");
+        check(!parallelShelfAllowViewPngWrite(page1), "view dir (legacy): existing page-1.png not overwritten");
+        check(!parallelShelfCopyFile(cachePng, page1), "view dir (legacy): copyFile refuses overwriting page-1.png");
 
         // Refused: writePiece into view dir even for page-*.png
         const QString page2 = viewDir + QStringLiteral("/page-2.png");
@@ -380,9 +403,13 @@ int main(int argc, char **argv)
         check(parallelShelfViewDir() == QFileInfo(qmlSubDir).canonicalFilePath(),
               "viewDir resolves to qml/ subdir when qml/Main.qml exists");
         check(parallelShelfAllowViewPngWrite(qmlSubDir + QStringLiteral("/page-1.png")),
-              "qml/ view dir: new page-1.png allowed");
+              "qml/ view dir (legacy): new page-1.png allowed");
         check(!parallelShelfAllowViewPngWrite(qmlSubDir + QStringLiteral("/Main.qml")),
-              "qml/ view dir: Main.qml refused");
+              "qml/ view dir (legacy): Main.qml refused");
+
+        parallelShelfSetLegacyViewWrite(false);
+        check(!parallelShelfAllowViewPngWrite(qmlSubDir + QStringLiteral("/page-9.png")),
+              "qml/ view dir (0.4.1 default): page-9.png refused again after disabling legacy mode");
 
         parallelShelfSetCoreBinaryForTest(QString());
     }

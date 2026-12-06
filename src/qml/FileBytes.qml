@@ -25,12 +25,58 @@ Item {
     property int paintGen: 0
     property bool hideViewDir: false
     property bool ignoreStandardPaths: false
+    property bool sandboxMode: false
+    property bool _legacyViewWriteSent: false
+    property var wantedPages: ({})
+    property int putFileWrites: 0
     property var renderInFlight: ({})
     property int renderTimeoutMs: 30000
     property string paintPdfCid: ""
     property int scanTimeoutMs: 5000
 
+    onSandboxModeChanged: {
+        if (sandboxMode)
+            files._legacyViewWriteSent = false
+    }
+
     signal pageRendered(string cid, int page, string rel)
+
+    function _rawViewDir() {
+        var p = Catalog.pathOf(Qt.resolvedUrl("PdfPages.qml"))
+        if (p) p = Catalog.folderOf(p) || String(p).replace(/\/+$/, "")
+        if (p && p.charAt(0) === "/" && p.indexOf(".qml") < 0)
+            return p.replace(/\/+$/, "")
+        return ""
+    }
+
+    function installPluginDir() {
+        var v = files._rawViewDir()
+        if (!v) return ""
+        if (v.length > 4 && v.substring(v.length - 4) === "/qml")
+            return v.substring(0, v.length - 4)
+        return v
+    }
+
+    function isInInstallDir(path) {
+        var p = Catalog.pathOf(path).replace(/\/+$/, "")
+        if (!p || p.charAt(0) !== "/") return false
+        var v = files._rawViewDir()
+        if (v && (p === v || p.indexOf(v + "/") === 0))
+            return true
+        var plug = files.installPluginDir()
+        if (plug && (p === plug || p.indexOf(plug + "/") === 0))
+            return true
+        return false
+    }
+
+    function ensureLegacyViewWrite() {
+        if (files.sandboxMode || files._legacyViewWriteSent)
+            return
+        if (typeof files.caller !== "function")
+            return
+        files._legacyViewWriteSent = true
+        files.caller("parallel_shelf_core", "setLegacyViewWrite", [true], function () {}, 8000)
+    }
 
     function coreFileSize(path, done, timeoutMs) {
         if (typeof done !== "function") return
@@ -187,6 +233,11 @@ Item {
             fail()
             return
         }
+        if (files.sandboxMode || files.isInInstallDir(path)) {
+            fail()
+            return
+        }
+        files.putFileWrites++
         var xhr = new XMLHttpRequest()
         xhr.onreadystatechange = function () {
             if (xhr.readyState !== XMLHttpRequest.DONE) return
@@ -396,10 +447,9 @@ Item {
     }
 
     function viewDir() {
-        if (files.hideViewDir)
+        if (files.hideViewDir || files.sandboxMode)
             return ""
-        var p = Catalog.pathOf(Qt.resolvedUrl("PdfPages.qml"))
-        if (p) p = Catalog.folderOf(p) || String(p).replace(/\/+$/, "")
+        var p = files._rawViewDir()
         if (p && p.charAt(0) === "/" && !Catalog.isGlobalTmp(p)
                 && p.indexOf(".qml") < 0)
             return p
@@ -407,7 +457,7 @@ Item {
     }
 
     function pagesDir(item) {
-        if (files.hideViewDir)
+        if (files.hideViewDir || files.sandboxMode)
             return ""
         if (item && typeof item.pathFor === "function") {
             var hit = item.pathFor("page-0-0.png")
@@ -518,6 +568,33 @@ Item {
 
     function readPageCount(cid, disk, done) {
         var key = Catalog.holdName(cid)
+        if (files.sandboxMode) {
+            console.log("parallel-shelf: count via core " + key + " " + (disk || ""))
+            files.countJob = { cid: cid, key: key, disk: disk || "", done: done, rel: "", tries: 0, diskAsked: false }
+            countPoll.stop()
+            countMark.source = ""
+            function fallbackDisk() {
+                if (disk) {
+                    files.countPdfOnDisk(disk, function (n) {
+                        if (n > 0) files.finishCount(n, "dest")
+                    })
+                }
+            }
+            if (typeof files.caller === "function") {
+                files.caller("parallel_shelf_core", "pdfPageCount",
+                             [String(cid || ""), String(disk || "")], function (r) {
+                    var n = Math.floor(Number(r && r.ok ? r.value : 0) || 0)
+                    if (n > 0) {
+                        files.finishCount(n, "core")
+                        return
+                    }
+                    fallbackDisk()
+                }, 15000)
+                return
+            }
+            fallbackDisk()
+            return
+        }
         var rel = files.countRel(cid)
         console.log("parallel-shelf: count wanted " + key + " " + (disk || "") + " rel=" + rel)
         files.countJob = { cid: cid, key: key, disk: disk || "", done: done, rel: rel, tries: 0, diskAsked: false }
@@ -579,17 +656,125 @@ Item {
     function wantPage(cid, page, dest) {
         var n = Math.max(0, Math.floor(Number(page) || 0))
         var key = Catalog.holdName(cid)
+        if (!key) return
+        if (files.sandboxMode) {
+            var nextWanted = files.wantedPages || {}
+            nextWanted[key + ":" + n] = n + 1
+            files.wantedPages = nextWanted
+            return
+        }
         var dir = Catalog.folderOf(dest)
-        if (!key || !dir || dir.charAt(0) !== "/" || Catalog.isGlobalTmp(dir))
+        if (!dir || dir.charAt(0) !== "/" || Catalog.isGlobalTmp(dir) || files.isInInstallDir(dir))
             return
         var path = dir + "/wanted-" + key + "-" + n + ".txt"
         if (typeof files.putFile === "function")
             files.putFile(path, String(n + 1), function () {})
     }
 
+    function renderPageDataUrl(cid, page, width, done) {
+        function fail(err) {
+            if (typeof done === "function") done("", err || "")
+        }
+        cid = Catalog.cleanText(cid, 200)
+        var n = Math.max(0, Math.floor(Number(page) || 0))
+        var w = Math.max(400, Math.min(800, Math.floor(Number(width) || 640)))
+        if (!cid || typeof files.caller !== "function") {
+            fail("Could not draw this page.")
+            return
+        }
+        var key = "data:" + cid + ":" + n + ":" + w
+        var existing = files.renderInFlight[key]
+        if (existing && !existing.done) {
+            if (typeof done === "function")
+                existing.waiters.push(done)
+            return
+        }
+        var timeoutMs = Math.max(400, files.renderTimeoutMs)
+        var entry = {
+            key: key,
+            cid: cid,
+            page: n,
+            width: w,
+            done: false,
+            waiters: typeof done === "function" ? [done] : [],
+            watch: null
+        }
+        files.renderInFlight[key] = entry
+
+        function settleEntry(dataUrl, err) {
+            if (entry.done) return
+            entry.done = true
+            if (entry.watch) {
+                entry.watch.stop()
+                entry.watch.destroy()
+                entry.watch = null
+            }
+            if (files.renderInFlight[key] === entry)
+                delete files.renderInFlight[key]
+            var waiters = entry.waiters.slice(0)
+            entry.waiters = []
+            var i
+            for (i = 0; i < waiters.length; i++) {
+                try { waiters[i](dataUrl || "", err || "") } catch (e) {}
+            }
+        }
+
+        function onCoreReply(r) {
+            var val = (r && r.ok && typeof r.value === "string") ? r.value : ""
+            if (val.indexOf("data:image/png;base64,") === 0) {
+                settleEntry(val, "")
+                return
+            }
+            var err = r && r.error ? String(r.error) : "Could not draw this page."
+            console.log("parallel-shelf: renderPageDataUrl core fail " + err)
+            settleEntry("", err)
+        }
+
+        function fireCore() {
+            if (entry.done) return
+            try {
+                files.caller("parallel_shelf_core", "renderPageDataUrl", [cid, n, w],
+                             onCoreReply, timeoutMs)
+            } catch (e) {
+                settleEntry("", String(e))
+            }
+        }
+
+        function bindPdf(then) {
+            var pdf = (files.paintPdfCid && files.paintPdfCid !== cid)
+                      ? ""
+                      : Catalog.safeSource(files.paintPdfPath)
+            if (!pdf || pdf.charAt(0) !== "/" || Catalog.isGlobalTmp(pdf)
+                    || pdf.indexOf("/Downloads/") >= 0) {
+                if (typeof then === "function") then()
+                return
+            }
+            files.rememberSource(cid, pdf, function () {
+                if (typeof then === "function") then()
+            })
+        }
+
+        try {
+            entry.watch = Qt.createQmlObject(
+                "import QtQuick 2.15; Timer { interval: " + timeoutMs + "; repeat: false; running: true }",
+                files)
+            entry.watch.triggered.connect(function () {
+                settleEntry("", "Could not draw this page.")
+            })
+        } catch (e) {
+            entry.watch = null
+        }
+
+        bindPdf(fireCore)
+    }
+
     function renderPage(cid, page, width, done, pagesItem, onError) {
         function fail(err) {
             if (typeof done === "function") done("", err || "")
+        }
+        if (files.sandboxMode) {
+            fail("SandboxImages mode does not write pages into the view dir.")
+            return
         }
         cid = Catalog.cleanText(cid, 200)
         var n = Math.max(0, Math.floor(Number(page) || 0))
@@ -709,6 +894,8 @@ Item {
         function fireCore() {
             if (entry.done) return
             try {
+                if (entry.dest)
+                    files.ensureLegacyViewWrite()
                 files.caller("parallel_shelf_core", "renderPage", [cid, n, w, entry.dest],
                              onCoreReply, timeoutMs)
             } catch (e) {
@@ -863,13 +1050,13 @@ Item {
         function fail() {
             if (typeof done === "function") done("")
         }
-        if (!Catalog.isPdf(bytes) || !String(bytes).length) {
+        if (files.sandboxMode || !Catalog.isPdf(bytes) || !String(bytes).length) {
             fail()
             return
         }
         var root = files.tryLocation(StandardPaths.CacheLocation)
         if (!root) root = files.cacheRoot()
-        if (!root) {
+        if (!root || files.isInInstallDir(root)) {
             fail()
             return
         }
@@ -912,9 +1099,13 @@ Item {
         function fail() {
             if (typeof done === "function") done("")
         }
+        if (files.sandboxMode) {
+            fail()
+            return
+        }
         var root = files.tryLocation(StandardPaths.CacheLocation)
         if (!root) root = files.cacheRoot()
-        if (!root || !item || typeof item.grabToImage !== "function") {
+        if (!root || files.isInInstallDir(root) || !item || typeof item.grabToImage !== "function") {
             fail()
             return
         }

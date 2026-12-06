@@ -2,6 +2,28 @@
 #include "file_read.h"
 #include "page_render.h"
 
+#include <QByteArray>
+#include <QHash>
+#include <QMutex>
+#include <QMutexLocker>
+#include <atomic>
+
+namespace {
+
+QMutex &sandboxStoreMutex()
+{
+    static QMutex m;
+    return m;
+}
+
+QHash<QString, QImage> &sandboxStore()
+{
+    static QHash<QString, QImage> store;
+    return store;
+}
+
+} // namespace
+
 FileBytes::FileBytes(QObject *parent)
     : QObject(parent)
 {
@@ -90,4 +112,72 @@ bool FileBytes::copyFile(const QString &src, const QString &dest) const
 QString FileBytes::renderPage(const QString &cid, int page, int width, const QString &dest) const
 {
     return parallelShelfRenderPage(cid, page, width, dest);
+}
+
+QString FileBytes::renderPageDataUrl(const QString &cid, int page, int width) const
+{
+    return parallelShelfRenderPageDataUrl(cid, page, width);
+}
+
+int FileBytes::pdfPageCount(const QString &cid, const QString &path) const
+{
+    return parallelShelfPdfPageCount(cid, path);
+}
+
+void FileBytes::setLegacyViewWrite(bool enabled) const
+{
+    parallelShelfSetLegacyViewWrite(enabled);
+}
+
+bool FileBytes::legacyViewWrite() const
+{
+    return parallelShelfLegacyViewWriteEnabled();
+}
+
+QString FileBytes::sandboxSourceFor(const QString &dataUrl) const
+{
+    static const QString kPngPrefix = QStringLiteral("data:image/png;base64,");
+    static const QString kJpgPrefix = QStringLiteral("data:image/jpeg;base64,");
+    const char *fmt = nullptr;
+    QString payload;
+    if (dataUrl.startsWith(kPngPrefix)) {
+        fmt = "PNG";
+        payload = dataUrl.mid(kPngPrefix.size());
+    } else if (dataUrl.startsWith(kJpgPrefix)) {
+        fmt = "JPG";
+        payload = dataUrl.mid(kJpgPrefix.size());
+    } else {
+        return QString();
+    }
+    const QByteArray bytes = QByteArray::fromBase64(payload.toLatin1());
+    if (bytes.isEmpty() || bytes.size() > kParallelShelfMaxSandboxImageBytes)
+        return QString();
+    const QImage img = QImage::fromData(bytes, fmt);
+    if (img.isNull() || img.width() <= 0 || img.height() <= 0
+            || img.width() > 4096 || img.height() > 4096)
+        return QString();
+
+    static std::atomic<quint64> nextId{0};
+    const QString id = QString::number(++nextId);
+    {
+        QMutexLocker lock(&sandboxStoreMutex());
+        sandboxStore().insert(id, img);
+    }
+    return QStringLiteral("image://sandbox-media/") + id;
+}
+
+bool FileBytes::sandboxRelease(const QString &url) const
+{
+    static const QString kPrefix = QStringLiteral("image://sandbox-media/");
+    if (!url.startsWith(kPrefix))
+        return false;
+    const QString id = url.mid(kPrefix.size());
+    QMutexLocker lock(&sandboxStoreMutex());
+    return sandboxStore().remove(id) > 0;
+}
+
+QImage FileBytes::sandboxImageLookup(const QString &id)
+{
+    QMutexLocker lock(&sandboxStoreMutex());
+    return sandboxStore().value(id);
 }

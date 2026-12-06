@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QQmlEngine>
 #include <QQmlExtensionPlugin>
+#include <QQuickImageProvider>
 
 #if defined(Q_OS_UNIX)
 #include <dlfcn.h>
@@ -32,6 +33,25 @@ static void configureTestViewDir()
 #endif
 }
 
+class SandboxMediaImageProvider : public QQuickImageProvider
+{
+public:
+    SandboxMediaImageProvider()
+        : QQuickImageProvider(QQuickImageProvider::Image)
+    {
+    }
+
+    QImage requestImage(const QString &id, QSize *size, const QSize &requestedSize) override
+    {
+        QImage img = FileBytes::sandboxImageLookup(id);
+        if (size)
+            *size = img.size();
+        if (!img.isNull() && requestedSize.width() > 0 && requestedSize.height() > 0)
+            img = img.scaled(requestedSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        return img;
+    }
+};
+
 // qmltestrunner only. Not packed in the lgx. Basecamp 0.3.2 QmlSandbox
 // rejects a view qmldir that contains `plugin`.
 class FileBytesPlugin : public QQmlExtensionPlugin
@@ -46,6 +66,14 @@ public:
             [](QQmlEngine *, QJSEngine *) -> QObject * {
                 return new FileBytes;
             });
+    }
+
+    void initializeEngine(QQmlEngine *engine, const char *uri) override
+    {
+        Q_UNUSED(uri);
+        if (engine)
+            engine->addImageProvider(QStringLiteral("sandbox-media"),
+                                     new SandboxMediaImageProvider());
     }
 };
 

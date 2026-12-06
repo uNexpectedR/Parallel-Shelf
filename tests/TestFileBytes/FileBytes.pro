@@ -1,6 +1,6 @@
 TEMPLATE = lib
 CONFIG += plugin
-QT += qml gui
+QT += qml gui quick
 QT -= widgets
 TARGET = filebytesplugin
 DESTDIR = $$PWD

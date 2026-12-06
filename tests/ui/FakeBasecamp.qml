@@ -43,6 +43,53 @@ Item {
     property bool hangCatalogInit: false            // catalog uploadInit never replies
     property int fileSizeTimeouts: 0                // fail first N core fileSize calls with timeout
     property var watchers: ({})
+    property bool sandboxImagesEnabled: false       // Basecamp 0.4.1+ SandboxImages QML API
+    property bool legacyViewWrite: false            // per-install core legacy view-dir write flag
+
+    QtObject {
+        id: fakeSandboxImages
+        property int sourceForCount: 0
+        property int releaseCount: 0
+        property var activeUrls: ({})
+        property var releasedUrls: []
+        property string lastDataUrl: ""
+        property bool failSourceFor: false
+
+        function sourceFor(dataUrl) {
+            sourceForCount++
+            lastDataUrl = String(dataUrl || "")
+            if (failSourceFor)
+                return ""
+            var url = TestFileBytes.sandboxSourceFor(lastDataUrl)
+            if (url && url.indexOf("image://sandbox-media/") === 0) {
+                var next = {}
+                var k
+                for (k in activeUrls) next[k] = activeUrls[k]
+                next[url] = true
+                activeUrls = next
+            }
+            return url
+        }
+
+        function release(url) {
+            url = String(url || "")
+            releaseCount++
+            releasedUrls = releasedUrls.concat([url])
+            var next = {}
+            var k
+            for (k in activeUrls) {
+                if (k !== url) next[k] = activeUrls[k]
+            }
+            activeUrls = next
+            TestFileBytes.sandboxRelease(url)
+        }
+
+        function activeCount() {
+            return Object.keys(activeUrls).length
+        }
+    }
+
+    readonly property var sandboxImages: sandboxImagesEnabled ? fakeSandboxImages : null
 
     signal moduleEventReceived(string moduleName, string eventName, var data)
 
@@ -101,9 +148,11 @@ Item {
 
     function callModuleAsync(module, method, args, callback, timeoutMs) {
         calls = calls.concat([{ module: module, method: method, args: args }])
-        if (module === "parallel_shelf_core" && method === "renderPage" && fake.hangRenderPage)
+        var isRender = (module === "parallel_shelf_core"
+                        && (method === "renderPage" || method === "renderPageDataUrl"))
+        if (isRender && fake.hangRenderPage)
             return
-        if (module === "parallel_shelf_core" && method === "renderPage" && fake.holdRenderPage) {
+        if (isRender && fake.holdRenderPage) {
             heldRenderSteps = heldRenderSteps.concat([function () {
                 var ans = shelfCore(method, args)
                 callback(JSON.stringify(ans))
@@ -280,6 +329,7 @@ Item {
             if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
             if (fake.readPieceFails)
                 return failed("Could not copy the file.")
+            TestFileBytes.setLegacyViewWrite(fake.legacyViewWrite)
             if (!TestFileBytes.copyFile(args[0], args[1]))
                 return failed("Could not copy the file.")
             return ok(args[1])
@@ -316,12 +366,36 @@ Item {
             if (wrong(method, args, ["string", "number", "number", "string"])) return failed("bad arguments")
             if (fake.renderPageError)
                 return failed(fake.renderPageError)
+            TestFileBytes.setLegacyViewWrite(fake.legacyViewWrite)
             var dest = String(args[3] || "")
             var png = TestFileBytes.renderPage(args[0], args[1], args[2], dest)
             if (!png || png.charAt(0) !== "/" || png.indexOf(".png") < 0
                     || png.indexOf("/Downloads/") >= 0)
                 return failed("Could not draw this page.")
             return ok(png)
+        }
+        if (method === "renderPageDataUrl") {
+            if (wrong(method, args, ["string", "number", "number"])) return failed("bad arguments")
+            if (fake.renderPageError)
+                return failed(fake.renderPageError)
+            TestFileBytes.setLegacyViewWrite(false)
+            var dataUrl = TestFileBytes.renderPageDataUrl(args[0], args[1], args[2])
+            if (!dataUrl || dataUrl.indexOf("data:image/png;base64,") !== 0)
+                return failed("Could not draw this page.")
+            return ok(dataUrl)
+        }
+        if (method === "pdfPageCount") {
+            if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
+            var pages = TestFileBytes.pdfPageCount(args[0], args[1])
+            if (!(pages > 0))
+                return failed("Could not count pages.")
+            return ok(pages)
+        }
+        if (method === "setLegacyViewWrite") {
+            if (wrong(method, args, ["boolean"])) return failed("bad arguments")
+            fake.legacyViewWrite = args[0]
+            TestFileBytes.setLegacyViewWrite(fake.legacyViewWrite)
+            return ok(fake.legacyViewWrite)
         }
         network.mistake("parallel_shelf_core has no method " + method)
         return failed("no such method")

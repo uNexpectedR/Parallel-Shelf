@@ -75,6 +75,28 @@ inline void parallelShelfSetForceEmptyAppFoldersForTest(bool force)
     parallelShelfForceEmptyAppFoldersForTestRef() = force;
 }
 
+// Basecamp 0.4.1 hashes every file in plugins/parallel_shelf/ and refuses to
+// load the app on next start if anything there changed. Refuse view-dir PNG
+// writes by default; older Basecamp QML (without SandboxImages) explicitly
+// enables legacy view writes before requesting a view-dir render.
+inline bool &parallelShelfLegacyViewWriteRef()
+{
+    static bool allow = false;
+    return allow;
+}
+
+inline bool parallelShelfLegacyViewWriteEnabled()
+{
+    QMutexLocker lock(&parallelShelfGuardTestMutex());
+    return parallelShelfLegacyViewWriteRef();
+}
+
+inline void parallelShelfSetLegacyViewWrite(bool allow)
+{
+    QMutexLocker lock(&parallelShelfGuardTestMutex());
+    parallelShelfLegacyViewWriteRef() = allow;
+}
+
 // QFile in the Logos host process (parallel_shelf_core), not in QmlSandbox.
 inline QString parallelShelfPath(const QString &raw)
 {
@@ -808,11 +830,51 @@ inline bool parallelShelfIsViewPngPath(const QString &raw)
     return parallelShelfIsValidViewPngName(fi.fileName());
 }
 
+inline QString parallelShelfPluginInstallDir()
+{
+    const QString root = parallelShelfBasecampRoot();
+    if (!root.isEmpty() && root.startsWith(QLatin1Char('/'))) {
+        const QString pluginRaw = QDir(root).filePath(QStringLiteral("plugins/parallel_shelf"));
+        const QFileInfo pfi(pluginRaw);
+        if (pfi.exists() && pfi.isDir() && !pfi.isSymLink()) {
+            const QString canon = pfi.canonicalFilePath();
+            if (!canon.isEmpty() && canon != QLatin1String("/"))
+                return canon;
+        }
+    }
+    const QString vdir = parallelShelfViewDir();
+    if (vdir.isEmpty())
+        return QString();
+    if (QFileInfo(vdir).fileName() == QLatin1String("qml")) {
+        const QString parent = QFileInfo(vdir).absolutePath();
+        if (!parent.isEmpty() && parent != QLatin1String("/"))
+            return parent;
+    }
+    return vdir;
+}
+
+inline bool parallelShelfIsInsideInstallDir(const QString &resolved)
+{
+    if (resolved.isEmpty() || !resolved.startsWith(QLatin1Char('/')))
+        return false;
+    const QString dirs[] = { parallelShelfViewDir(), parallelShelfPluginInstallDir() };
+    for (const QString &d : dirs) {
+        if (d.isEmpty() || !d.startsWith(QLatin1Char('/')) || d == QLatin1String("/"))
+            continue;
+        if (resolved == d || resolved.startsWith(d + QLatin1Char('/')))
+            return true;
+    }
+    return false;
+}
+
 // Narrow write rule for rendered pages: only new page-*.png directly inside
-// the core-derived view dir. Never writes .qml, .js, qmldir, subdirectories,
-// caller-chosen dirs, or overwrites any existing/shipped file.
+// the core-derived view dir, and ONLY when legacy mode is explicitly enabled
+// (older Basecamp without SandboxImages). Never writes .qml, .js, qmldir,
+// subdirectories, caller-chosen dirs, or overwrites any existing/shipped file.
 inline bool parallelShelfAllowViewPngWrite(const QString &raw)
 {
+    if (!parallelShelfLegacyViewWriteEnabled())
+        return false;
     if (!parallelShelfIsViewPngPath(raw))
         return false;
     const QString resolved = parallelShelfResolvePath(raw);
@@ -981,6 +1043,8 @@ inline bool parallelShelfAllowDiskWrite(const QString &raw)
         return false;
     if (QFileInfo(resolved).isDir())
         return false;
+    if (parallelShelfIsInsideInstallDir(resolved))
+        return false;
     return parallelShelfIsInsideAppFolder(resolved);
 }
 
@@ -998,6 +1062,8 @@ inline bool parallelShelfAllowMkdir(const QString &raw)
 {
     const QString resolved = parallelShelfResolvePath(raw);
     if (resolved.isEmpty())
+        return false;
+    if (parallelShelfIsInsideInstallDir(resolved))
         return false;
     if (parallelShelfIsAppFolderOrInside(resolved))
         return true;

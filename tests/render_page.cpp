@@ -217,6 +217,58 @@ int main(int argc, char **argv)
         return 1;
     }
     std::printf("CACHE_OK Open is a local read of %s\n", qPrintable(path));
+
+    // Basecamp 0.4.1 SandboxImages: renderPageDataUrl reuses cached PNG in core's
+    // data dir without re-running pdftoppm and returns data:image/png;base64,...
+    QString dataErr;
+    const QString dataUrl = parallelShelfRenderPageDataUrl(cid, pageToRender, 800, &dataErr);
+    const QString prefix = QStringLiteral("data:image/png;base64,");
+    if (!dataUrl.startsWith(prefix)) {
+        std::fprintf(stderr, "DATAURL_FAIL err=%s got=%s\n",
+                     qPrintable(dataErr), qPrintable(dataUrl.left(80)));
+        QFile::remove(path);
+        return 1;
+    }
+    const QByteArray decoded = QByteArray::fromBase64(dataUrl.mid(prefix.size()).toLatin1());
+    if (decoded != png) {
+        std::fprintf(stderr, "DATAURL_FAIL decoded size=%d want=%d\n",
+                     int(decoded.size()), int(png.size()));
+        QFile::remove(path);
+        return 1;
+    }
+    std::printf("DATAURL_OK bytes=%d (cached)\n", int(decoded.size()));
+
+    // Core page count reads the PDF directly without any view-dir count marker.
+    const int counted = parallelShelfPdfPageCount(cid, pdf);
+    if (counted < 1 || (copiedReal && counted < 2)) {
+        std::fprintf(stderr, "PAGECOUNT_FAIL counted=%d\n", counted);
+        QFile::remove(path);
+        return 1;
+    }
+    std::printf("PAGECOUNT_OK pages=%d\n", counted);
+
+    // Oversized (> 6 MB) PNG must be rejected by renderPageDataUrl.
+    const QString hugeCid = QStringLiteral("zDvHugePng-%1").arg(QCoreApplication::applicationPid());
+    const QString hugePath = parallelShelfPagePngPath(hugeCid, 0);
+    if (!hugePath.isEmpty()) {
+        QFile hf(hugePath);
+        if (hf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            QByteArray huge(int(kParallelShelfMaxSandboxImageBytes) + 64, 'A');
+            huge.replace(0, 8, "\x89PNG\r\n\x1a\n");
+            hf.write(huge);
+            hf.close();
+            QString overErr;
+            const QString overUrl = parallelShelfRenderPageDataUrl(hugeCid, 0, 800, &overErr);
+            QFile::remove(hugePath);
+            if (!overUrl.isEmpty() || overErr.isEmpty()) {
+                std::fprintf(stderr, "DATAURL_CAP_FAIL expected >6MB rejection\n");
+                QFile::remove(path);
+                return 1;
+            }
+            std::printf("DATAURL_CAP_OK rejected >6MB (%s)\n", qPrintable(overErr));
+        }
+    }
+
     qunsetenv("PARALLEL_SHELF_NO_PDFTOPPM");
     QFile::remove(path);
     return 0;

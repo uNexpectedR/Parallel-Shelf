@@ -147,6 +147,15 @@ Item {
                 view.pageReady()
                 return
             }
+            if (status === Image.Error
+                    && view.source
+                    && view.source.indexOf("image://sandbox-media/") === 0) {
+                loadRetry.stop()
+                view.loadExhausted = true
+                if (!view.failText)
+                    view.failText = "Could not draw this page."
+                return
+            }
             if (!view.source || view.source.indexOf("page-") !== 0) return
             if (view.failText.indexOf("Could not draw") === 0) {
                 loadRetry.stop()

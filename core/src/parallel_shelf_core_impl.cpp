@@ -238,7 +238,9 @@ std::string ParallelShelfCoreImpl::renderPage(const std::string& cid, int64_t pa
     if (!qdest.trimmed().isEmpty()
             && !parallelShelfAllowDiskWrite(qdest)
             && !parallelShelfAllowViewPngWrite(qdest)
-            && !(parallelShelfIsViewPngPath(qdest) && parallelShelfPngReady(qdest)))
+            && !(parallelShelfLegacyViewWriteEnabled()
+                 && parallelShelfIsViewPngPath(qdest)
+                 && parallelShelfPngReady(qdest)))
         return reply(false, QJsonValue(),
                      QStringLiteral("That page could not be drawn here."));
     const QString path = parallelShelfRenderPage(qcid, int(page), int(width), qdest);
@@ -253,4 +255,37 @@ std::string ParallelShelfCoreImpl::renderPage(const std::string& cid, int64_t pa
                      QStringLiteral("pdftoppm could not be run."));
     }
     return reply(true, QJsonValue(path), QString());
+}
+
+std::string ParallelShelfCoreImpl::renderPageDataUrl(const std::string& cid, int64_t page,
+                                                    int64_t width)
+{
+    const QString qcid = QString::fromStdString(cid);
+    QString err;
+    const QString dataUrl = parallelShelfRenderPageDataUrl(qcid, int(page), int(width), &err);
+    if (dataUrl.isEmpty() || !dataUrl.startsWith(QLatin1String("data:image/png;base64,"))) {
+        if (!err.isEmpty())
+            return reply(false, QJsonValue(), err);
+        if (parallelShelfPdftoppmBin().isEmpty())
+            return reply(false, QJsonValue(),
+                         QStringLiteral("pdftoppm is missing from this install."));
+        return reply(false, QJsonValue(),
+                     QStringLiteral("pdftoppm could not be run."));
+    }
+    return reply(true, QJsonValue(dataUrl), QString());
+}
+
+std::string ParallelShelfCoreImpl::pdfPageCount(const std::string& cid, const std::string& path)
+{
+    const int n = parallelShelfPdfPageCount(QString::fromStdString(cid),
+                                            QString::fromStdString(path));
+    if (n < 1)
+        return reply(false, QJsonValue(0), QStringLiteral("Could not count pages."));
+    return reply(true, QJsonValue(n), QString());
+}
+
+std::string ParallelShelfCoreImpl::setLegacyViewWrite(bool enabled)
+{
+    parallelShelfSetLegacyViewWrite(enabled);
+    return reply(true, QJsonValue(enabled), QString());
 }

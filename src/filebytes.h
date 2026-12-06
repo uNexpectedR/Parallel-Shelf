@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QImage>
 #include <QObject>
 #include <QString>
 
@@ -29,4 +30,12 @@ public:
     Q_INVOKABLE bool copyFile(const QString &src, const QString &dest) const;
     Q_INVOKABLE QString renderPage(const QString &cid, int page, int width,
                                    const QString &dest = QString()) const;
+    Q_INVOKABLE QString renderPageDataUrl(const QString &cid, int page, int width) const;
+    Q_INVOKABLE int pdfPageCount(const QString &cid, const QString &path = QString()) const;
+    Q_INVOKABLE void setLegacyViewWrite(bool enabled) const;
+    Q_INVOKABLE bool legacyViewWrite() const;
+    Q_INVOKABLE QString sandboxSourceFor(const QString &dataUrl) const;
+    Q_INVOKABLE bool sandboxRelease(const QString &url) const;
+
+    static QImage sandboxImageLookup(const QString &id);
 };

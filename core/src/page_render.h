@@ -429,6 +429,8 @@ inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, in
     return dest;
 }
 
+inline constexpr qint64 kParallelShelfMaxSandboxImageBytes = qint64(6) * 1024 * 1024;
+
 inline QString parallelShelfRenderPage(const QString &rawCid, int page, int width,
                                       const QString &destHint = QString())
 {
@@ -443,6 +445,8 @@ inline QString parallelShelfRenderPage(const QString &rawCid, int page, int widt
         if (parallelShelfAllowDiskWrite(trimmedDest)) {
             targetDest = parallelShelfResolvePath(trimmedDest);
         } else if (parallelShelfIsViewPngPath(trimmedDest)) {
+            if (!parallelShelfLegacyViewWriteEnabled())
+                return QString();
             targetDest = parallelShelfResolvePath(trimmedDest);
             targetIsView = true;
             // If this page PNG already exists and is a valid PNG in the view dir,
@@ -487,4 +491,132 @@ inline QString parallelShelfRenderPage(const QString &rawCid, int page, int widt
     if (!parallelShelfCopyFile(readyCache, targetDest))
         return QString();
     return parallelShelfPngReady(targetDest) ? targetDest : QString();
+}
+
+// Basecamp 0.4.1+: render (or reuse the cached PNG in core's own data dir) and
+// return it as a PNG data URL for QML SandboxImages.sourceFor(). Never writes
+// into the plugin install folder and enforces the 6 MB sandbox image cap.
+inline QString parallelShelfRenderPageDataUrl(const QString &rawCid, int page, int width,
+                                              QString *errorOut = nullptr)
+{
+    const QString cid = rawCid.trimmed();
+    if (cid.isEmpty() || page < 0)
+        return QString();
+
+    const QString cached = parallelShelfRenderPage(cid, page, qBound(400, width, 800), QString());
+    if (cached.isEmpty())
+        return QString();
+
+    const QString resolved = parallelShelfResolvePath(cached);
+    if (resolved.isEmpty()
+            || !parallelShelfIsInsideAppFolder(resolved)
+            || parallelShelfIsInsideInstallDir(resolved)
+            || !parallelShelfPngReady(resolved))
+        return QString();
+
+    const qint64 sz = parallelShelfFileSize(resolved);
+    if (sz < 32)
+        return QString();
+    if (sz > kParallelShelfMaxSandboxImageBytes) {
+        if (errorOut)
+            *errorOut = QStringLiteral("Page image exceeds the 6 MB display limit.");
+        return QString();
+    }
+
+    QFile f(resolved);
+    if (!f.open(QIODevice::ReadOnly))
+        return QString();
+    const QByteArray bytes = f.read(kParallelShelfMaxSandboxImageBytes + 1);
+    f.close();
+    if (bytes.size() > kParallelShelfMaxSandboxImageBytes) {
+        if (errorOut)
+            *errorOut = QStringLiteral("Page image exceeds the 6 MB display limit.");
+        return QString();
+    }
+    if (bytes.size() < 32 || !bytes.startsWith("\x89PNG"))
+        return QString();
+
+    return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(bytes.toBase64());
+}
+
+inline int parallelShelfCountPdfPageTokens(const QByteArray &data)
+{
+    int n = 0;
+    const int len = data.size();
+    const char *s = data.constData();
+    int i = 0;
+    while (i < len) {
+        const char *hit = static_cast<const char *>(std::memchr(s + i, '/', size_t(len - i)));
+        if (!hit)
+            break;
+        const int at = int(hit - s);
+        if (at + 5 > len || std::memcmp(s + at, "/Type", 5) != 0) {
+            i = at + 1;
+            continue;
+        }
+        int j = at + 5;
+        while (j < len && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n' || s[j] == '\r'))
+            ++j;
+        if (j >= len || s[j] != '/') {
+            i = at + 5;
+            continue;
+        }
+        ++j;
+        if (j + 5 <= len && std::memcmp(s + j, "Pages", 5) == 0) {
+            i = j + 5;
+            continue;
+        }
+        if (j + 4 <= len && std::memcmp(s + j, "Page", 4) == 0) {
+            ++n;
+            i = j + 4;
+            continue;
+        }
+        i = at + 5;
+    }
+    return n;
+}
+
+inline int parallelShelfPdfPageCount(const QString &rawCid, const QString &rawPath = QString())
+{
+    QString target;
+    const QString trimmedPath = rawPath.trimmed();
+    if (!trimmedPath.isEmpty() && parallelShelfAllowDiskRead(trimmedPath))
+        target = parallelShelfResolvePath(trimmedPath);
+    if (target.isEmpty()) {
+        const QString cid = rawCid.trimmed();
+        if (!cid.isEmpty())
+            target = parallelShelfPdfForCid(cid);
+    }
+    if (target.isEmpty() || !parallelShelfAllowDiskRead(target))
+        return 0;
+
+    QFile f(target);
+    if (!f.open(QIODevice::ReadOnly))
+        return 0;
+
+    QByteArray tail;
+    int pages = 0;
+    bool first = true;
+    qint64 totalRead = 0;
+    for (;;) {
+        const QByteArray chunk = f.read(65536);
+        if (chunk.isEmpty())
+            break;
+        if (first) {
+            first = false;
+            if (!chunk.startsWith("%PDF-"))
+                return 0;
+        }
+        const QByteArray combined = tail + chunk;
+        const int combinedCount = parallelShelfCountPdfPageTokens(combined);
+        const int tailCount = parallelShelfCountPdfPageTokens(tail);
+        pages += (combinedCount - tailCount);
+        tail = combined.right(24);
+        totalRead += chunk.size();
+        if (totalRead > kParallelShelfMaxBufferBytes)
+            break;
+    }
+    if (first)
+        return 0;
+    return pages > 0 ? pages : 1;
 }

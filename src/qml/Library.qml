@@ -277,7 +277,9 @@ Item {
             return
         if (s.indexOf("downloadCancel") >= 0)
             return
-        if (s.indexOf("parallel_shelf_core.renderPage") === 0)
+        if (s.indexOf("parallel_shelf_core.renderPage") === 0
+                || s.indexOf("parallel_shelf_core.pdfPageCount") === 0
+                || s.indexOf("parallel_shelf_core.setLegacyViewWrite") === 0)
             return
         lastCallError = msg
     }
@@ -1721,6 +1723,11 @@ Item {
         var root = destRoot()
         var fallback = Catalog.destPath(work, root)
         log("destFor cid=" + (work && work.cid) + " dest=" + fallback)
+        if (files && files.sandboxMode && typeof files.isInInstallDir === "function"
+                && files.isInInstallDir(fallback)) {
+            done("")
+            return
+        }
         if (fallback && fallback.charAt(0) === "/" && !Catalog.isGlobalTmp(fallback)
                 && root && fallback.indexOf(root + "/") === 0)
             done(fallback)

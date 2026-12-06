@@ -24,6 +24,9 @@ public:
     std::string copyFile(const std::string& src, const std::string& dest);
     std::string renderPage(const std::string& cid, int64_t page, int64_t width,
                            const std::string& dest);
+    std::string renderPageDataUrl(const std::string& cid, int64_t page, int64_t width);
+    std::string pdfPageCount(const std::string& cid, const std::string& path);
+    std::string setLegacyViewWrite(bool enabled);
 
 protected:
     void onContextReady() override;

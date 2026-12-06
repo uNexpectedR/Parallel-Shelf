@@ -2492,5 +2492,201 @@ Item {
             compare(got.substring(0, 5), "%PDF-")
             compare(got, bytes)
         }
+
+        function dataUrlCalls(person, cid, page, since) {
+            var n = 0
+            var i
+            for (i = since || 0; i < person.basecamp.calls.length; i++) {
+                var c = person.basecamp.calls[i]
+                if (c.module === "parallel_shelf_core" && c.method === "renderPageDataUrl"
+                        && String(c.args[0]) === String(cid)
+                        && Number(c.args[1]) === Number(page))
+                    n++
+            }
+            return n
+        }
+
+        function test_sandbox_images_cover_reader_cache_and_releases() {
+            var proof = dir + "/farewell-to-westphalia-foss-edition.pdf"
+            var ana = install({ sandboxImagesEnabled: true })
+            running(ana)
+            compare(ana.shelf.hasSandboxImagesApi(), true)
+            compare(ana.shelf.library.files.sandboxMode, true)
+
+            share(ana, "Farewell to Westphalia", "Jarrad Hope and Peter Ludlow", proof)
+            var work = ana.shelf.shown[0]
+            waitPersist(ana, work.cid, 2276462)
+
+            var cover = null
+            tryVerify(function () {
+                cover = findChild(ana.shelf, "cardCoverImage")
+                return cover
+                        && String(cover.source).indexOf("image://sandbox-media/") === 0
+                        && cover.status === Image.Ready
+            }, 20000, "cover loads via SandboxImages URL")
+            var coverUrl = String(cover.source)
+            compare(ana.basecamp.sandboxImages.sourceForCount, 1)
+            compare(ana.basecamp.sandboxImages.releaseCount, 0)
+            compare(ana.basecamp.sandboxImages.activeCount(), 1)
+
+            // Open page 0: reuses cached sandbox URL already held by the cover.
+            var dataCallsBeforeOpen = dataUrlCalls(ana, work.cid, 0, 0)
+            ana.shelf.open(work)
+            tryVerify(function () { return openedPdf(ana) }, 20000, "Open loads Farewell")
+            tryVerify(function () {
+                var item = ana.shelf.readerPanel.pdfEngine.item
+                var img = item ? findChild(item, "pdfImage") : null
+                return String(ana.shelf.readingPdfUrl) === coverUrl
+                        && item && item.status === Image.Ready
+                        && img && img.status === Image.Ready && img.paintedWidth > 100
+            }, 20000, "reader page 0 renders via cached sandbox URL")
+            compare(ana.basecamp.sandboxImages.sourceForCount, 1,
+                    "opening page 0 reuses active cover sandbox URL without duplicate sourceFor")
+            compare(dataUrlCalls(ana, work.cid, 0, 0), dataCallsBeforeOpen,
+                    "opening page 0 reuses active cover sandbox URL without re-rendering")
+
+            // Turn to page 1: renders new sandbox URL; cover still holds page 0.
+            goPdfPage(ana, 1)
+            tryVerify(function () {
+                var u = String(ana.shelf.readingPdfUrl)
+                var item = ana.shelf.readerPanel.pdfEngine.item
+                var img = item ? findChild(item, "pdfImage") : null
+                return u.indexOf("image://sandbox-media/") === 0
+                        && u !== coverUrl
+                        && item && item.status === Image.Ready
+                        && img && img.status === Image.Ready && img.paintedWidth > 100
+            }, 20000, "reader page 1 renders via SandboxImages URL")
+            var page1Url = String(ana.shelf.readingPdfUrl)
+            compare(ana.basecamp.sandboxImages.activeCount(), 2)
+
+            // Turn to page 2: releases page 1 on page change.
+            var relBeforePage2 = ana.basecamp.sandboxImages.releaseCount
+            goPdfPage(ana, 2)
+            tryVerify(function () {
+                var u = String(ana.shelf.readingPdfUrl)
+                var item = ana.shelf.readerPanel.pdfEngine.item
+                return u.indexOf("image://sandbox-media/") === 0
+                        && u !== page1Url && u !== coverUrl
+                        && item && item.status === Image.Ready
+            }, 20000, "reader page 2 renders via SandboxImages URL")
+            var page2Url = String(ana.shelf.readingPdfUrl)
+            verify(ana.basecamp.sandboxImages.releaseCount > relBeforePage2,
+                   "changing pages releases the previous page sandbox URL")
+            verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(page1Url) >= 0,
+                   "page 1 sandbox URL was released on page change")
+
+            // Page back to page 0: releases page 2 and hits active cache for page 0.
+            var dataCallsBeforeBack = dataUrlCalls(ana, work.cid, 0, 0)
+            var srcBeforeBack = ana.basecamp.sandboxImages.sourceForCount
+            goPdfPage(ana, 0)
+            tryVerify(function () {
+                var item = ana.shelf.readerPanel.pdfEngine.item
+                return String(ana.shelf.readingPdfUrl) === coverUrl
+                        && item && item.status === Image.Ready
+            }, 10000, "paging back to page 0 hits cached sandbox URL")
+            compare(dataUrlCalls(ana, work.cid, 0, 0), dataCallsBeforeBack,
+                    "paging back to cached page 0 does not call renderPageDataUrl")
+            compare(ana.basecamp.sandboxImages.sourceForCount, srcBeforeBack,
+                    "paging back to cached page 0 does not call sourceFor")
+            verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(page2Url) >= 0,
+                   "page 2 sandbox URL was released when paging back")
+
+            // Turn to page 1 again, then close the reader: verifies release on close.
+            goPdfPage(ana, 1)
+            tryVerify(function () {
+                var u = String(ana.shelf.readingPdfUrl)
+                var item = ana.shelf.readerPanel.pdfEngine.item
+                return u.indexOf("image://sandbox-media/") === 0
+                        && u !== coverUrl
+                        && item && item.status === Image.Ready
+            }, 20000, "reader page 1 ready before close")
+            var page1BeforeClose = String(ana.shelf.readingPdfUrl)
+            var relBeforeClose = ana.basecamp.sandboxImages.releaseCount
+            ana.shelf.closeReader()
+            compare(ana.shelf.readingPdfUrl, "")
+            compare(ana.basecamp.sandboxImages.releaseCount, relBeforeClose + 1,
+                    "closing the reader releases the active page sandbox URL")
+            verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(page1BeforeClose) >= 0)
+            compare(cover.status, Image.Ready, "cover remains Ready after closing reader")
+
+            // Verify zero view-dir renderPage / legacy / putFile writes occurred.
+            var i
+            var legacyRenderCalls = 0
+            var legacyToggleCalls = 0
+            for (i = 0; i < ana.basecamp.calls.length; i++) {
+                var c = ana.basecamp.calls[i]
+                if (c.module === "parallel_shelf_core" && c.method === "renderPage")
+                    legacyRenderCalls++
+                if (c.module === "parallel_shelf_core" && c.method === "setLegacyViewWrite")
+                    legacyToggleCalls++
+            }
+            compare(legacyRenderCalls, 0, "no legacy renderPage call when SandboxImages exists")
+            compare(legacyToggleCalls, 0, "legacy view-dir write is never enabled when SandboxImages exists")
+            compare(ana.shelf.library.files.putFileWrites, 0, "zero putFile writes when SandboxImages exists")
+
+            // Direct putFile / wantPage / view-dir renderPage must all be refused.
+            var viewDest = ana.shelf.pathFor("page-blocked-0.png")
+            verify(viewDest.length > 0)
+            var putOk = true
+            ana.shelf.library.files.putFile(viewDest, "nope", function (ok) { putOk = ok })
+            compare(putOk, false, "putFile refuses writes in sandbox mode")
+            ana.shelf.library.files.wantPage(work.cid, 0, viewDest)
+            compare(ana.shelf.library.files.putFileWrites, 0, "wantPage writes nothing to disk in sandbox mode")
+            var coreViewOk = true
+            var coreViewDone = false
+            ana.shelf.library.call("parallel_shelf_core", "renderPage", [work.cid, 0, 640, viewDest], function (r) {
+                coreViewOk = !!(r && r.ok)
+                coreViewDone = true
+            })
+            tryVerify(function () { return coreViewDone }, 5000)
+            compare(coreViewOk, false, "core refuses renderPage into view dir unless legacy mode is requested")
+
+            // Removing the card from the shelf releases the cover sandbox URL too.
+            ana.shelf.query = "no-such-title-zz"
+            ana.shelf.refresh()
+            tryVerify(function () {
+                return ana.basecamp.sandboxImages.activeCount() === 0
+            }, 5000, "cover sandbox URL is released when its delegate is destroyed")
+            verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(coverUrl) >= 0)
+        }
+
+        function test_sandbox_images_disk_open_uses_core_page_count_without_view_marker() {
+            var proof = dir + "/farewell-to-westphalia-foss-edition.pdf"
+            var ana = install({ sandboxImagesEnabled: true })
+            running(ana)
+            share(ana, "Farewell to Westphalia", "Jarrad Hope and Peter Ludlow", proof)
+            var work = ana.shelf.shown[0]
+            waitPersist(ana, work.cid, 2276462)
+            wipeRam(ana)
+
+            var before = ana.basecamp.calls.length
+            ana.shelf.open(work)
+            tryVerify(function () { return openedPdf(ana) }, 20000,
+                      "Open from core hold succeeds in sandbox mode without count-*.png")
+            compare(ana.shelf.readingPages.length, 381)
+            tryVerify(function () {
+                var u = String(ana.shelf.readingPdfUrl)
+                var item = ana.shelf.readerPanel.pdfEngine.item
+                var img = item ? findChild(item, "pdfImage") : null
+                return u.indexOf("image://sandbox-media/") === 0
+                        && item && item.status === Image.Ready
+                        && img && img.status === Image.Ready && img.paintedWidth > 100
+            }, 20000, "disk-opened PDF renders page 0 via SandboxImages")
+
+            var i
+            var countCalls = 0
+            var legacyRenderCalls = 0
+            for (i = before; i < ana.basecamp.calls.length; i++) {
+                var c = ana.basecamp.calls[i]
+                if (c.module === "parallel_shelf_core" && c.method === "pdfPageCount")
+                    countCalls++
+                if (c.module === "parallel_shelf_core" && c.method === "renderPage")
+                    legacyRenderCalls++
+            }
+            verify(countCalls >= 1, "disk open counts pages through parallel_shelf_core.pdfPageCount")
+            compare(legacyRenderCalls, 0, "no view-dir renderPage call during disk open")
+            compare(ana.shelf.library.files.putFileWrites, 0)
+            ana.shelf.closeReader()
+        }
     }
 }

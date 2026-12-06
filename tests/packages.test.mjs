@@ -274,7 +274,9 @@ test("Open retrieves with downloadToUrl, Share uses uploadUrl like muster", () =
   assert.match(rootFlake, /pdftoppm\/libpoppler must not sit beside the plugin/)
   assert.match(rootFlake, /find "\$plugdir" -maxdepth 1/)
   assert.match(rootFlake, /-path '\*\/bin\/pdftoppm'/)
-  assert.doesNotMatch(pageRender, /return QStringLiteral\("data:image\/png;base64,/)
+  // 0.4.1: pages reach QML only as capped data URLs for SandboxImages.
+  assert.match(pageRender, /inline QString parallelShelfRenderPageDataUrl\(/)
+  assert.match(pageRender, /kParallelShelfMaxSandboxImageBytes/)
   assert.doesNotMatch(pageRender, /parallelShelfViewDir/)
   assert.match(pageRender, /parallelShelfAllowViewPngWrite/)
   assert.doesNotMatch(pageRender, /plugins\/parallel_shelf\/qml/)

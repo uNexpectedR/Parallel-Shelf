@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import "palette.js" as Palette
 import "catalog.js" as Catalog
+import "sandbox_images.js" as SandboxImg
 
 // The shelf screen. Everything that touches Logos is in Library.qml.
 Item {
@@ -80,12 +81,167 @@ Item {
     // from parallel_shelf_core via logos.callModuleAsync. nativeFilesSource is
     // tests-only and must stay empty in the Share proof.
     property var logosHost: null
+    property var sandboxImagesHost: null
     property url nativeFilesSource: ""
+    property var sandboxImageRegistry: null
+    property var sandboxImageInFlight: null
+    property string activeReaderSandboxUrl: ""
+    readonly property bool sandboxImagesActive: {
+        var _h = root.sandboxImagesHost
+        var _l = root.logosHost
+        var _s = _l ? _l.sandboxImages : null
+        return root.hasSandboxImagesApi()
+    }
+
+    signal coverRefreshRequested(string cid)
+
+    function sandboxImagesApi() {
+        var api = root.sandboxImagesHost
+        if (!api && root.logosHost && root.logosHost.sandboxImages)
+            api = root.logosHost.sandboxImages
+        if (!api) {
+            try {
+                if (typeof SandboxImages !== "undefined" && SandboxImages !== null)
+                    api = SandboxImages
+            } catch (e) {}
+        }
+        return SandboxImg.hasSandboxImagesApi(api) ? api : null
+    }
+
+    function hasSandboxImagesApi() {
+        return root.sandboxImagesApi() !== null
+    }
+
+    function ensureSandboxRegistry() {
+        if (!root.sandboxImageRegistry)
+            root.sandboxImageRegistry = SandboxImg.createSandboxImageRegistry()
+        if (!root.sandboxImageInFlight)
+            root.sandboxImageInFlight = SandboxImg.createSafeMap()
+        return root.sandboxImageRegistry
+    }
+
+    function retainSandboxImageUrl(sandboxUrl) {
+        if (!SandboxImg.isSandboxImageUrl(sandboxUrl)) return 0
+        return SandboxImg.retainSandboxImage(root.ensureSandboxRegistry(), sandboxUrl)
+    }
+
+    function releaseSandboxImageUrl(sandboxUrl) {
+        if (!SandboxImg.isSandboxImageUrl(sandboxUrl)) return false
+        if (!root.sandboxImageRegistry) return false
+        return SandboxImg.releaseSandboxImage(root.sandboxImageRegistry, sandboxUrl, function (urlToFree) {
+            var api = root.sandboxImagesApi()
+            if (api) {
+                try { api.release(urlToFree) } catch (e) {}
+            }
+        })
+    }
+
+    function releaseAllSandboxImages() {
+        root.activeReaderSandboxUrl = ""
+        root.sandboxImageInFlight = SandboxImg.createSafeMap()
+        if (!root.sandboxImageRegistry) return 0
+        return SandboxImg.releaseAllSandboxImages(root.sandboxImageRegistry, function (urlToFree) {
+            var api = root.sandboxImagesApi()
+            if (api) {
+                try { api.release(urlToFree) } catch (e) {}
+            }
+        })
+    }
+
+    function clearReaderPdfUrl() {
+        var prev = root.activeReaderSandboxUrl
+        root.activeReaderSandboxUrl = ""
+        root.readingPdfUrl = ""
+        if (prev)
+            root.releaseSandboxImageUrl(prev)
+    }
+
+    function requestSandboxPage(cid, page, width, onDone) {
+        cid = Catalog.cleanText(cid, 200)
+        var n = Math.max(0, Math.floor(Number(page) || 0))
+        var w = Math.max(400, Math.min(800, Math.floor(Number(width) || 640)))
+        var api = root.sandboxImagesApi()
+        if (!cid || !api) {
+            if (typeof onDone === "function")
+                onDone({ ok: false, source: "", code: "error", reason: "Could not draw this page." })
+            return
+        }
+        var reg = root.ensureSandboxRegistry()
+        var key = SandboxImg.pageCacheKey(cid, n, w)
+        var cached = SandboxImg.lookupCachedSandboxImage(reg, key)
+        if (cached) {
+            root.retainSandboxImageUrl(cached)
+            if (typeof onDone === "function")
+                onDone({ ok: true, source: cached, code: "ok", reason: "" })
+            return
+        }
+        var existing = SandboxImg.safeMapGet(root.sandboxImageInFlight, key)
+        if (existing) {
+            if (typeof onDone === "function")
+                existing.push(onDone)
+            return
+        }
+        var waiters = typeof onDone === "function" ? [onDone] : []
+        SandboxImg.safeMapSet(root.sandboxImageInFlight, key, waiters)
+
+        function deliver(resolved) {
+            var list = SandboxImg.safeMapGet(root.sandboxImageInFlight, key) || waiters
+            SandboxImg.safeMapDelete(root.sandboxImageInFlight, key)
+            if (!list.length) return
+            if (resolved && resolved.ok && resolved.source) {
+                var r
+                for (r = 0; r < list.length; r++)
+                    root.retainSandboxImageUrl(resolved.source)
+            }
+            var i
+            for (i = 0; i < list.length; i++) {
+                try {
+                    list[i](resolved)
+                } catch (e) {
+                    if (resolved && resolved.ok && resolved.source)
+                        root.releaseSandboxImageUrl(resolved.source)
+                }
+            }
+        }
+
+        disk.renderPageDataUrl(cid, n, w, function (dataUrl, err) {
+            var liveApi = root.sandboxImagesApi()
+            if (!liveApi) {
+                deliver({ ok: false, source: "", code: "error", reason: "Could not draw this page." })
+                return
+            }
+            var hit = SandboxImg.lookupCachedSandboxImage(reg, key)
+            if (hit) {
+                deliver({ ok: true, source: hit, code: "ok", reason: "" })
+                return
+            }
+            if (!dataUrl) {
+                deliver({ ok: false, source: "", code: "error", reason: String(err || "") })
+                return
+            }
+            var curList = SandboxImg.safeMapGet(root.sandboxImageInFlight, key) || waiters
+            if (!curList.length) {
+                SandboxImg.safeMapDelete(root.sandboxImageInFlight, key)
+                return
+            }
+            var res = SandboxImg.resolveSandboxDataUrl(dataUrl, function (u) {
+                return liveApi.sourceFor(u)
+            })
+            if (res.ok && res.source)
+                SandboxImg.registerSandboxImage(reg, key, res.source)
+            deliver(res)
+        })
+    }
 
     Component.onCompleted: {
         if (!root.logosHost) {
             try { root.logosHost = logos } catch (e) {}
         }
+    }
+
+    Component.onDestruction: {
+        root.readingPdfUrl = ""
+        root.releaseAllSandboxImages()
     }
 
     Keys.onEscapePressed: {
@@ -137,7 +293,13 @@ Item {
 
     function paintCover(cid) {
         cid = Catalog.cleanText(cid, 200)
-        if (!cid || !disk || typeof disk.renderPage !== "function")
+        if (!cid || !disk)
+            return
+        if (root.hasSandboxImagesApi()) {
+            root.coverRefreshRequested(cid)
+            return
+        }
+        if (typeof disk.renderPage !== "function")
             return
         var key = Catalog.holdName(cid)
         if (key)
@@ -240,12 +402,13 @@ Item {
             var url = String(root.readingPdfUrl)
             var item = root.readerPanel && root.readerPanel.pdfEngine
                        && root.readerPanel.pdfEngine.item
-            var ready = url.indexOf("page-") === 0
-                    && url.indexOf(".png") > 0
-                    && url.indexOf(":") < 0
-                    && url.indexOf("/") < 0
-                    && item
-                    && item.status === Image.Ready
+            var validUrl = root.hasSandboxImagesApi()
+                    ? SandboxImg.isSandboxImageUrl(url)
+                    : (url.indexOf("page-") === 0
+                       && url.indexOf(".png") > 0
+                       && url.indexOf(":") < 0
+                       && url.indexOf("/") < 0)
+            var ready = validUrl && item && item.status === Image.Ready
             if (ready)
                 return
             root.paintFailed = true
@@ -283,6 +446,37 @@ Item {
         disk.paintPdfPath = ""
         if (library && typeof library.destPath === "function")
             disk.paintPdfPath = library.destPath(work) || ""
+        if (root.hasSandboxImagesApi()) {
+            root.requestSandboxPage(work.cid, page, 640, function (res) {
+                var gotUrl = (res && res.ok && res.source) ? String(res.source) : ""
+                if (gen !== root.paintGen || !root || !root.isOpen(root.reading, work)) {
+                    if (gotUrl)
+                        root.releaseSandboxImageUrl(gotUrl)
+                    return
+                }
+                if (gotUrl && SandboxImg.isSandboxImageUrl(gotUrl)) {
+                    var prev = root.activeReaderSandboxUrl
+                    root.activeReaderSandboxUrl = gotUrl
+                    root.readingNote = ""
+                    root.readingPdfUrl = gotUrl
+                    if (prev)
+                        root.releaseSandboxImageUrl(prev)
+                    return
+                }
+                var msg = String((res && res.reason) || "")
+                if (Catalog.isTimeoutError(msg) && paintWatch.running)
+                    return
+                paintWatch.stop()
+                root.paintFailed = true
+                if (msg.indexOf("Could not draw") === 0)
+                    root.readingNote = msg
+                else if (msg)
+                    root.readingNote = "Could not draw this page. " + msg
+                else
+                    root.readingNote = "Could not draw this page."
+            })
+            return
+        }
         disk.renderPage(work.cid, page, 640, function (url, err) {
             if (gen !== root.paintGen) return
             if (!root || !root.isOpen(root.reading, work)) return
@@ -339,6 +533,8 @@ Item {
         root.paintFailed = false
         if (String(root.readingNote).indexOf("Could not draw") === 0)
             root.readingNote = ""
+        if (root.hasSandboxImagesApi())
+            root.clearReaderPdfUrl()
         paintWatch.gen = gen
         paintWatch.interval = Math.max(400, root.paintTimeoutMs)
         paintWatch.restart()
@@ -349,7 +545,7 @@ Item {
         paintWait.tries = 0
         var engine = root.readerPanel ? root.readerPanel.pdfEngine : null
         var item = engine && engine.status === Loader.Ready ? engine.item : null
-        if (item) {
+        if (item || root.hasSandboxImagesApi()) {
             root.startCorePaint(work, page, gen, item)
             return
         }
@@ -374,7 +570,7 @@ Item {
             readingPages = []
             readingNote = "Opening…"
             readingPdf = ""
-            readingPdfUrl = ""
+            root.clearReaderPdfUrl()
             readingPath = ""
         }
         library.fetch(work)
@@ -395,7 +591,7 @@ Item {
         reading = null
         readingPages = []
         readingPdf = ""
-        readingPdfUrl = ""
+        root.clearReaderPdfUrl()
         readingPath = ""
         readingNote = ""
         root.forceActiveFocus()
@@ -412,10 +608,12 @@ Item {
 
     FileBytes {
         id: disk
+        sandboxMode: root.sandboxImagesActive
         caller: function (module, method, args, done, timeoutMs) {
             library.call(module, method, args, done, timeoutMs)
         }
         onPageRendered: function (cid, page, rel) {
+            if (root.hasSandboxImagesApi()) return
             if (!root.reading || String(root.reading.cid) !== String(cid)) return
             if (!root.readerPanel || root.readerPanel.page !== page) return
             var item = root.readerPanel.pdfEngine && root.readerPanel.pdfEngine.item
@@ -500,6 +698,8 @@ Item {
                 }, staged)
             }
             root.paintCorePage(work, root.readerPanel ? root.readerPanel.page : 0)
+            if (root.hasSandboxImagesApi())
+                root.paintCover(work.cid)
         }
 
         onFileReady: function (work, path) {

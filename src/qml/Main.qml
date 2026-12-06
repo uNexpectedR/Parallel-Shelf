@@ -141,7 +141,7 @@ Item {
         var i
         for (i = 0; i < library.works.length; i++) {
             var w = library.works[i]
-            if (w && w.cid && w.kind !== "audiobook")
+            if (w && w.cid && Catalog.extensionOf(w.filename) === "pdf")
                 root.paintCover(w.cid)
         }
     }
@@ -410,7 +410,12 @@ Item {
             if (library.isMine(work)) {
                 var staged = library && library.lastShareFile
                              ? library.lastShareFile[work.cid] : ""
-                disk.persistHold(work.cid, pdf, function () {}, staged)
+                disk.persistHold(work.cid, pdf, function (ok, holdPath) {
+                    if (ok && holdPath) {
+                        library.rememberHold(work.cid, holdPath)
+                        library.dropCachedBytes(work.cid)
+                    }
+                }, staged)
             }
             root.paintCorePage(work, root.readerPanel ? root.readerPanel.page : 0)
         }

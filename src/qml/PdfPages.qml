@@ -47,29 +47,40 @@ Item {
         color: "#f4f1ea"
         visible: pageCount > 0 && pageImage.status !== Image.Ready
         Text {
+            objectName: "pdfFallbackText"
             anchors.centerIn: parent
             color: "#5c5346"
             font.pixelSize: 14
             text: view.failText.indexOf("Could not draw") === 0
                   ? view.failText
-                  : ("Rendering page " + (view.page + 1) + "…")
+                  : (view.loadExhausted
+                     ? "Could not draw this page."
+                     : ("Rendering page " + (view.page + 1) + "…"))
         }
     }
 
     property int loadTries: 0
-    property string lastSource: ""
+    property int maxLoadTries: 25
+    property bool loadExhausted: false
+    property string imageSource: ""
+    onFailTextChanged: {
+        if (view.failText.indexOf("Could not draw") === 0)
+            loadRetry.stop()
+    }
     onSourceChanged: {
-        if (view.source !== view.lastSource) {
-            view.loadTries = 0
-            view.lastSource = view.source
-        }
+        loadRetry.stop()
+        view.loadTries = 0
+        view.loadExhausted = false
+        view.imageSource = view.source
         if (view.source && view.source.indexOf("page-") === 0
-                && pageImage.status !== Image.Ready)
+                && pageImage.status !== Image.Ready
+                && view.failText.indexOf("Could not draw") !== 0)
             loadRetry.restart()
     }
 
     Timer {
         id: loadRetry
+        objectName: "loadRetryTimer"
         interval: 200
         repeat: true
         running: false
@@ -82,12 +93,27 @@ Item {
                 stop()
                 return
             }
+            if (view.failText.indexOf("Could not draw") === 0) {
+                stop()
+                return
+            }
+            if (view.loadTries >= view.maxLoadTries) {
+                stop()
+                view.loadExhausted = true
+                if (!view.failText)
+                    view.failText = "Could not draw this page."
+                return
+            }
             view.loadTries++
             var name = view.source
             var dest = view.pathFor(name)
             console.log("parallel-shelf: dest skip core " + dest + " rel=" + name)
-            view.source = ""
-            Qt.callLater(function () { view.source = name })
+            view.imageSource = ""
+            Qt.callLater(function () {
+                if (view.source === name && !view.loadExhausted
+                        && pageImage.status !== Image.Ready)
+                    view.imageSource = name
+            })
         }
     }
 
@@ -98,17 +124,30 @@ Item {
         fillMode: Image.PreserveAspectFit
         asynchronous: false
         cache: false
-        source: view.source
+        source: view.imageSource
         visible: status === Image.Ready
         onStatusChanged: {
-            console.log("parallel-shelf: Image.source=" + view.source
-                        + " status=" + status + " dest=" + view.pathFor(view.source))
+            console.log("parallel-shelf: Image.source=" + view.imageSource
+                        + " status=" + status + " dest=" + view.pathFor(view.imageSource))
             if (status === Image.Ready) {
                 loadRetry.stop()
+                view.loadExhausted = false
                 return
             }
             if (!view.source || view.source.indexOf("page-") !== 0) return
-            loadRetry.restart()
+            if (view.failText.indexOf("Could not draw") === 0) {
+                loadRetry.stop()
+                return
+            }
+            if (view.loadTries >= view.maxLoadTries || view.loadExhausted) {
+                loadRetry.stop()
+                view.loadExhausted = true
+                if (!view.failText)
+                    view.failText = "Could not draw this page."
+                return
+            }
+            if (!loadRetry.running)
+                loadRetry.restart()
         }
     }
 }

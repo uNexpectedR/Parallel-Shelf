@@ -339,6 +339,18 @@ inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, in
             .arg(key.isEmpty() ? QStringLiteral("page") : key,
                  QString::number(qMax(0, page)),
                  QString::number(seq)));
+    const QString stem = QFileInfo(prefix).fileName();
+    auto cleanupTemps = [&](const QString &keep = QString()) {
+        const QStringList leftover = QDir(dir).entryList(
+            QStringList() << (stem + QLatin1String(".png"))
+                          << (stem + QLatin1String("-*.png")),
+            QDir::Files);
+        for (const QString &name : leftover) {
+            const QString p = QDir(dir).filePath(name);
+            if (p != keep && p != dest)
+                QFile::remove(p);
+        }
+    };
     const int dpi = 72;
     auto run = [&](const QString &rawBin, bool single) -> bool {
         const QString bin = parallelShelfPreparePdftoppm(rawBin);
@@ -380,18 +392,20 @@ inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, in
             break;
         }
     }
-    if (!ran)
+    if (!ran) {
+        cleanupTemps();
         return QString();
+    }
 
     QString got = prefix + QStringLiteral(".png");
     if (!QFile::exists(got))
         got = prefix + QStringLiteral("-") + QString::number(page + 1)
                 + QStringLiteral(".png");
     if (!QFile::exists(got)) {
-        const QString stem = QFileInfo(prefix).fileName();
         const QStringList matches = QDir(dir).entryList(
                     QStringList() << (stem + QLatin1String(".png"))
-                                  << (stem + QLatin1String("-*.png")));
+                                  << (stem + QLatin1String("-*.png")),
+                    QDir::Files);
         if (matches.isEmpty())
             return QString();
         got = QDir(dir).filePath(matches.first());
@@ -401,11 +415,13 @@ inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, in
         if (!QFile::rename(got, dest)) {
             if (!QFile::copy(got, dest)) {
                 QFile::remove(got);
+                cleanupTemps();
                 return QString();
             }
             QFile::remove(got);
         }
     }
+    cleanupTemps();
     if (!parallelShelfPngReady(dest)) {
         QFile::remove(dest);
         return QString();

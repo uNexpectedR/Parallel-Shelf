@@ -277,18 +277,24 @@ Item {
                             property string coverRel: {
                                 var cid = card.modelData ? card.modelData.cid : ""
                                 var key = Catalog.holdName(cid)
-                                if (!key || (card.modelData && card.modelData.kind === "audiobook"))
+                                if (!key || !card.modelData || card.modelData.kind === "audiobook")
+                                    return ""
+                                if (Catalog.extensionOf(card.modelData.filename) !== "pdf")
                                     return ""
                                 return "page-" + key + "-0.png"
                             }
                             property string coverSrc: ""
+                            property int coverTries: 0
+                            property int maxCoverTries: 25
                             source: coverSrc
                             function armCover() {
+                                coverRetry.stop()
+                                coverTries = 0
                                 var cid = card.modelData ? card.modelData.cid : ""
                                 coverSrc = coverRel
-                                if (cid && card.modelData && card.modelData.kind !== "audiobook" && bay.app)
+                                if (coverRel && cid && bay.app)
                                     bay.app.paintCover(cid)
-                                if (coverRel)
+                                if (coverRel && status !== Image.Ready)
                                     coverRetry.restart()
                             }
                             Component.onCompleted: armCover()
@@ -304,12 +310,18 @@ Item {
                                     return
                                 }
                                 if (!name || name.indexOf("page-") !== 0) return
-                                coverRetry.restart()
+                                if (coverTries >= maxCoverTries) {
+                                    coverRetry.stop()
+                                    return
+                                }
+                                if (!coverRetry.running)
+                                    coverRetry.restart()
                             }
                         }
 
                         Timer {
                             id: coverRetry
+                            objectName: "coverRetryTimer"
                             interval: 120
                             repeat: true
                             running: false
@@ -324,16 +336,28 @@ Item {
                                     stop()
                                     return
                                 }
+                                if (coverArt.coverTries >= coverArt.maxCoverTries) {
+                                    stop()
+                                    coverArt.coverSrc = ""
+                                    return
+                                }
+                                coverArt.coverTries++
                                 if (cid && bay.app)
                                     bay.app.paintCover(cid)
                                 console.log("parallel-shelf: dest skip core "
                                             + (bay.app ? bay.app.pathFor(name) : "") + " rel=" + name)
                                 coverArt.coverSrc = ""
-                                Qt.callLater(function () { coverArt.coverSrc = name })
+                                Qt.callLater(function () {
+                                    if (coverArt.coverRel === name
+                                            && coverArt.coverTries <= coverArt.maxCoverTries
+                                            && coverArt.status !== Image.Ready)
+                                        coverArt.coverSrc = name
+                                })
                             }
                         }
 
                         Column {
+                            objectName: "cardCoverFallback"
                             anchors.fill: parent
                             anchors.margins: 10
                             spacing: 6

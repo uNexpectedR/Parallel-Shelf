@@ -14,7 +14,20 @@
 #include <QMutexLocker>
 #include <QString>
 #include <QStringList>
+#include <atomic>
+#include <cstdio>
 #include <cstring>
+
+inline constexpr qint64 kParallelShelfMaxBufferBytes = qint64(2) * 1024 * 1024 * 1024;
+
+inline bool parallelShelfBoundsOk(qint64 offset, qint64 size)
+{
+    if (offset < 0 || size < 0)
+        return false;
+    if (offset > kParallelShelfMaxBufferBytes)
+        return false;
+    return size <= kParallelShelfMaxBufferBytes - offset;
+}
 
 inline QMutex &parallelShelfHoldLock()
 {
@@ -89,7 +102,7 @@ inline qint64 parallelShelfFileSize(const QString &raw)
 
 inline QString parallelShelfReadPiece(const QString &raw, qint64 offset, qint64 size)
 {
-    if (offset < 0 || size <= 0)
+    if (offset < 0 || size <= 0 || !parallelShelfBoundsOk(offset, size))
         return QString();
     if (!parallelShelfAllowRead(raw))
         return QString();
@@ -99,7 +112,8 @@ inline QString parallelShelfReadPiece(const QString &raw, qint64 offset, qint64 
         const auto it = parallelShelfHold().constFind(path);
         if (it == parallelShelfHold().constEnd())
             return QString();
-        return parallelShelfFromBytes(it.value().mid(offset, size));
+        return parallelShelfFromBytes(it.value().mid(static_cast<qsizetype>(offset),
+                                                     static_cast<qsizetype>(size)));
     }
     const QString resolved = parallelShelfResolvePath(raw);
     if (resolved.isEmpty())
@@ -143,23 +157,25 @@ inline QString parallelShelfMkdir(const QString &raw)
 
 inline bool parallelShelfWritePiece(const QString &raw, qint64 offset, const QString &piece)
 {
-    if (offset < 0)
+    if (offset < 0 || !parallelShelfBoundsOk(offset, static_cast<qint64>(piece.size())))
         return false;
     if (!parallelShelfAllowWrite(raw))
         return false;
     const QString path = parallelShelfPath(raw);
     const QByteArray bytes = parallelShelfToBytes(piece);
+    if (!parallelShelfBoundsOk(offset, static_cast<qint64>(bytes.size())))
+        return false;
     if (parallelShelfIsMemory(path)) {
         QMutexLocker lock(&parallelShelfHoldLock());
         QByteArray &held = parallelShelfHold()[path];
         if (offset == 0)
             held = bytes;
         else {
-            const int need = int(offset + bytes.size());
+            const qsizetype need = static_cast<qsizetype>(offset + static_cast<qint64>(bytes.size()));
             if (held.size() < need)
                 held.resize(need);
             if (!bytes.isEmpty())
-                memcpy(held.data() + offset, bytes.constData(), size_t(bytes.size()));
+                memcpy(held.data() + static_cast<qsizetype>(offset), bytes.constData(), size_t(bytes.size()));
         }
         return true;
     }
@@ -264,6 +280,37 @@ inline QString parallelShelfWorkIndex(const QString &name)
     return parallelShelfResolvePath(out);
 }
 
+inline bool parallelShelfWriteJsonAtomic(const QString &resolved, const QByteArray &data)
+{
+    if (resolved.isEmpty() || !parallelShelfAllowDiskWrite(resolved))
+        return false;
+    static std::atomic<quint64> tmpSeq{0};
+    const QString tmp = resolved + QStringLiteral(".tmp.%1.%2")
+        .arg(QString::number(QCoreApplication::applicationPid()),
+             QString::number(++tmpSeq));
+    if (!parallelShelfAllowDiskWrite(tmp))
+        return false;
+    QFile out(tmp);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    if (out.write(data) != data.size() || !out.flush()) {
+        out.close();
+        QFile::remove(tmp);
+        return false;
+    }
+    out.close();
+#if defined(Q_OS_UNIX)
+    if (std::rename(QFile::encodeName(tmp).constData(),
+                    QFile::encodeName(resolved).constData()) == 0)
+        return true;
+#endif
+    QFile::remove(resolved);
+    if (QFile::rename(tmp, resolved))
+        return true;
+    QFile::remove(tmp);
+    return false;
+}
+
 inline void parallelShelfWriteIndex(const QString &indexPath, const QHash<QString, QString> &map)
 {
     if (indexPath.isEmpty() || !parallelShelfAllowDiskWrite(indexPath))
@@ -274,10 +321,33 @@ inline void parallelShelfWriteIndex(const QString &indexPath, const QHash<QStrin
     QJsonObject obj;
     for (auto it = map.constBegin(); it != map.constEnd(); ++it)
         obj.insert(it.key(), it.value());
-    QFile index(resolved);
-    if (!index.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        return;
-    index.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    parallelShelfWriteJsonAtomic(resolved, QJsonDocument(obj).toJson(QJsonDocument::Compact));
+}
+
+// Must be called with parallelShelfHoldLock() held.
+inline bool parallelShelfUpdateHoldsIndexLocked(const QString &indexPath,
+                                                const QString &cid,
+                                                const QString &path,
+                                                const QHash<QString, QString> *memMap = nullptr)
+{
+    if (indexPath.isEmpty() || !parallelShelfAllowDiskWrite(indexPath))
+        return false;
+    const QString resolved = parallelShelfResolvePath(indexPath);
+    if (resolved.isEmpty())
+        return false;
+    QJsonObject map;
+    QFile existing(resolved);
+    if (existing.open(QIODevice::ReadOnly)) {
+        map = QJsonDocument::fromJson(existing.readAll()).object();
+        existing.close();
+    }
+    if (memMap) {
+        for (auto it = memMap->constBegin(); it != memMap->constEnd(); ++it)
+            map.insert(it.key(), it.value());
+    }
+    if (!cid.isEmpty() && !path.isEmpty())
+        map.insert(cid, path);
+    return parallelShelfWriteJsonAtomic(resolved, QJsonDocument(map).toJson(QJsonDocument::Compact));
 }
 
 inline QString parallelShelfIndexLookup(const QString &indexPath, const QString &cid)
@@ -341,14 +411,9 @@ inline bool parallelShelfWriteHold(const QString &rawCid, const QString &rawPath
     }
     if (path.isEmpty() || path.at(0) != QLatin1Char('/'))
         return false;
-    {
-        QMutexLocker lock(&parallelShelfHoldLock());
-        parallelShelfHoldPaths().insert(cid, path);
-        parallelShelfWriteIndex(parallelShelfWorkIndex(QStringLiteral("parallel-shelf-holds.json")),
-                                parallelShelfHoldPaths());
-    }
     const QString sidecarPath = path + QStringLiteral(".cid");
-    if (parallelShelfAllowDiskWrite(sidecarPath)) {
+    const bool allowSidecar = parallelShelfAllowDiskWrite(sidecarPath);
+    if (allowSidecar) {
         const QString resolvedSidecar = parallelShelfResolvePath(sidecarPath);
         if (!resolvedSidecar.isEmpty()) {
             const QString parentDir = QFileInfo(resolvedSidecar).absolutePath();
@@ -359,19 +424,19 @@ inline bool parallelShelfWriteHold(const QString &rawCid, const QString &rawPath
                     sidecar.write(cid.toUtf8());
             }
         }
-        const QString indexPath = parallelShelfHoldsIndex(path);
-        if (!indexPath.isEmpty() && parallelShelfAllowDiskWrite(indexPath)) {
-            const QString resolvedIndex = parallelShelfResolvePath(indexPath);
-            if (!resolvedIndex.isEmpty()) {
-                QJsonObject map;
-                QFile index(resolvedIndex);
-                if (index.open(QIODevice::ReadOnly)) {
-                    map = QJsonDocument::fromJson(index.readAll()).object();
-                    index.close();
-                }
-                map.insert(cid, path);
-                if (index.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                    index.write(QJsonDocument(map).toJson(QJsonDocument::Compact));
+    }
+    {
+        QMutexLocker lock(&parallelShelfHoldLock());
+        parallelShelfHoldPaths().insert(cid, path);
+        const QString workIndex = parallelShelfWorkIndex(QStringLiteral("parallel-shelf-holds.json"));
+        parallelShelfUpdateHoldsIndexLocked(workIndex, cid, path, &parallelShelfHoldPaths());
+        if (allowSidecar) {
+            const QString indexPath = parallelShelfHoldsIndex(path);
+            if (!indexPath.isEmpty() && parallelShelfAllowDiskWrite(indexPath)) {
+                const QString resolvedIndex = parallelShelfResolvePath(indexPath);
+                const QString resolvedWork = workIndex.isEmpty() ? QString() : parallelShelfResolvePath(workIndex);
+                if (!resolvedIndex.isEmpty() && resolvedIndex != resolvedWork)
+                    parallelShelfUpdateHoldsIndexLocked(resolvedIndex, cid, path);
             }
         }
     }
@@ -615,6 +680,8 @@ inline bool parallelShelfCopyFile(const QString &rawSrc, const QString &rawDest)
 inline QString parallelShelfHoldRead(const QString &raw, qint64 offset, qint64 size,
                                      const QString &key)
 {
+    if (offset < 0 || size <= 0 || !parallelShelfBoundsOk(offset, size))
+        return QString();
     if (!parallelShelfAllowRead(raw))
         return QString();
     const QString piece = parallelShelfReadPiece(raw, offset, size);
@@ -622,18 +689,20 @@ inline QString parallelShelfHoldRead(const QString &raw, qint64 offset, qint64 s
     if (k.isEmpty() || piece.isEmpty())
         return piece;
     const QByteArray bytes = parallelShelfToBytes(piece);
+    if (!parallelShelfBoundsOk(offset, static_cast<qint64>(bytes.size())))
+        return QString();
     QMutexLocker lock(&parallelShelfHoldLock());
     QByteArray &held = parallelShelfPending()[k];
-    if (offset <= 0 || held.isEmpty())
+    if (offset == 0 || held.isEmpty())
         held = bytes;
     else if (offset == held.size())
         held += bytes;
     else {
-        const int need = int(offset + bytes.size());
+        const qsizetype need = static_cast<qsizetype>(offset + static_cast<qint64>(bytes.size()));
         if (held.size() < need)
             held.resize(need);
         if (!bytes.isEmpty())
-            memcpy(held.data() + offset, bytes.constData(), size_t(bytes.size()));
+            memcpy(held.data() + static_cast<qsizetype>(offset), bytes.constData(), size_t(bytes.size()));
     }
     return piece;
 }

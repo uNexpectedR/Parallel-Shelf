@@ -87,8 +87,15 @@ Item {
     property bool fileDone: false
 
     property int deliveryTries: 0
+    property bool deliveryStartPending: false
+    property bool deliverySubscribed: false
+    property bool deliveryHistoryReceived: false
+    property int historyFallbackMs: 3000
+    property string lastDeliveryError: ""
     property int storePeer: 0
+    readonly property int seenCap: 2000
     property var seenMessages: ({})
+    property var seenMessageOrder: []
     property string unannounced: ""
 
     property var queue: []
@@ -107,6 +114,7 @@ Item {
     property string lastCallError: ""
     property bool lastStorageNoise: false
     property var fetchedCatalogs: ({})
+    property var fetchedCatalogOrder: []
     property int largestCatalog: 0
     property string lastEventKey: ""
 
@@ -147,6 +155,8 @@ Item {
     property int catalogCount: 0
     property int catalogFailures: 0
     property int catalogGen: 0
+    property int catalogChunkGen: 0
+    property int catalogChunkTimeoutMs: 30000
 
     readonly property var storePeers: [
         "/dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby",
@@ -172,6 +182,8 @@ Item {
     Timer { id: giveUp; interval: 25000; onTriggered: lib.stopWaiting() }
     Timer { id: storageStartPoll; interval: 1000; repeat: true; onTriggered: lib.pollStorageStart() }
     Timer { id: deliveryRetry; interval: 1500; onTriggered: lib.startDelivery() }
+    Timer { id: historyFallback; interval: lib.historyFallbackMs; repeat: false; onTriggered: lib.onHistoryFallback() }
+    Timer { id: catalogChunkWatch; interval: lib.catalogChunkTimeoutMs; repeat: false; onTriggered: lib.catalogChunkTimedOut() }
     Timer { id: jobWatch; interval: 60000; onTriggered: lib.jobTimedOut() }
     Timer { id: jobPoll; interval: 400; repeat: true; onTriggered: lib.pollJob() }
     Timer { id: jobGrace; interval: 800; onTriggered: lib.jobStreamClosed() }
@@ -363,7 +375,7 @@ Item {
             "storage_module": ["storageStart", "storageUploadProgress", "storageUploadDone",
                                "storageDownloadProgress", "storageDownloadDone",
                                "storageDownloadManifestDone"],
-            "delivery_module": ["messageReceived"]
+            "delivery_module": ["messageReceived", "nodeStarted", "messageError"]
         }
         var module
         for (module in events) {
@@ -398,7 +410,15 @@ Item {
     }
 
     function handleEvent(module, event, data) {
-        var rawKey = String(data && data.length !== undefined ? data[0] : data)
+        var rawKey = ""
+        if (data && data.length !== undefined && typeof data !== "string") {
+            rawKey = String(data[0])
+            if (data.length > 1) rawKey += ":" + String(data[1])
+        } else if (data && typeof data === "object") {
+            try { rawKey = JSON.stringify(data) } catch (e) { rawKey = String(data) }
+        } else {
+            rawKey = String(data)
+        }
         var key = module + "." + event + ":" + rawKey
         if (key && key === lastEventKey) return
         lastEventKey = key
@@ -408,8 +428,14 @@ Item {
         if (module === "storage_module") {
             var payload = Catalog.eventPayload(data)
             if (payload) onStorage(event, payload)
-        } else if (module === "delivery_module" && event === "messageReceived") {
-            onMessage(part(data, 0), part(data, 1), part(data, 2), part(data, 4))
+        } else if (module === "delivery_module") {
+            if (event === "messageReceived") {
+                onMessage(part(data, 0), part(data, 1), part(data, 2), part(data, 4), part(data, 3))
+            } else if (event === "nodeStarted") {
+                onNodeStarted(data)
+            } else if (event === "messageError") {
+                onMessageError(data)
+            }
         }
     }
 
@@ -904,20 +930,140 @@ Item {
 
     // ---- Logos Delivery ---------------------------------------------------
 
+    function rememberSeenMessage(hash) {
+        if (!hash || seenMessages[hash]) return
+        seenMessages[hash] = true
+        seenMessageOrder.push(hash)
+        while (seenMessageOrder.length > seenCap) {
+            var oldest = seenMessageOrder.shift()
+            delete seenMessages[oldest]
+        }
+    }
+
+    function rememberFetchedCatalog(cid) {
+        if (!cid || fetchedCatalogs[cid]) return
+        fetchedCatalogs[cid] = true
+        fetchedCatalogOrder.push(cid)
+        while (fetchedCatalogOrder.length > seenCap) {
+            var oldest = fetchedCatalogOrder.shift()
+            delete fetchedCatalogs[oldest]
+        }
+    }
+
+    function forgetFetchedCatalog(cid) {
+        if (!cid || !fetchedCatalogs[cid]) return
+        delete fetchedCatalogs[cid]
+        var idx = fetchedCatalogOrder.indexOf(cid)
+        if (idx >= 0) fetchedCatalogOrder.splice(idx, 1)
+    }
+
     function startDelivery() {
-        call("delivery_module", "createNode", ['{"mode":"Edge","preset":"logos.dev"}'], function (created) {
-            if (!created.ok && !Catalog.alreadyDone(created.error)) return deliveryFailed("createNode", created.error)
+        if (deliveryState === "running") return
+        deliverySubscribed = false
+        deliveryStartPending = false
+        deliveryHistoryReceived = false
+        historyFallback.stop()
+        function dispatchStart() {
+            deliveryStartPending = true
             call("delivery_module", "start", [], function (started) {
-                if (!started.ok && !Catalog.alreadyDone(started.error)) return deliveryFailed("start", started.error)
-                call("delivery_module", "subscribe", [Catalog.TOPIC], function (subscribed) {
-                    if (!subscribed.ok && !Catalog.alreadyDone(subscribed.error))
-                        return deliveryFailed("subscribe", subscribed.error)
-                    deliveryState = "running"
-                    readHistory()
-                    announce()
-                })
+                if (deliveryState === "running") return
+                if (started.ok) return // wait for nodeStarted event
+                deliveryStartPending = false
+                if (Catalog.alreadyDone(started.error)) {
+                    onDeliveryStarted()
+                    return
+                }
+                deliveryFailed("start", started.error)
+            })
+        }
+        call("delivery_module", "createNode",
+             ['{"mode":"Edge","preset":"logos.dev","messagingOverrides":{"backfillEnabled":true}}'],
+             function (created) {
+            if (created.ok) {
+                dispatchStart()
+                return
+            }
+            if (!Catalog.alreadyDone(created.error))
+                return deliveryFailed("createNode", created.error)
+            call("delivery_module", "getConnectionStatus", [], function (status) {
+                var s = status && status.ok ? String(status.value || "") : ""
+                if (s === "Connected" || s === "PartiallyConnected") {
+                    onDeliveryStarted()
+                    return
+                }
+                dispatchStart()
             })
         })
+    }
+
+    function onNodeStarted(data) {
+        var ok = false
+        var msg = ""
+        if (data && data.length !== undefined && typeof data !== "string") {
+            ok = data[0] === true || String(data[0]).toLowerCase() === "true"
+            msg = part(data, 1)
+        } else {
+            var p = Catalog.eventPayload(data)
+            if (p) {
+                ok = p.success === true || String(p.success).toLowerCase() === "true"
+                msg = p.message ? String(p.message) : ""
+            } else {
+                ok = data === true || String(data).toLowerCase() === "true"
+            }
+        }
+        if (!deliveryStartPending && deliveryState === "running") return
+        deliveryStartPending = false
+        if (ok) {
+            onDeliveryStarted()
+        } else {
+            deliveryFailed("nodeStarted", msg || "node failed to start")
+        }
+    }
+
+    function onMessageError(data) {
+        var hash = ""
+        var kind = ""
+        var err = ""
+        if (data && data.length !== undefined && typeof data !== "string") {
+            hash = part(data, 0)
+            kind = part(data, 1)
+            err = part(data, 2)
+        } else {
+            var p = Catalog.eventPayload(data)
+            if (p) {
+                hash = p.messageHash ? String(p.messageHash) : ""
+                kind = p.kind ? String(p.kind) : ""
+                err = p.error ? String(p.error) : ""
+            }
+        }
+        var line = "delivery messageError" + (hash ? (" hash=" + hash) : "")
+            + (kind ? (" kind=" + kind) : "")
+            + (err ? (" error=" + err) : "")
+        lastDeliveryError = line
+        log(line)
+    }
+
+    function onDeliveryStarted() {
+        deliveryStartPending = false
+        if (deliveryState === "running" || deliverySubscribed) return
+        deliverySubscribed = true
+        call("delivery_module", "subscribe", [Catalog.TOPIC], function (subscribed) {
+            if (!subscribed.ok && !Catalog.alreadyDone(subscribed.error)) {
+                deliverySubscribed = false
+                return deliveryFailed("subscribe", subscribed.error)
+            }
+            deliveryState = "running"
+            storePeer = 0
+            if (!deliveryHistoryReceived)
+                historyFallback.restart()
+            announce()
+        })
+    }
+
+    function onHistoryFallback() {
+        if (deliveryState !== "running" || deliveryHistoryReceived) return
+        log("delivery backfill returned nothing; falling back to storeQuery")
+        readHistory()
     }
 
     function deliveryFailed(step, why) {
@@ -939,11 +1085,15 @@ Item {
             wantCatalog(ann.cid, timestamp)
     }
 
-    function onMessage(hash, topic, body, timestamp) {
+    function onMessage(hash, topic, body, timestamp, source) {
         if (topic && topic !== Catalog.TOPIC) return
+        if (source === "history") {
+            deliveryHistoryReceived = true
+            historyFallback.stop()
+        }
         if (hash) {
             if (seenMessages[hash]) return
-            seenMessages[hash] = true
+            rememberSeenMessage(hash)
         }
         applyDeliveryBody(body, timestamp)
     }
@@ -988,7 +1138,7 @@ Item {
     function wantCatalog(cid, deliveredAt) {
         cid = Catalog.cleanText(cid, 200)
         if (!cid || fetchedCatalogs[cid] || queue.length >= Catalog.QUEUE_MAX) return
-        fetchedCatalogs[cid] = true
+        rememberFetchedCatalog(cid)
         log("want catalog " + cid)
         queue = queue.concat([{
             cid: cid,

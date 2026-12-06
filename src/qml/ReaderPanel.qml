@@ -61,6 +61,197 @@ Rectangle {
     }
 
     property alias pdfPan: paperPan
+    property alias textScroll: scroll
+    property alias prevButton: prevBtn
+    property alias nextButton: nextBtn
+    property alias jumpField: jump
+    property real wheelThreshold: 120
+    property int wheelCooldownMs: 250
+    property real wheelAccum: 0
+    property bool wheelLocked: false
+    property string _pendingScrollEdge: ""
+
+    Timer {
+        id: wheelIdleTimer
+        interval: panel.wheelCooldownMs
+        repeat: false
+        onTriggered: {
+            panel.wheelAccum = 0
+            panel.wheelLocked = false
+        }
+    }
+
+    function resetWheelState() {
+        wheelIdleTimer.stop()
+        panel.wheelAccum = 0
+        panel.wheelLocked = false
+    }
+
+    function focusReader() {
+        if (panel.visible)
+            panel.forceActiveFocus()
+    }
+
+    function canPrev() {
+        return panel.pages.length > 0 && panel.page > 0
+    }
+
+    function canNext() {
+        return panel.pages.length > 0 && panel.page < panel.pages.length - 1
+    }
+
+    function goToPage(index, edge) {
+        var last = panel.pages.length - 1
+        if (last < 0)
+            return false
+        var target = Math.max(0, Math.min(last, Number(index)))
+        if (isNaN(target) || target === panel.page)
+            return false
+        panel._pendingScrollEdge = edge || ""
+        panel.page = target
+        return true
+    }
+
+    function nextPage(edge) {
+        return panel.goToPage(panel.page + 1, edge)
+    }
+
+    function prevPage(edge) {
+        return panel.goToPage(panel.page - 1, edge)
+    }
+
+    function firstPage() {
+        return panel.goToPage(0, "")
+    }
+
+    function lastPage() {
+        return panel.goToPage(panel.pages.length - 1, "")
+    }
+
+    function pageFitsInView(flick) {
+        if (!flick || flick.width <= 0 || flick.height <= 0)
+            return true
+        var extraY = flick.contentHeight - flick.height
+        var extraX = flick.contentWidth - flick.width
+        return extraY <= 1 && extraX <= 1
+    }
+
+    function positionPan(edge) {
+        paperPan.cancelFlick()
+        scroll.cancelFlick()
+        if (paperPan.width > 0) {
+            paperPan.contentX = Math.max(0, (paperPan.contentWidth - paperPan.width) / 2)
+            var maxPaperY = Math.max(0, paperPan.contentHeight - paperPan.height)
+            if (edge === "top")
+                paperPan.contentY = 0
+            else if (edge === "bottom")
+                paperPan.contentY = maxPaperY
+            else
+                paperPan.contentY = maxPaperY / 2
+        }
+        var maxScrollY = Math.max(0, scroll.contentHeight - scroll.height)
+        if (edge === "bottom")
+            scroll.contentY = maxScrollY
+        else
+            scroll.contentY = 0
+    }
+
+    function handlePageWheel(wheel, flick) {
+        if (!panel.visible || panel.pages.length === 0) {
+            wheel.accepted = true
+            return
+        }
+        var ax = wheel.angleDelta ? wheel.angleDelta.x : 0
+        var ay = wheel.angleDelta ? wheel.angleDelta.y : 0
+        var px = wheel.pixelDelta ? wheel.pixelDelta.x : 0
+        var py = wheel.pixelDelta ? wheel.pixelDelta.y : 0
+        var dx = ax !== 0 ? ax : px
+        var dy = ay !== 0 ? ay : py
+        if (dx === 0 && dy === 0) {
+            wheel.accepted = true
+            return
+        }
+        if (panel.wheelLocked) {
+            wheelIdleTimer.restart()
+            wheel.accepted = true
+            return
+        }
+        if (panel.pageFitsInView(flick)) {
+            var delta = Math.abs(dy) >= Math.abs(dx) ? dy : dx
+            if ((delta < 0 && panel.wheelAccum > 0) || (delta > 0 && panel.wheelAccum < 0))
+                panel.wheelAccum = 0
+            panel.wheelAccum += delta
+            wheelIdleTimer.restart()
+            if (panel.wheelAccum <= -panel.wheelThreshold) {
+                panel.wheelAccum = 0
+                if (panel.nextPage("")) {
+                    panel.wheelLocked = true
+                    wheelIdleTimer.restart()
+                }
+            } else if (panel.wheelAccum >= panel.wheelThreshold) {
+                panel.wheelAccum = 0
+                if (panel.prevPage("")) {
+                    panel.wheelLocked = true
+                    wheelIdleTimer.restart()
+                }
+            }
+            wheel.accepted = true
+            return
+        }
+
+        // Zoomed in / page larger than view: pan normally; turn only when
+        // already at the bottom edge (scroll down) or top edge (scroll up).
+        if (Math.abs(dy) < Math.abs(dx) || dy === 0) {
+            panel.wheelAccum = 0
+            wheel.accepted = false
+            return
+        }
+        var maxY = Math.max(0, flick.contentHeight - flick.height)
+        var atTop = flick.contentY <= 1
+        var atBottom = flick.contentY >= maxY - 1
+        if (dy < 0 && atBottom) {
+            if (!panel.canNext()) {
+                panel.wheelAccum = 0
+                wheel.accepted = true
+                return
+            }
+            if (panel.wheelAccum > 0)
+                panel.wheelAccum = 0
+            panel.wheelAccum += dy
+            wheelIdleTimer.restart()
+            if (panel.wheelAccum <= -panel.wheelThreshold) {
+                panel.wheelAccum = 0
+                if (panel.nextPage("top")) {
+                    panel.wheelLocked = true
+                    wheelIdleTimer.restart()
+                }
+            }
+            wheel.accepted = true
+            return
+        }
+        if (dy > 0 && atTop) {
+            if (!panel.canPrev()) {
+                panel.wheelAccum = 0
+                wheel.accepted = true
+                return
+            }
+            if (panel.wheelAccum < 0)
+                panel.wheelAccum = 0
+            panel.wheelAccum += dy
+            wheelIdleTimer.restart()
+            if (panel.wheelAccum >= panel.wheelThreshold) {
+                panel.wheelAccum = 0
+                if (panel.prevPage("bottom")) {
+                    panel.wheelLocked = true
+                    wheelIdleTimer.restart()
+                }
+            }
+            wheel.accepted = true
+            return
+        }
+        panel.wheelAccum = 0
+        wheel.accepted = false
+    }
 
     function centerPan() {
         if (!paperPan.width)
@@ -76,7 +267,68 @@ Rectangle {
                     + paperPan.contentY + " zoom=" + panel.zoom)
     }
 
-    onZoomChanged: Qt.callLater(panel.centerPan)
+    onZoomChanged: {
+        panel.wheelAccum = 0
+        Qt.callLater(panel.centerPan)
+    }
+
+    Component.onCompleted: {
+        if (panel.visible)
+            panel.focusReader()
+    }
+
+    onVisibleChanged: {
+        if (visible) {
+            panel.focusReader()
+            Qt.callLater(function () {
+                if (panel.visible && !jump.editing)
+                    panel.focusReader()
+            })
+        } else {
+            panel.resetWheelState()
+            panel._pendingScrollEdge = ""
+        }
+    }
+
+    Keys.onPressed: function (event) {
+        if (!panel.visible)
+            return
+        if (event.key === Qt.Key_Escape) {
+            if (panel.fullScreen) {
+                panel.fullScreen = false
+                console.log("parallel-shelf: fullscreen " + panel.fullScreen)
+                panel.focusReader()
+            } else {
+                panel.closed()
+            }
+            event.accepted = true
+            return
+        }
+        if (jump.editing)
+            return
+        var mods = event.modifiers
+        if (mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+            return
+        if (event.key === Qt.Key_Right || event.key === Qt.Key_PageDown) {
+            panel.nextPage("")
+            event.accepted = true
+        } else if (event.key === Qt.Key_Left || event.key === Qt.Key_PageUp) {
+            panel.prevPage("")
+            event.accepted = true
+        } else if (event.key === Qt.Key_Space) {
+            if (mods & Qt.ShiftModifier)
+                panel.prevPage("")
+            else
+                panel.nextPage("")
+            event.accepted = true
+        } else if (event.key === Qt.Key_Home) {
+            panel.firstPage()
+            event.accepted = true
+        } else if (event.key === Qt.Key_End) {
+            panel.lastPage()
+            event.accepted = true
+        }
+    }
 
     function skipToPage(raw) {
         var n = parseInt(String(raw !== undefined ? raw : jump.text), 10)
@@ -90,22 +342,29 @@ Rectangle {
         if (n > last)
             n = last
         jump.text = String(n)
+        panel._pendingScrollEdge = ""
         panel.page = n - 1
         console.log("parallel-shelf: skip to " + n + " of " + last)
     }
 
-
-
     onPagesChanged: {
+        panel.resetWheelState()
+        panel._pendingScrollEdge = ""
         page = 0
         jump.text = panel.pages.length ? "1" : ""
         if (pdfEngine.item)
             pdfEngine.sizeItem()
     }
     onPageChanged: {
-        scroll.contentY = 0
+        var edge = panel._pendingScrollEdge
+        var targetPage = panel.page
+        panel._pendingScrollEdge = ""
         jump.text = panel.pages.length ? String(panel.page + 1) : ""
-        Qt.callLater(panel.centerPan)
+        panel.positionPan(edge)
+        Qt.callLater(function () {
+            if (panel.page === targetPage)
+                panel.positionPan(edge)
+        })
     }
 
     width: panel.fullScreen && parent ? parent.width : Math.min(parent ? parent.width - 32 : 720, 720)
@@ -114,7 +373,11 @@ Rectangle {
     color: pal.white
     border.color: pal.line
 
-    MouseArea { anchors.fill: parent }
+    MouseArea {
+        anchors.fill: parent
+        onPressed: function (mouse) { panel.focusReader() }
+        onWheel: function (wheel) { wheel.accepted = true }
+    }
 
     Row {
         id: tools
@@ -124,30 +387,45 @@ Rectangle {
         spacing: 8
 
         ShelfButton {
+            objectName: "zoomOutButton"
             pal: panel.pal
             text: "−"
-            onClicked: panel.zoomOut()
+            onClicked: {
+                panel.zoomOut()
+                panel.focusReader()
+            }
         }
         ShelfButton {
+            objectName: "fitButton"
             pal: panel.pal
             text: "Fit"
-            onClicked: panel.fitPage()
+            onClicked: {
+                panel.fitPage()
+                panel.focusReader()
+            }
         }
         ShelfButton {
+            objectName: "zoomInButton"
             pal: panel.pal
             text: "+"
-            onClicked: panel.zoomIn()
+            onClicked: {
+                panel.zoomIn()
+                panel.focusReader()
+            }
         }
         ShelfButton {
+            objectName: "fullScreenButton"
             pal: panel.pal
             text: panel.fullScreen ? "Exit full screen" : "Full screen"
             onClicked: {
                 panel.fullScreen = !panel.fullScreen
                 console.log("parallel-shelf: fullscreen " + panel.fullScreen)
+                panel.focusReader()
             }
         }
         ShelfButton {
             id: close
+            objectName: "closeButton"
             pal: panel.pal
             text: "Close"
             onClicked: panel.closed()
@@ -254,8 +532,11 @@ Rectangle {
                 anchors.topMargin: -12
                 anchors.bottomMargin: -12
                 cursorShape: Qt.PointingHandCursor
-                onPressed: panel.zoomFromMouse(mouse.x, zoomTrack.width)
-                onPositionChanged: {
+                onPressed: function (mouse) {
+                    panel.focusReader()
+                    panel.zoomFromMouse(mouse.x, zoomTrack.width)
+                }
+                onPositionChanged: function (mouse) {
                     if (pressed)
                         panel.zoomFromMouse(mouse.x, zoomTrack.width)
                 }
@@ -301,6 +582,7 @@ Rectangle {
 
     Flickable {
         id: scroll
+        objectName: "textScroll"
         anchors.top: rule.bottom
         anchors.bottom: turner.top
         anchors.left: rule.left
@@ -326,6 +608,21 @@ Rectangle {
         }
     }
 
+    MouseArea {
+        id: textWheelArea
+        objectName: "textWheelArea"
+        anchors.fill: scroll
+        z: 1
+        visible: scroll.visible
+        onPressed: function (mouse) {
+            panel.focusReader()
+            mouse.accepted = false
+        }
+        onWheel: function (wheel) {
+            panel.handlePageWheel(wheel, scroll)
+        }
+    }
+
     Item {
         id: pdfPane
         objectName: "pdfPane"
@@ -344,7 +641,7 @@ Rectangle {
             anchors.fill: parent
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            interactive: panel.zoom > 1.02
+            interactive: panel.showingPdf && panel.zoom > 1.02
             contentWidth: width * Math.max(1, panel.zoom)
             contentHeight: height * Math.max(1, panel.zoom)
 
@@ -375,6 +672,21 @@ Rectangle {
                     if (String(item.source) !== String(panel.pdfUrl))
                         item.source = panel.pdfUrl
                 }
+            }
+        }
+
+        MouseArea {
+            id: pdfWheelArea
+            objectName: "pdfWheelArea"
+            anchors.fill: parent
+            z: 10
+            visible: panel.showingPdf && panel.pages.length > 0
+            onPressed: function (mouse) {
+                panel.focusReader()
+                mouse.accepted = false
+            }
+            onWheel: function (wheel) {
+                panel.handlePageWheel(wheel, paperPan)
             }
         }
     }
@@ -448,10 +760,14 @@ Rectangle {
 
         ShelfButton {
             id: prevBtn
+            objectName: "prevButton"
             pal: panel.pal
             text: "Previous"
-            enabled: panel.page > 0
-            onClicked: panel.page--
+            enabled: panel.pages.length > 0 && panel.page > 0
+            onClicked: {
+                panel.prevPage("")
+                panel.focusReader()
+            }
         }
 
         Row {
@@ -468,19 +784,27 @@ Rectangle {
 
             ShelfField {
                 id: jump
+                objectName: "pageJump"
                 width: 56
                 height: 36
                 pal: panel.pal
                 placeholder: "Page"
                 maximumLength: 5
                 Component.onCompleted: text = panel.pages.length ? String(panel.page + 1) : ""
-                onAccepted: panel.skipToPage()
+                onAccepted: {
+                    panel.skipToPage()
+                    panel.focusReader()
+                }
             }
 
             ShelfButton {
+                objectName: "goButton"
                 pal: panel.pal
                 text: "Go"
-                onClicked: panel.skipToPage()
+                onClicked: {
+                    panel.skipToPage()
+                    panel.focusReader()
+                }
             }
 
             Text {
@@ -492,11 +816,16 @@ Rectangle {
         }
 
         ShelfButton {
+            id: nextBtn
+            objectName: "nextButton"
             anchors.right: parent.right
             pal: panel.pal
             text: "Next"
-            enabled: panel.page < panel.pages.length - 1
-            onClicked: panel.page++
+            enabled: panel.pages.length > 0 && panel.page < panel.pages.length - 1
+            onClicked: {
+                panel.nextPage("")
+                panel.focusReader()
+            }
         }
     }
 }

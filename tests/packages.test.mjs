@@ -403,7 +403,7 @@ test("Open retrieves with downloadToUrl, Share uses uploadUrl like muster", () =
   assert.match(reader, /zoomBar/)
   assert.match(reader, /zoomSlider/)
   assert.match(reader, /objectName: "pdfPan"/)
-  assert.match(reader, /interactive: panel.zoom > 1.02/)
+  assert.match(reader, /interactive: panel.showingPdf && panel.zoom > 1.02/)
   assert.match(pdfPages, /loadRetry/)
   assert.match(pdfPages, /interval: 200/)
   assert.match(pdfPages, /dest skip core/)

@@ -89,8 +89,14 @@ Item {
     }
 
     Keys.onEscapePressed: {
-        if (reading) closeReader()
-        else if (saveBrowse.picking) {
+        if (reading) {
+            if (reader.fullScreen) {
+                reader.fullScreen = false
+                reader.focusReader()
+            } else {
+                closeReader()
+            }
+        } else if (saveBrowse.picking) {
             saveBrowse.close()
             saving = null
         } else if (adding && !library.sharing) adding = false
@@ -385,12 +391,14 @@ Item {
         paintWait.stop()
         paintGen++
         paintFailed = false
+        reader.fullScreen = false
         reading = null
         readingPages = []
         readingPdf = ""
         readingPdfUrl = ""
         readingPath = ""
         readingNote = ""
+        root.forceActiveFocus()
     }
 
     function closePlayer() {

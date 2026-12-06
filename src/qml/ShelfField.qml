@@ -6,6 +6,8 @@ Rectangle {
     property alias text: input.text
     property alias maximumLength: input.maximumLength
     property alias cursorPosition: input.cursorPosition
+    property alias input: input
+    readonly property bool editing: input.activeFocus
     property bool wrap: false
     property string placeholder: ""
     property var pal

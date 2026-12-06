@@ -332,6 +332,50 @@ Item {
                                 Qt.callLater(function () { coverArt.coverSrc = name })
                             }
                         }
+
+                        Column {
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            spacing: 6
+                            visible: coverArt.status !== Image.Ready
+
+                            Text {
+                                width: parent.width
+                                wrapMode: Text.WordWrap
+                                maximumLineCount: 4
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                color: "#f5fbff"
+                                font.pixelSize: 13
+                                font.family: "Georgia"
+                                font.bold: true
+                                text: card.modelData ? (card.modelData.title || "") : ""
+                            }
+
+                            Text {
+                                width: parent.width
+                                wrapMode: Text.WordWrap
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                color: "#e0e8ee"
+                                font.pixelSize: 11
+                                font.family: "Avenir Next"
+                                text: card.modelData ? (card.modelData.author || "") : ""
+                            }
+
+                            Text {
+                                objectName: "cardAudioNotice"
+                                width: parent.width
+                                wrapMode: Text.WordWrap
+                                textFormat: Text.PlainText
+                                visible: !!(card.modelData && card.modelData.kind === "audiobook")
+                                color: "#ffe7b3"
+                                font.pixelSize: 10
+                                font.family: "Avenir Next"
+                                text: "Audio playback is not available in this Basecamp. Use Download below."
+                            }
+                        }
                     }
 
                     Rectangle {
@@ -422,6 +466,9 @@ Item {
 
                 Text {
                     objectName: "downloadButton"
+                    property bool savingThis: !!(bay.library && bay.library.saveBusy && bay.app
+                                                 && bay.app.saving && card.modelData
+                                                 && bay.app.saving.id === card.modelData.id)
                     z: 6
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
@@ -432,13 +479,16 @@ Item {
                     font.bold: true
                     style: Text.Outline
                     styleColor: "#071018"
+                    opacity: (bay.library && bay.library.saveBusy && !savingThis) ? 0.55 : 1
                     text: {
+                        if (savingThis) return "Downloading…"
                         var mb = Catalog.sizeLabel(card.modelData.size)
                         return mb ? "Download(" + mb + ")" : "Download"
                     }
                     MouseArea {
                         anchors.fill: parent
                         anchors.margins: -6
+                        enabled: !(bay.library && bay.library.saveBusy)
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             if (bay.app)

@@ -5,8 +5,8 @@ import "bytes.js" as Bytes
 // Stands in for the `logos` object Basecamp hands an app, with Logos Storage
 // and Logos Delivery behind it.
 //
-// It follows the published interfaces of logos-storage-module v3.0.2 and
-// logos-delivery-module v0.3.3: the same methods, the same arguments, the
+// It follows the published interfaces of logos-storage-module v3.1.0 and
+// logos-delivery-module v0.4.0: the same methods, the same arguments, the
 // same events. When the app calls one in a way the real module would not
 // accept, that is recorded on the network as a mistake and the test fails.
 Item {
@@ -45,6 +45,8 @@ Item {
     property bool storageCreated: false
     property bool storageRunning: false
     property bool deliveryRunning: false
+    property bool storageStartEvent: true
+    property var advertised: ({})
     property var topics: []
     property var uploads: ({})
     property var cancelled: ({})
@@ -144,7 +146,7 @@ Item {
     // the same QFile helper the core module ships (tests/TestFileBytes). The
     // view never imports that plugin; it only calls callModuleAsync.
     function shelfCore(method, args) {
-        if (method === "snapshot") return ok('{"version":"0.1.5"}')
+        if (method === "snapshot") return ok('{"version":"0.2.0"}')
         if (method === "fetchDest") {
             if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
             var dest = TestFileBytes.fetchDest(args[0], args[1])
@@ -307,7 +309,7 @@ Item {
         }
         if (method === "loadConfigOrDefault") {
             if (wrong(method, args, [])) return failed("bad arguments")
-            return ok('{"network":"logos.test","config-version":1}')
+            return ok('{"network":"logos.test","config-version":6}')
         }
         if (method === "init") {
             if (wrong(method, args, ["string"])) return false
@@ -318,7 +320,6 @@ Item {
                 return false
             }
             if (storageCreated) {
-                network.mistake("init called twice")
                 return false
             }
             storageCreated = true
@@ -332,7 +333,8 @@ Item {
             }
             events.push(function () {
                 storageRunning = true
-                storageEvent("storageStart", { success: true, message: "" })
+                if (fake.storageStartEvent)
+                    storageEvent("storageStart", { success: true, message: "" })
             })
             return true
         }
@@ -379,6 +381,7 @@ Item {
         }
         if (method === "downloadChunks") {
             if (wrong(method, args, ["string", "boolean", "number", "boolean", "boolean"])) return failed("bad arguments")
+            if (args[4]) advertised[args[0]] = true
             if (fake.contextAlreadyInitialized) {
                 downloadChunks(args[0], args[2], events, args[1])
                 return failed("Context already initialized")
@@ -388,7 +391,23 @@ Item {
         if (method === "downloadToUrl") {
             if (wrong(method, args, ["string", "string", "boolean", "number", "boolean", "boolean"]))
                 return failed("bad arguments")
+            if (args[5]) advertised[args[0]] = true
             return downloadToUrl(args[0], args[1], events)
+        }
+        if (method === "fetch") {
+            if (wrong(method, args, ["string", "boolean", "boolean"])) return failed("bad arguments")
+            if (network.files[args[0]] === undefined) return failed("manifest not found")
+            if (args[2]) advertised[args[0]] = true
+            return ok()
+        }
+        if (method === "getAdvertise") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            return ok(!!advertised[args[0]])
+        }
+        if (method === "setAdvertise") {
+            if (wrong(method, args, ["string", "boolean"])) return failed("bad arguments")
+            advertised[args[0]] = args[1]
+            return ok()
         }
         network.mistake("storage_module has no method " + method)
         return failed("no such method")
@@ -423,14 +442,16 @@ Item {
 
         var session = "session-" + (++sessions)
         var cid = network.put(bytes)
+        if (args[2]) advertised[cid] = true
         if (fake.uploadEvents) {
+            var half = Math.floor(bytes.length / 2)
             events.push(function () {
                 storageEvent("storageUploadProgress",
-                             { success: true, sessionId: session, bytes: Math.floor(bytes.length / 2), total: bytes.length })
+                             { success: true, sessionId: session, bytes: half, total: bytes.length })
             })
             events.push(function () {
                 storageEvent("storageUploadProgress",
-                             { success: true, sessionId: session, bytes: bytes.length, total: bytes.length })
+                             { success: true, sessionId: session, bytes: bytes.length - half, total: bytes.length })
             })
         }
         // Muster waits on storageUploadDone for the CID. Real Storage always
@@ -552,15 +573,16 @@ Item {
             events.push(function () { TestFileBytes.writePiece(path, 0, bytes) })
             return ok(cid)
         }
+        var half = Math.floor(bytes.length / 2)
         events.push(function () {
             storageEvent("storageDownloadProgress",
-                         { success: true, sessionId: cid, bytes: Math.floor(bytes.length / 2), total: bytes.length })
+                         { success: true, sessionId: cid, bytes: half, total: bytes.length })
         })
         events.push(function () {
             TestFileBytes.writePiece(path, 0, bytes)
             if (cancelled[cid]) return
             storageEvent("storageDownloadProgress",
-                         { success: true, sessionId: cid, bytes: bytes.length, total: bytes.length })
+                         { success: true, sessionId: cid, bytes: bytes.length - half, total: bytes.length })
             storageEvent("storageDownloadDone", { success: true, sessionId: cid })
         })
         return ok(cid)

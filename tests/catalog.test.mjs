@@ -395,6 +395,66 @@ test("a pointer is read from text or from base64", () => {
   assert.equal(c.readPointer('{"kind":"other","cid":"z"}'), "")
 })
 
+test("0.2.0 announcement carries inline entries, stays small, and is 0.1.x compatible", () => {
+  const localRiver = {
+    ...river,
+    title: "Књига о реци",
+    source: "/Users/me/Downloads/river.txt",
+    holdPath: "/Users/me/hold",
+    mine: true,
+  }
+  const msg = c.catalogPointer("zDvCatalog", [localRiver, night])
+  // Pure ASCII and strictly under Delivery's 150 KiB limit (capped at 32 KiB)
+  assert.match(msg, /^[\x00-\x7e]*$/)
+  assert.ok(msg.length <= c.DELIVERY_BYTES_MAX)
+  // No local paths or mine flags leak into Delivery messages
+  assert.equal(msg.indexOf("/Users/me"), -1)
+  assert.equal(msg.indexOf("source"), -1)
+  assert.equal(msg.indexOf("holdPath"), -1)
+  assert.equal(msg.indexOf("mine"), -1)
+  // 0.1.x readPointer still extracts the catalog CID
+  assert.equal(c.readPointer(msg), "zDvCatalog")
+  // 0.2.0 readAnnouncement extracts both CID and works (plain and base64)
+  const ann = c.readAnnouncement(msg)
+  assert.equal(ann.cid, "zDvCatalog")
+  assert.equal(ann.works.length, 2)
+  assert.equal(ann.works[0].title, "Књига о реци")
+  assert.equal(ann.works[1].title, "Night")
+  const annB64 = c.readAnnouncement(base64(msg))
+  assert.equal(annB64.cid, "zDvCatalog")
+  assert.equal(annB64.works.length, 2)
+  // 0.2.0 still accepts old 0.1.x pointer-only messages
+  const oldAnn = c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvOld" }))
+  assert.equal(oldAnn.cid, "zDvOld")
+  same(oldAnn.works, [])
+})
+
+test("0.2.0 announcement caps entries and byte size for Delivery limits", () => {
+  const many = []
+  for (let i = 0; i < 200; i++) {
+    many.push({
+      id: "w" + i,
+      title: "Book number " + i + " " + "x".repeat(40),
+      author: "Author " + i,
+      filename: "book-" + i + ".pdf",
+      cid: "zDvCid" + i,
+      size: 1000 + i,
+      addedAt: i + 1,
+    })
+  }
+  const msg = c.catalogPointer("zDvBigCat", many)
+  assert.ok(msg.length <= c.DELIVERY_BYTES_MAX)
+  const ann = c.readAnnouncement(msg)
+  assert.equal(ann.cid, "zDvBigCat")
+  assert.ok(ann.works.length > 0 && ann.works.length <= c.DELIVERY_WORKS_MAX)
+  // Most recent entries are kept
+  assert.equal(ann.works[ann.works.length - 1].id, "w199")
+})
+
+test("OFFLINE_BOOK uses the plain offline message", () => {
+  assert.equal(c.OFFLINE_BOOK, "Nobody who has this book is online right now. Try again later.")
+})
+
 test("splitting cuts text into pieces that join back", () => {
   same(c.split("abcdefg", 3), ["abc", "def", "g"])
   same(c.split("", 3), [""])

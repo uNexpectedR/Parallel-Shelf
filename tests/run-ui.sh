@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Runs the screen tests. Needs Qt 6 with the QtQuick, QtTest,
-# Qt.labs.settings QML modules (on Debian or Ubuntu: qml6-module-qtquick,
-# qml6-module-qttest, qml6-module-qt-labs-settings, qt6-declarative-dev-tools).
+# Runs the screen tests. Needs Qt 6.5+ with the QtQuick, QtTest, and QtCore
+# QML modules (on Debian or Ubuntu: qml6-module-qtcore, qml6-module-qtquick,
+# qml6-module-qttest, qt6-declarative-dev-tools). Blocked Basecamp 0.4.1
+# modules (Qt.labs.platform, Qt.labs.settings, QtMultimedia) are not required.
 # Qt.labs.folderlistmodel is used on Mac to list files in the view; tests
 # fall back to Picker.qml if that module is missing.
 # tests/TestFileBytes is a QFile QML plugin for qmltestrunner only (needs
@@ -64,9 +65,6 @@ g++ -fPIC -o "$work/render_page" \
 "$work/render_page" "/cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/internal/farewell-to-westphalia-foss-edition.pdf"
 
 export QML2_IMPORT_PATH="$repo/src/qml:$repo/tests${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
-# Offscreen Qt multimedia still probes Pulse and can abort at process exit.
-export PULSE_SERVER="${PULSE_SERVER:-none}"
-export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-dummy}"
 export QML_IMPORT_PATH="$QML2_IMPORT_PATH"
 export QT_QML_IMPORT_PATH="$QML2_IMPORT_PATH"
 export XDG_CONFIG_HOME="$work/config"

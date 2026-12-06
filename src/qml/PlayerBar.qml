@@ -7,11 +7,13 @@ Rectangle {
 
     property var pal
     property var work: null
-    property var player: null     // the loaded Player.qml, or null if audio is unavailable
-    property string note: ""      // shown in place of the scrubber while fetching or on failure
+    property var player: null     // always null on Basecamp 0.4.1 (QtMultimedia is blocked)
+    property string note: ""      // shown in place of the scrubber when playback is unavailable
     property real fetching: 0
+    property bool saving: false
 
     signal closed()
+    signal downloadRequested(var work)
 
     readonly property bool ready: player !== null && note === ""
 
@@ -32,6 +34,20 @@ Rectangle {
     }
 
     ShelfButton {
+        id: saveBtn
+        objectName: "audioDownloadButton"
+        anchors.right: close.left
+        anchors.rightMargin: 8
+        anchors.verticalCenter: parent.verticalCenter
+        pal: bar.pal
+        visible: !bar.ready && bar.work !== null
+        enabled: !bar.saving
+        text: bar.saving ? "Downloading…" : "Download"
+        color: bar.pal.white
+        onClicked: bar.downloadRequested(bar.work)
+    }
+
+    ShelfButton {
         id: close
         anchors.right: parent.right
         anchors.rightMargin: 14
@@ -44,7 +60,7 @@ Rectangle {
 
     Column {
         anchors.left: toggle.visible ? toggle.right : parent.left
-        anchors.right: close.left
+        anchors.right: saveBtn.visible ? saveBtn.left : close.left
         anchors.leftMargin: 14
         anchors.rightMargin: 14
         anchors.verticalCenter: parent.verticalCenter
@@ -65,6 +81,7 @@ Rectangle {
             height: 6
             radius: 3
             color: "#55ffffff"
+            visible: bar.ready || bar.fetching > 0
 
             readonly property real filled: bar.ready
                 ? (bar.player.duration > 0 ? bar.player.position / bar.player.duration : 0)

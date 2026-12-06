@@ -43,7 +43,7 @@ Item {
     property string listeningNote: ""
     property string listeningPath: ""
 
-    readonly property var player: audio.status === Loader.Ready ? audio.item : null
+    readonly property var player: null
     property alias library: library
     property alias addButton: add
     property alias uploadPanel: upload
@@ -309,11 +309,10 @@ Item {
         if (library && typeof library.filledWork === "function")
             work = library.filledWork(work) || work
         if (work.kind === "audiobook") {
-            if (player) player.stop()
             listening = work
             listeningPath = ""
-            listeningNote = "Fetching from Logos Storage…"
-            audio.active = true
+            listeningNote = "Audio playback is not available in this Basecamp. Use Download to save it."
+            return
         } else {
             reading = work
             readingPages = []
@@ -448,8 +447,22 @@ Item {
                 else if (root.isOpen(root.reading, work)) root.readingNote = Catalog.CHOOSE_AGAIN
                 return
             }
+            if (note === Catalog.OFFLINE_BOOK) {
+                if (root.isOpen(root.listening, work)) root.listeningNote = note
+                else if (root.isOpen(root.reading, work)) root.readingNote = note
+                return
+            }
             if (root.isOpen(root.listening, work)) root.listeningNote = "Could not fetch this audiobook. " + why
             else if (root.isOpen(root.reading, work)) root.readingNote = "Could not fetch this book. " + why
+        }
+
+        onWorkAvailable: function (work) {
+            if (!work) return
+            if (root.isOpen(root.reading, work) && root.readingPages.length === 0) {
+                root.open(work)
+                return
+            }
+            root.notice = "“" + work.title + "” is available now."
         }
 
         onFileChosen: function (path) {
@@ -464,21 +477,6 @@ Item {
         onSaveFailed: function (work, why) {
             root.saving = null
             root.notice = why
-        }
-    }
-
-    // Audio is loaded the first time an audiobook is opened. If this Basecamp
-    // has no audio playback the shelf still works; the file is saved instead.
-    Loader {
-        id: audio
-        active: false
-        source: "Player.qml"
-    }
-
-    Connections {
-        target: root.player
-        function onFailed(why) {
-            root.listeningNote = "Saved to " + root.listeningPath + ", but it could not be played here. " + why
         }
     }
 
@@ -789,6 +787,8 @@ Item {
             player: root.player
             note: root.listeningNote
             fetching: root.listeningPath ? 0 : library.fetchProgress
+            saving: !!(library.saveBusy && root.saving && root.listening && root.saving.id === root.listening.id)
+            onDownloadRequested: function (w) { if (w) root.download(w) }
             onClosed: root.closePlayer()
         }
     }

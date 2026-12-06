@@ -9,18 +9,15 @@
   inputs = {
     logos-module-builder.url = "github:logos-co/logos-module-builder";
     delivery_module = {
-      url = "github:logos-co/logos-delivery-module/v0.3.3";
+      url = "github:logos-co/logos-delivery-module/v0.4.0";
       inputs.logos-module-builder.follows = "logos-module-builder";
     };
     storage_module = {
-      url = "github:logos-co/logos-storage-module/v3.0.2";
+      url = "github:logos-co/logos-storage-module/v3.1.0";
       inputs.logos-module-builder.follows = "logos-module-builder";
     };
-    liblogos_rln_module = {
-      url = "git+https://github.com/logos-co/logos-rln-modules?ref=main&rev=a814e7feda974a16eaa5dd50667b8fd843177f0e&dir=logos-rln-module";
-      inputs.logos-module-builder.follows = "logos-module-builder";
-      inputs.liblogos_lez_rln_module.url = "git+https://github.com/logos-co/logos-rln-modules?ref=main&rev=a814e7feda974a16eaa5dd50667b8fd843177f0e&dir=logos-lez-rln-module";
-      inputs.liblogos_lez_rln_module.inputs.logos-module-builder.follows = "logos-module-builder";
+    rln_module = {
+      url = "github:logos-co/logos-rln-module/3ecb3ee35697700d90d9b1d004cfd5c2e2064358";
     };
     parallel_shelf_core = {
       url = "path:./core";
@@ -52,7 +49,7 @@
           pkgs = nixpkgs.legacyPackages.${system};
           lgxCli = lgxFor system;
           checkLgx = pkgs.writeText "check-lgx-open.py" ''
-            import json, os, tarfile, sys
+            import json, os, re, tarfile, sys
             path = os.environ["PKG"]
             with tarfile.open(path, "r:gz") as tar:
                 names = tar.getnames()
@@ -81,18 +78,28 @@
                             plugin_qmldir.append(n + ": " + line)
                 if plugin_qmldir:
                     raise SystemExit("qmldir plugin line would crash-open or block import: " + repr(plugin_qmldir))
+                blocked_imports = []
+                blocked_re = re.compile(r"\bimport\s+(Qt\.labs\.platform|Qt\.labs\.settings|QtMultimedia)\b")
+                for n in names:
+                    if not n.endswith(".qml"):
+                        continue
+                    raw = tar.extractfile(n).read().decode("utf-8", "replace")
+                    for m in blocked_re.finditer(raw):
+                        blocked_imports.append(n + ": " + m.group(1))
+                if blocked_imports:
+                    raise SystemExit("ui_qml package contains blocked Basecamp 0.4.1 Qt imports: " + repr(blocked_imports))
                 mf = json.load(tar.extractfile("manifest.json"))
                 if mf.get("type") != "ui_qml":
                     raise SystemExit("manifest type is %r, want ui_qml" % (mf.get("type"),))
-                if mf.get("version") != "0.1.5":
-                    raise SystemExit("manifest version is %r, want 0.1.5" % (mf.get("version"),))
+                if mf.get("version") != "0.2.0":
+                    raise SystemExit("manifest version is %r, want 0.2.0" % (mf.get("version"),))
                 main = mf.get("main")
                 if main not in (None, "", {}):
                     raise SystemExit("manifest main must be empty for in-process QML open, got %r" % (main,))
                 deps = mf.get("dependencies") or []
                 if "parallel_shelf_core" not in deps:
                     raise SystemExit("view must depend on parallel_shelf_core, got %r" % (deps,))
-                print("openLgx type=ui_qml version=0.1.5 main=empty native=0 qml=" + qml_main[0], file=sys.stderr)
+                print("openLgx type=ui_qml version=0.2.0 main=empty native=0 qml=" + qml_main[0], file=sys.stderr)
           '';
           extractVariant = ''
             variant=$(tar -tzf "$work/pkg.lgx" \

@@ -1,6 +1,6 @@
 import QtQuick 2.15
 import QtTest 1.2
-import Qt.labs.settings 1.0
+import QtCore
 import "../../src/qml"
 import "../../src/qml/catalog.js" as Catalog
 

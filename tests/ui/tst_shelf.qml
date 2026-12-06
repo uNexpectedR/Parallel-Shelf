@@ -1,7 +1,6 @@
 import QtQuick 2.15
 import QtTest 1.2
-import Qt.labs.settings 1.0
-import Qt.labs.platform 1.1
+import QtCore
 import "../../src/qml"
 import "bytes.js" as Bytes
 import "../../src/qml/catalog.js" as Catalog
@@ -67,6 +66,7 @@ Item {
             memory.setValue("locals", "")
             memory.setValue("holds", "")
             memory.setValue("epoch", "")
+            memory.setValue("downloaded", "")
             memory.sync()
         }
 
@@ -328,9 +328,16 @@ Item {
 
             share(ana, "Река и град", "Ана Петровић", "file://" + file("river.txt", Bytes.utf8(story)))
             has(ana, 1)
-            staysEmpty(ben, 1500)
+            has(ben, 1)
             compare(ben.shelf.library.deliveryState, "running")
             compare(ana.shelf.shown[0].title, "Река и град")
+            compare(ben.shelf.shownOthers[0].title, "Река и град")
+            ben.shelf.open(ben.shelf.shownOthers[0])
+            tryVerify(function () { return ben.shelf.readingPages.length > 0 }, 8000,
+                      "Ben opens Ana's book from Storage")
+            compare(ben.shelf.readingPages.join(""), story)
+            verify(ben.basecamp.advertised[ana.shelf.shown[0].cid] === true,
+                   "Ben re-advertises the book after downloading")
         }
 
         function test_an_audiobook_arrives_byte_for_byte() {
@@ -344,19 +351,98 @@ Item {
             running(ben)
             share(ana, "Night Reading", "Cal", file("night.mp3", sound))
             has(ana, 1)
-            staysEmpty(ben, 1500)
+            has(ben, 1)
 
-            var work = ana.shelf.shown[0]
+            var work = ben.shelf.shownOthers[0]
             compare(work.kind, "audiobook")
-            ana.shelf.open(work)
-            // These bytes are not real audio, so the player reports that it
-            // cannot play them. That only happens once the file has arrived.
-            tryVerify(function () { return ana.shelf.listeningNote.indexOf("Fetching") < 0 }, 5000, "the file arrives")
-            verify(ana.shelf.listeningPath.length > 0)
-            verify(!/^\/(private\/)?tmp\/parallel-shelf-[^/]+$/.test(ana.shelf.listeningPath))
-            compare(Bytes.readFile(ana.shelf.listeningPath), sound)
-            ana.shelf.closePlayer()
-            compare(ana.shelf.listening, null)
+            ben.shelf.open(work)
+            compare(ben.shelf.player, null)
+            verify(ben.shelf.listeningNote.indexOf("Audio playback is not available") >= 0)
+            ben.shelf.closePlayer()
+            compare(ben.shelf.listening, null)
+
+            var destDir = dir + "/audio-downloads"
+            var savedPath = ""
+            ben.shelf.library.saveReady.connect(function (w, path) { savedPath = path })
+            ben.shelf.library.saveCopy(work, destDir)
+            tryVerify(function () { return savedPath.length > 0 }, 8000, "audiobook downloads from Storage")
+            compare(Bytes.readFile(savedPath), sound)
+            verify(ben.basecamp.advertised[work.cid] === true,
+                   "audiobook download advertises the CID")
+        }
+
+        function test_shelf_fills_from_delivery_when_catalog_file_is_unreachable() {
+            var ana = install()
+            var ben = install()
+            running(ana)
+            running(ben)
+
+            share(ana, "Offline Catalog Book", "Ana", file("offline-cat.txt", "hello"))
+            has(ana, 1)
+            has(ben, 1)
+
+            // Simulate a late joiner whose Storage does NOT have the catalog CID
+            var catCid = Catalog.readPointer(network.history[network.history.length - 1].body)
+            verify(catCid.length > 0, "0.2.0 message still parses with 0.1.x readPointer")
+            delete network.files[catCid]
+
+            forget()
+            var carol = install()
+            running(carol)
+            has(carol, 1)
+            compare(carol.shelf.shownOthers[0].title, "Offline Catalog Book")
+        }
+
+        function test_offline_book_shows_plain_message_and_retries() {
+            var ana = install()
+            running(ana)
+            var work = {
+                id: "offline-1",
+                title: "Missing Online",
+                author: "Someone",
+                kind: "book",
+                filename: "missing.txt",
+                cid: "zDvOfflineBookCid",
+                size: 100,
+                addedAt: 1
+            }
+            ana.shelf.library.works = [work]
+            ana.shelf.refresh()
+            ana.shelf.open(ana.shelf.shownOthers[0])
+            tryVerify(function () {
+                return String(ana.shelf.readingNote) === Catalog.OFFLINE_BOOK
+            }, 8000, "offline book shows plain offline message")
+            verify(ana.shelf.library.retryWorks["zDvOfflineBookCid"] !== undefined,
+                   "offline book is queued for background retry")
+
+            // Now a provider comes online and background retry finds it
+            network.files["zDvOfflineBookCid"] = "Back online!"
+            ana.shelf.library.runBgRetry()
+            tryVerify(function () { return ana.shelf.readingPages.length > 0 }, 8000,
+                      "background retry automatically opens the book when available")
+            compare(ana.shelf.readingPages.join(""), "Back online!")
+        }
+
+        function test_restart_readvertises_shared_and_downloaded_cids() {
+            var ana = install()
+            running(ana)
+            share(ana, "Restart Book", "Ana", file("restart-adv.txt", "persist"))
+            var cid = ana.shelf.library.works[0].cid
+            tryVerify(function () { return rememberedShelf().indexOf("Restart Book") >= 0 }, 5000)
+
+            var restarted = install()
+            running(restarted)
+            tryVerify(function () {
+                var i
+                for (i = 0; i < restarted.basecamp.calls.length; i++) {
+                    var c = restarted.basecamp.calls[i]
+                    if (c.module === "storage_module" && c.method === "setAdvertise"
+                            && c.args[0] === cid && c.args[1] === true)
+                        return true
+                }
+                return false
+            }, 5000, "restart re-advertises local CID via manifests() + setAdvertise()")
+            compare(restarted.basecamp.advertised[cid], true)
         }
 
         function test_a_pdf_is_shown_from_memory() {
@@ -668,8 +754,11 @@ Item {
             v47.sync()
             var ana = install()
             running(ana)
+            compare(ana.shelf.shownMine.length, 0, "old settings categories do not populate Your Shelf")
             plantDeliveryCatalog()
-            staysEmpty(ana, 1500)
+            has(ana, 2)
+            compare(ana.shelf.shownMine.length, 0)
+            compare(ana.shelf.shownOthers.length, 2)
             compare(ana.shelf.library.savedEpoch, "1.0.0")
             compare(ana.shelf.library.savedShelf, "")
             compare(ana.shelf.library.deliveryState, "running")
@@ -1144,9 +1233,9 @@ Item {
         }
 
         function test_open_saves_when_qml_dest_roots_are_empty() {
-            var previous = StandardPaths.root
-            StandardPaths.root = ""
             var ana = install()
+            ana.shelf.library.ignoreStandardPaths = true
+            ana.shelf.library.files.ignoreStandardPaths = true
             running(ana)
             share(ana, "Scanned Pages", "", file("scan-empty-roots.pdf", "%PDF- empty roots"))
             var work = ana.shelf.shown[0]
@@ -1161,16 +1250,15 @@ Item {
                 verify(dest.charAt(0) === "/")
                 compare(Bytes.readFile(dest), "%PDF- empty roots")
             }
-            StandardPaths.root = previous
         }
 
         function test_open_shows_farewell_when_mkdir_and_standardpaths_are_empty() {
-            var previous = StandardPaths.root
-            StandardPaths.root = ""
             var pdf = dir + "/farewell-to-westphalia-foss-edition.pdf"
             var bytes = Bytes.readFile(pdf)
             verify(bytes && bytes.length === 2276462, "Farewell proof PDF is on disk")
             var ana = install({ mkdirEmpty: true })
+            ana.shelf.library.ignoreStandardPaths = true
+            ana.shelf.library.files.ignoreStandardPaths = true
             running(ana)
             share(ana, "Farewell to Westphalia", "Jarrad Hope and Peter Ludlow", pdf)
             var work = ana.shelf.shown[0]
@@ -1197,7 +1285,6 @@ Item {
                     cancels++
             }
             compare(cancels, 0, "Open never calls downloadCancel")
-            StandardPaths.root = previous
         }
 
         function test_open_never_calls_downloadCancel() {
@@ -1220,12 +1307,12 @@ Item {
         }
 
         function test_open_shows_farewell_when_events_arrive_on_moduleEventReceived() {
-            var previous = StandardPaths.root
-            StandardPaths.root = ""
             var pdf = dir + "/farewell-to-westphalia-foss-edition.pdf"
             var bytes = Bytes.readFile(pdf)
             verify(bytes && bytes.length === 2276462, "Farewell proof PDF is on disk")
             var ana = install({ mkdirEmpty: true, hostEventsViaReceived: true })
+            ana.shelf.library.ignoreStandardPaths = true
+            ana.shelf.library.files.ignoreStandardPaths = true
             running(ana)
             share(ana, "Farewell to Westphalia", "Jarrad Hope and Peter Ludlow", pdf)
             waitPersist(ana, ana.shelf.shown[0].cid, 2276462)
@@ -1245,7 +1332,6 @@ Item {
                 if (ana.basecamp.calls[i].method === "downloadCancel") cancels++
             }
             compare(cancels, 0, "Open never calls downloadCancel")
-            StandardPaths.root = previous
         }
 
         function farewellWork(id) {
@@ -1565,9 +1651,10 @@ Item {
             forget()
             var late = install()
             running(late)
-            staysEmpty(late, 1500)
+            has(late, 1)
             verify(network.historyReads > 0, "it asked the store nodes")
             compare(late.shelf.library.deliveryState, "running")
+            compare(titles(late), ["Early Book"])
         }
 
         function test_the_shelf_survives_a_restart_from_local_memory() {
@@ -1605,10 +1692,10 @@ Item {
             var second = file("second.txt", "second")
             ana.shelf.library.share("First", "Ana", first)
             ben.shelf.library.share("Second", "Ben", second)
-            has(ana, 1)
-            has(ben, 1)
-            compare(titles(ana), ["First"])
-            compare(titles(ben), ["Second"])
+            has(ana, 2)
+            has(ben, 2)
+            compare(titles(ana), ["First", "Second"])
+            compare(titles(ben), ["First", "Second"])
         }
 
         function test_answers_may_arrive_in_either_order() {
@@ -1618,7 +1705,8 @@ Item {
             running(ben)
             share(ana, "Out of Order", "Ana", file("order.txt", "order"))
             has(ana, 1)
-            staysEmpty(ben, 1500)
+            has(ben, 1)
+            compare(titles(ben), ["Out of Order"])
         }
 
         function test_a_hostile_catalog_cannot_do_much() {
@@ -1628,11 +1716,12 @@ Item {
             running(ben)
             share(ana, "Honest Book", "Ana", file("honest.txt", "honest"))
             has(ana, 1)
-            staysEmpty(ben, 800)
+            has(ben, 1)
+            var honestId = ana.shelf.library.works[0].id
 
             var forged = {
                 kind: "parallel-shelf", version: 1, works: [
-                    { id: "honest-id", title: "Replaced", filename: "x.txt", cid: "zDvElsewhere", addedAt: 9 },
+                    { id: honestId, title: "Replaced", filename: "x.txt", cid: "zDvElsewhere", addedAt: 9 },
                     { id: "../../../home/ben/.bashrc", title: "Climb out", filename: "a.mp3", cid: "zDv1", addedAt: 8 },
                     { id: "prog", title: "A program", filename: "run.sh", cid: "zDv2", addedAt: 7 },
                     { id: "markup", title: "<b>Bold</b> <img src='http://example.com/x.png'>", filename: "m.txt", cid: "zDv3", addedAt: 6 },
@@ -1644,8 +1733,10 @@ Item {
             network.send(null, Catalog.TOPIC, Catalog.catalogPointer(cid))
             network.send(null, Catalog.TOPIC, "not a pointer at all")
             network.send(null, "/some/other/topic", Catalog.catalogPointer("zDvIgnored"))
-            staysEmpty(ben, 1500)
-            compare(titles(ana), ["Honest Book"])
+            tryVerify(function () { return ben.shelf.library.works.length === 3 }, 5000)
+            verify(titles(ben).indexOf("Honest Book") >= 0, "Honest Book was not replaced")
+            verify(titles(ben).indexOf("Replaced") < 0, "Forged replacement was ignored")
+            verify(titles(ben).indexOf("A program") < 0, "Unsupported .sh file was dropped")
         }
 
         function test_an_oversized_catalog_is_dropped() {
@@ -1657,7 +1748,8 @@ Item {
             var small = network.put('{"kind":"parallel-shelf","works":[{"id":"small","title":"Small","filename":"s.txt","cid":"z"}]}')
             network.send(null, Catalog.TOPIC, Catalog.catalogPointer(cid))
             network.send(null, Catalog.TOPIC, Catalog.catalogPointer(small))
-            staysEmpty(ana, 1500)
+            has(ana, 1)
+            compare(titles(ana), ["Small"])
         }
 
         function test_a_flood_of_pointers_is_mostly_ignored() {
@@ -1666,7 +1758,7 @@ Item {
             var i
             for (i = 0; i < 200; i++) network.send(null, Catalog.TOPIC, Catalog.catalogPointer("zDvFlood" + i))
             tryVerify(function () { return ana.basecamp.pending.length === 0 && !ana.shelf.library.job }, 10000)
-            compare(ana.basecamp.downloads, 0, "Delivery catalogs are not fetched into the shelf")
+            verify(ana.basecamp.downloads <= Catalog.QUEUE_MAX + 1, "Flood of pointers is capped by QUEUE_MAX")
             compare(ana.shelf.library.works.length, 0)
         }
 
@@ -1675,7 +1767,11 @@ Item {
             running(ana)
             var cid = network.put('{"kind":"parallel-shelf","works":[{"id":"gone","title":"Gone","filename":"g.txt","cid":"zDvMissing"}]}')
             network.send(null, Catalog.TOPIC, Catalog.catalogPointer(cid))
-            staysEmpty(ana, 1500)
+            has(ana, 1)
+            ana.shelf.open(ana.shelf.shownOthers[0])
+            tryVerify(function () {
+                return String(ana.shelf.readingNote) === Catalog.OFFLINE_BOOK
+            }, 8000, "missing remote book says nobody is online right now")
         }
 
         function test_the_form_explains_what_is_wrong() {

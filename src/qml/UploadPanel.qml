@@ -249,7 +249,7 @@ Rectangle {
                 pal: panel.pal
                 primary: true
                 enabled: !panel.busy
-                text: "Share"
+                text: panel.busy ? "Sharing…" : "Share"
                 onClicked: panel.share(titleField.text, authorField.text,
                                        pathField.text ? pathField.text : panel.chosen)
             }

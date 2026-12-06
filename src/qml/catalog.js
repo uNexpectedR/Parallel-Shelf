@@ -8,6 +8,8 @@ var TEXT_BYTES_MAX = 4000000
 var FILE_BYTES_MAX = 2000000000
 var QUEUE_MAX = 20
 var PAGE_CHARS = 5000
+var DELIVERY_WORKS_MAX = 50
+var DELIVERY_BYTES_MAX = 32768
 var BOOK_EXT = ["txt", "md", "pdf"]
 var AUDIO_EXT = ["mp3", "m4a", "ogg"]
 
@@ -599,8 +601,62 @@ function paginate(text, size) {
     return pages
 }
 
-function catalogPointer(cid) {
-    return JSON.stringify({ kind: "shelf", cid: cid })
+function escapeAscii(text) {
+    return text.replace(/[\u007f-\uffff]/g, function (ch) {
+        return "\\u" + ("0000" + ch.charCodeAt(0).toString(16)).slice(-4)
+    })
+}
+
+function publicWork(w) {
+    if (!w) return null
+    var title = cleanText(w.title, TITLE_MAX)
+    var filename = fileNameOf(w.filename) || cleanText(w.filename, 180)
+    var cid = cleanText(w.cid, 200)
+    var kind = kindOf(filename)
+    var id = safeId(w.id)
+    if (!title || !cid || !kind || !id) return null
+    return {
+        id: id,
+        title: title,
+        author: cleanText(w.author, AUTHOR_MAX) || "Unknown author",
+        kind: kind,
+        filename: filename,
+        cid: cid,
+        size: typeof w.size === "number" && w.size >= 0 ? w.size : 0,
+        addedAt: stampAddedAt(w.addedAt)
+    }
+}
+
+// Builds a Delivery message announcing the catalog CID and (optionally) a
+// capped set of the most recent works inline. Keeps kind:"shelf" and cid at
+// the top level so 0.1.x installs still parse it; 0.2.0 fills the shelf even
+// when the catalog CID cannot be fetched from Storage.
+// Delivery max message size is 150 KiB on logos.dev / logos.test; we cap at
+// DELIVERY_WORKS_MAX entries and DELIVERY_BYTES_MAX bytes (32 KiB) for margin.
+function catalogPointer(cid, works) {
+    cid = cleanText(cid, 200)
+    if (!works || !works.length) {
+        return JSON.stringify({ kind: "shelf", cid: cid })
+    }
+    var ordered = byAddTime(uniqueCid(works))
+    var picked = []
+    var base = escapeAscii(JSON.stringify({ kind: "shelf", cid: cid, works: [] }))
+    var used = base.length
+    var i
+    for (i = ordered.length - 1; i >= 0 && picked.length < DELIVERY_WORKS_MAX; i--) {
+        var entry = publicWork(ordered[i])
+        if (!entry) continue
+        var encoded = escapeAscii(JSON.stringify(entry))
+        var addLen = encoded.length + (picked.length > 0 ? 1 : 0)
+        if (used + addLen > DELIVERY_BYTES_MAX) break
+        picked.push(entry)
+        used += addLen
+    }
+    picked.reverse()
+    if (!picked.length) {
+        return JSON.stringify({ kind: "shelf", cid: cid })
+    }
+    return escapeAscii(JSON.stringify({ kind: "shelf", cid: cid, works: picked }))
 }
 
 function readJson(text) {
@@ -613,12 +669,25 @@ function readJson(text) {
     }
 }
 
+// Parses a Delivery announcement (0.2.0 pointer+works or 0.1.x pointer-only),
+// from plain JSON or base64. Returns { cid, works } or null.
+function readAnnouncement(body) {
+    var obj = readJson(body) || readJson(b64decode(body))
+    if (!obj || obj.kind !== "shelf" || typeof obj.cid !== "string") return null
+    var cid = cleanText(obj.cid, 200)
+    var listed = []
+    if (obj.works && obj.works.length !== undefined) {
+        listed = merge(obj.works, null, false)
+    }
+    if (!cid && !listed.length) return null
+    return { cid: cid, works: listed }
+}
+
 // The address in a "the catalog is here" message, or "" if it is not one.
 // Delivery hands the body over as text or as base64, depending on the path.
 function readPointer(body) {
-    var obj = readJson(body) || readJson(b64decode(body))
-    if (!obj || obj.kind !== "shelf" || typeof obj.cid !== "string") return ""
-    return cleanText(obj.cid, 200)
+    var ann = readAnnouncement(body)
+    return ann ? ann.cid : ""
 }
 
 // The works in a catalog document, cleaned, or null if it is not one.
@@ -847,6 +916,7 @@ function utf8decode(bytes) {
 }
 
 var CHOOSE_AGAIN = "This file is no longer on this computer. Choose file again to add it."
+var OFFLINE_BOOK = "Nobody who has this book is online right now. Try again later."
 
 function sizeLabel(bytes) {
     if (typeof bytes !== "number" || bytes !== bytes || bytes <= 0) return ""

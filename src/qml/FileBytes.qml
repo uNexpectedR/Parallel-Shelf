@@ -1,6 +1,6 @@
 import QtQuick 2.15
 import Qt.labs.folderlistmodel 2.15
-import Qt.labs.platform 1.1
+import QtCore
 import "catalog.js" as Catalog
 
 // Sizes from FolderListModel (the view can list ~/Downloads). Share copies
@@ -24,6 +24,7 @@ Item {
     property string listDir: ""
     property int paintGen: 0
     property bool hideViewDir: false
+    property bool ignoreStandardPaths: false
 
     function fileSize(path) {
         path = Catalog.pathOf(path)
@@ -76,9 +77,11 @@ Item {
     }
 
     function tryLocation(loc) {
+        if (files.ignoreStandardPaths)
+            return ""
         var root = ""
         try {
-            root = String(StandardPaths.writableLocation(loc) || "").replace(/\/+$/, "")
+            root = Catalog.pathOf(StandardPaths.writableLocation(loc)).replace(/\/+$/, "")
         } catch (e) {
             root = ""
         }

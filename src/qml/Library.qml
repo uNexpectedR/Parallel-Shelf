@@ -1,6 +1,5 @@
 import QtQuick 2.15
-import Qt.labs.settings 1.0
-import Qt.labs.platform 1.1
+import QtCore
 import "catalog.js" as Catalog
 
 // The Logos side of Parallel Shelf. Nothing in here draws anything.
@@ -72,6 +71,7 @@ Item {
     signal fileChosen(string path)
     signal saveReady(var work, string path)
     signal saveFailed(var work, string why)
+    signal workAvailable(var work)
 
     onFetchFailed: {
         openWatch.stop()
@@ -96,6 +96,13 @@ Item {
     property string jobBytes: ""
     property int jobWant: 0
     property int jobSeen: 0
+    property int jobProgressBytes: 0
+    property int fileProgressBytes: 0
+    property int storageStartPolls: 0
+    property bool ignoreStandardPaths: false
+    property var retryWorks: ({})
+    property var retryCatalogs: ({})
+    property string bgManifestCid: ""
     property string lastCall: ""
     property string lastCallError: ""
     property bool lastStorageNoise: false
@@ -155,16 +162,19 @@ Item {
         property string locals: ""
         property string holds: ""
         property string epoch: ""
+        property string downloaded: ""
     }
 
     onHostChanged: if (lib.host && !lib.bridge) lib.findBridge()
 
     Timer { id: bridgeSearch; interval: 100; running: true; repeat: true; onTriggered: lib.findBridge() }
     Timer { id: giveUp; interval: 25000; onTriggered: lib.stopWaiting() }
+    Timer { id: storageStartPoll; interval: 1000; repeat: true; onTriggered: lib.pollStorageStart() }
     Timer { id: deliveryRetry; interval: 1500; onTriggered: lib.startDelivery() }
     Timer { id: jobWatch; interval: 60000; onTriggered: lib.jobTimedOut() }
     Timer { id: jobPoll; interval: 400; repeat: true; onTriggered: lib.pollJob() }
     Timer { id: jobGrace; interval: 800; onTriggered: lib.jobStreamClosed() }
+    Timer { id: bgRetry; interval: 20000; repeat: true; onTriggered: lib.runBgRetry() }
     Timer { id: republish; onTriggered: if (lib.works.length > lib.largestCatalog) lib.publishCatalog() }
     Timer { id: saveShelf; interval: 500; onTriggered: lib.persistShelf() }
     Timer { id: openWatch; interval: 1800; onTriggered: lib.openTimedOut() }
@@ -241,16 +251,25 @@ Item {
 
     function readerWhy(why) {
         var s = String(why || "")
-        if (s.indexOf("no writable dest") >= 0 || s.indexOf("fetchDest") >= 0)
-            return "Logos Storage could not find it."
-        if (s.indexOf("no file at") >= 0)
-            return "Logos Storage could not find it."
-        if (s.indexOf("downloadCancel") >= 0)
-            return "Logos Storage could not find it."
-        if (s.indexOf("cannot open") >= 0 || s.indexOf("Failed to stream") >= 0
+        if (!s)
+            return Catalog.OFFLINE_BOOK
+        if (s === Catalog.OFFLINE_BOOK || s === Catalog.CHOOSE_AGAIN)
+            return s
+        var low = s.toLowerCase()
+        if (s.indexOf("no writable dest") >= 0 || s.indexOf("fetchDest") >= 0
+                || s.indexOf("no file at") >= 0 || s.indexOf("downloadCancel") >= 0
+                || s.indexOf("cannot open") >= 0 || s.indexOf("Failed to stream") >= 0
                 || s.indexOf("/Users/") >= 0 || s.indexOf("/Library/") >= 0
-                || s.indexOf("/home/") >= 0)
-            return "Logos Storage could not find it."
+                || s.indexOf("/home/") >= 0
+                || low.indexOf("manifest") >= 0 || low.indexOf("not found") >= 0
+                || low.indexOf("failed to start download") >= 0
+                || low.indexOf("failed to start chunk") >= 0
+                || low.indexOf("timeout") >= 0 || low.indexOf("timed out") >= 0
+                || low.indexOf("could not find") >= 0
+                || low.indexOf("did not answer") >= 0
+                || low.indexOf("no answer") >= 0
+                || low.indexOf("empty file") >= 0)
+            return Catalog.OFFLINE_BOOK
         return s
     }
 
@@ -378,9 +397,13 @@ Item {
     }
 
     function handleEvent(module, event, data) {
-        var key = module + "." + event + ":" + String(data && data.length !== undefined ? data[0] : data).substring(0, 96)
+        var rawKey = String(data && data.length !== undefined ? data[0] : data)
+        var key = module + "." + event + ":" + rawKey
         if (key && key === lastEventKey) return
         lastEventKey = key
+        Qt.callLater(function () {
+            if (lastEventKey === key) lastEventKey = ""
+        })
         if (module === "storage_module") {
             var payload = Catalog.eventPayload(data)
             if (payload) onStorage(event, payload)
@@ -405,6 +428,66 @@ Item {
 
     // ---- Logos Storage ----------------------------------------------------
 
+    function ensureStorageNetwork(raw) {
+        var text = typeof raw === "string" ? raw : JSON.stringify(raw)
+        try {
+            var obj = JSON.parse(text)
+            if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+                var hasBootstrap = obj["bootstrap-node"] && obj["bootstrap-node"].length > 0
+                if (!obj["network"] && !hasBootstrap) {
+                    obj["network"] = "logos.test"
+                    text = JSON.stringify(obj)
+                }
+            }
+        } catch (e) {
+        }
+        return text
+    }
+
+    function pollStorageStart() {
+        if (storageState === "running") {
+            storageStartPoll.stop()
+            return
+        }
+        if (++storageStartPolls > 20) {
+            storageStartPoll.stop()
+            if (storageState === "starting") storageState = "down"
+            return
+        }
+        call("storage_module", "isRunning", [], function (running) {
+            if (running.ok && running.value === true) {
+                storageStartPoll.stop()
+                storageReady()
+            }
+        })
+    }
+
+    function dispatchStorageStart() {
+        call("storage_module", "start", [], function (started) {
+            if (storageState === "running") return
+            if (started.ok || Catalog.alreadyDone(started.error)) {
+                storageStartPolls = 0
+                storageStartPoll.start()
+                return
+            }
+            // In storage_module 3.1.0, start() returns bare bool false when
+            // the node is busy starting (e.g. another app started it).
+            call("storage_module", "isRunning", [], function (running) {
+                if (running.ok && running.value === true) {
+                    storageReady()
+                    return
+                }
+                if (!started.error) {
+                    storageStartPolls = 0
+                    storageStartPoll.start()
+                    return
+                }
+                log("storage start: " + started.error)
+                storageState = "down"
+            })
+        })
+    }
+
     function startStorage() {
         call("storage_module", "isRunning", [], function (running) {
             if (running.ok && running.value === true) {
@@ -412,33 +495,99 @@ Item {
                 return
             }
             call("storage_module", "loadConfigOrDefault", [], function (config) {
-                var text = typeof config.value === "string" ? config.value : JSON.stringify(config.value)
                 if (!config.ok || !config.value) {
                     log("storage config: " + config.error)
                     storageState = "down"
                     return
                 }
+                var text = ensureStorageNetwork(config.value)
                 call("storage_module", "init", [text], function (inited) {
-                    if (!inited.ok && !Catalog.alreadyDone(inited.error)) {
-                        log("storage init: " + inited.error)
-                        storageState = "down"
+                    if (inited.ok || Catalog.alreadyDone(inited.error)) {
+                        dispatchStorageStart()
                         return
                     }
-                    call("storage_module", "start", [], function (started) {
-                        if (!started.ok && !Catalog.alreadyDone(started.error)) {
-                            log("storage start: " + started.error)
-                            storageState = "down"
+                    // In storage_module 3.1.0, init() returns bare bool false
+                    // when another app already initialized the context. Check
+                    // isRunning() and try start() before marking down.
+                    call("storage_module", "isRunning", [], function (nowRunning) {
+                        if (nowRunning.ok && nowRunning.value === true) {
+                            storageReady()
+                            return
                         }
+                        if (!inited.error) {
+                            dispatchStorageStart()
+                            return
+                        }
+                        log("storage init: " + inited.error)
+                        storageState = "down"
                     })
                 })
             })
         })
     }
 
+    function readDownloaded() {
+        try {
+            var arr = JSON.parse(saved.downloaded || "[]")
+            return arr && arr.length !== undefined && typeof arr !== "string" ? arr : []
+        } catch (e) {
+            return []
+        }
+    }
+
+    function rememberDownloaded(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return
+        var list = readDownloaded()
+        if (list.indexOf(cid) >= 0) return
+        list.push(cid)
+        if (list.length > 500) list = list.slice(list.length - 500)
+        saved.downloaded = JSON.stringify(list)
+    }
+
+    function wantedReadvertiseCids() {
+        var set = {}
+        var out = []
+        function add(cid) {
+            cid = Catalog.cleanText(cid, 200)
+            if (!cid || set[cid]) return
+            set[cid] = true
+            out.push(cid)
+        }
+        var mine = onlyMine(works)
+        var i
+        for (i = 0; i < mine.length; i++) add(mine[i].cid)
+        var dl = readDownloaded()
+        for (i = 0; i < dl.length; i++) add(dl[i])
+        if (saved.catalog) add(saved.catalog)
+        return out
+    }
+
+    function readvertiseLocalCids() {
+        var wanted = wantedReadvertiseCids()
+        if (!wanted.length) return
+        var wantSet = {}
+        var i
+        for (i = 0; i < wanted.length; i++) wantSet[wanted[i]] = true
+        call("storage_module", "manifests", [], function (listed) {
+            if (!listed || !listed.ok) return
+            var found = Catalog.listedCids(listed.value)
+            var seen = {}
+            for (i = 0; i < found.length; i++) {
+                var cid = Catalog.cleanText(found[i].cid, 200)
+                if (!cid || !wantSet[cid] || seen[cid]) continue
+                seen[cid] = true
+                call("storage_module", "setAdvertise", [cid, true], function () {})
+            }
+        })
+    }
+
     function storageReady() {
+        storageStartPoll.stop()
         if (storageState === "running") return
         storageState = "running"
         restoreShelf()
+        readvertiseLocalCids()
         wantCatalog(saved.catalog)
         next()
     }
@@ -666,9 +815,26 @@ Item {
                 finishJob(!!jobBytes.length, jobBytes.length ? "" : "The catalog was empty.")
             return
         }
+        if (job.kind === "save") {
+            if (p.success === false && !Catalog.alreadyInitialized(p.error)) {
+                finishJob(false, p.error || Catalog.OFFLINE_BOOK)
+                return
+            }
+            job.streamDone = true
+            if (job.path && files && typeof files.probe === "function") {
+                var started = job
+                files.probe(started.path, function (n) {
+                    if (job !== started) return
+                    finishJob(n > 0, n > 0 ? "" : Catalog.OFFLINE_BOOK)
+                })
+                return
+            }
+            finishJob(true, "")
+            return
+        }
         if (p.success === false && !Catalog.alreadyInitialized(p.error)) {
             if (fetchedEnough()) finishJob(true, "")
-            else openHoldThenFinish(job, p.error || "Logos Storage could not find it.")
+            else openHoldThenFinish(job, p.error || Catalog.OFFLINE_BOOK)
             return
         }
         job.streamDone = true
@@ -763,15 +929,22 @@ Item {
         }
     }
 
+    function applyDeliveryBody(body, timestamp) {
+        var ann = Catalog.readAnnouncement(body)
+        if (!ann) return
+        if (ann.works && ann.works.length)
+            applyCatalogList(ann.works, ann.cid, timestamp)
+        if (ann.cid)
+            wantCatalog(ann.cid, timestamp)
+    }
+
     function onMessage(hash, topic, body, timestamp) {
         if (topic && topic !== Catalog.TOPIC) return
         if (hash) {
             if (seenMessages[hash]) return
             seenMessages[hash] = true
         }
-        var pointer = Catalog.readPointer(body)
-        if (pointer)
-            wantCatalog(pointer, timestamp)
+        applyDeliveryBody(body, timestamp)
     }
 
     function readHistory() {
@@ -794,9 +967,7 @@ Item {
             var i
             for (i = 0; i < messages.length; i++) {
                 var message = messages[i] && messages[i].message ? messages[i].message : messages[i]
-                var pointer = Catalog.readPointer(message ? message.payload : "")
-                if (pointer)
-                    wantCatalog(pointer, message ? message.timestamp : 0)
+                applyDeliveryBody(message ? message.payload : "", message ? message.timestamp : 0)
             }
         }, 20000)
     }
@@ -804,7 +975,8 @@ Item {
     function announce() {
         if (!unannounced || deliveryState !== "running") return
         var cid = unannounced
-        call("delivery_module", "send", [Catalog.TOPIC, Catalog.catalogPointer(cid)], function (sent) {
+        var payload = Catalog.catalogPointer(cid, works)
+        call("delivery_module", "send", [Catalog.TOPIC, payload], function (sent) {
             if (!sent.ok) log("announce: " + sent.error)
             else if (unannounced === cid) unannounced = ""
         })
@@ -867,8 +1039,9 @@ Item {
     }
 
     function tryLocation(loc) {
+        if (ignoreStandardPaths) return ""
         try {
-            var root = String(StandardPaths.writableLocation(loc) || "").replace(/\/+$/, "")
+            var root = Catalog.pathOf(StandardPaths.writableLocation(loc)).replace(/\/+$/, "")
             if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root))
                 return root
         } catch (e) {
@@ -877,6 +1050,7 @@ Item {
     }
 
     function destRoot() {
+        if (ignoreStandardPaths) return ""
         // Muster swarmWorkDir is instance persistence / AppData, not Cache.
         var keys = []
         try { keys.push(StandardPaths.AppDataLocation) } catch (e) {}
@@ -911,20 +1085,24 @@ Item {
 
     function downloadsDir() {
         var root = ""
-        try {
-            root = String(StandardPaths.writableLocation(StandardPaths.DownloadLocation) || "")
-        } catch (e) {
-            root = ""
+        if (!ignoreStandardPaths) {
+            try {
+                root = Catalog.pathOf(StandardPaths.writableLocation(StandardPaths.DownloadLocation))
+            } catch (e) {
+                root = ""
+            }
         }
         root = root.replace(/\/+$/, "")
         if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root)) {
             if (root.indexOf("/Downloads") >= 0) return root
             return root + "/Downloads"
         }
-        try {
-            root = String(StandardPaths.writableLocation(StandardPaths.HomeLocation) || "")
-        } catch (e2) {
-            root = ""
+        if (!ignoreStandardPaths) {
+            try {
+                root = Catalog.pathOf(StandardPaths.writableLocation(StandardPaths.HomeLocation))
+            } catch (e2) {
+                root = ""
+            }
         }
         root = root.replace(/\/+$/, "")
         if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root))
@@ -1270,6 +1448,7 @@ Item {
         jobBytes = ""
         jobWant = 0
         jobSeen = 0
+        jobProgressBytes = 0
     }
 
     function retrieveFromStorage(work) {
@@ -1280,8 +1459,8 @@ Item {
                 fetchFromStorage(work, dest)
                 return
             }
-            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN
-                        : "Logos Storage could not find it.")
+            if (!isMine(work)) scheduleRetryWork(work)
+            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
         })
     }
 
@@ -1293,8 +1472,7 @@ Item {
         openWatch.restart()
         fetchProgress = 0
         if (!work || !work.cid) {
-            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN
-                        : "Logos Storage could not find it.")
+            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
             return
         }
         var cached = isMine(work) ? viewBytes(work) : ""
@@ -1380,8 +1558,8 @@ Item {
     function openHoldOrFail(work) {
         var want = work && work.size > 0 ? work.size : 0
         if (!isMine(work) || !files || typeof files.loadHold !== "function") {
-            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN
-                        : "Logos Storage could not find it.")
+            if (!isMine(work)) scheduleRetryWork(work)
+            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
             return
         }
         files.loadHold(work.cid, want, function (bytes) {
@@ -1401,6 +1579,7 @@ Item {
     function openTimedOut() {
         var work = openingWork
         if (!work) return
+        if (job && job.work && job.work.cid === work.cid) return
         log("open timeout cid=" + work.cid)
         var dest = destPath(work)
         // Counting a dest PDF takes longer than 1.8s. Do not restart the
@@ -1413,16 +1592,16 @@ Item {
             return
         }
         // Core fileSize often returns -1 for a dest that is already on
-        // this machine. Count that dest instead of waiting on count-*.png.
-        if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)) {
+        // this machine. Only try that for our own shared work; remote works
+        // wait on Storage's jobWatch instead.
+        if (isMine(work) && dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)) {
             log("open timeout dest try cid=" + work.cid)
             openFromDest(work, dest)
             return
         }
         if (holdLoading) return
-        if (job && job.work && job.work.cid === work.cid) return
-        fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN
-                    : "Logos Storage did not answer in time.")
+        if (!isMine(work)) scheduleRetryWork(work)
+        fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
     }
 
     function readLocal(work, want, done, onProgress) {
@@ -1655,6 +1834,23 @@ Item {
                 finishOk()
             })
         }
+        function fromStorage() {
+            if (!work || !work.cid) {
+                fail(isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
+                return
+            }
+            if (storageState !== "running") {
+                fail(storageState === "starting"
+                     ? "Logos Storage is still starting. Try again in a moment."
+                     : "Logos Storage is not running, so this file cannot be downloaded.")
+                return
+            }
+            if (files && typeof files.ensureDir === "function") {
+                try { files.ensureDir(dest, function () {}) } catch (e) {}
+            }
+            saveAfter = { work: work, dest: dest }
+            queueSaveFetch(work, dest)
+        }
         function fromDest() {
             destFor(work, function (stored) {
                 copyPath(stored, function () {
@@ -1663,7 +1859,7 @@ Item {
                             write(bytes)
                             return
                         }
-                        openHoldInstead(Catalog.CHOOSE_AGAIN)
+                        fromStorage()
                     }, function (p) { saveProgress = Math.min(0.45, p * 0.45) })
                 })
             })
@@ -1763,11 +1959,23 @@ Item {
     }
 
     function queueMusterFetch(work, dest) {
+        holdLoading = false
+        openWatch.stop()
         var isText = Catalog.isText(work.filename)
         var wanted = {
             cid: work.cid, kind: isText ? "text" : "file", work: work, path: dest,
             local: false,
             limit: isText ? Catalog.TEXT_BYTES_MAX : Catalog.FILE_BYTES_MAX
+        }
+        queue = [wanted].concat(queue)
+        next()
+    }
+
+    function queueSaveFetch(work, dest) {
+        var wanted = {
+            cid: work.cid, kind: "save", work: work, path: dest,
+            local: false,
+            limit: Catalog.FILE_BYTES_MAX
         }
         queue = [wanted].concat(queue)
         next()
@@ -1849,6 +2057,7 @@ Item {
         jobBytes = ""
         jobWant = (started.work && started.work.size > 0) ? started.work.size : 0
         jobSeen = 0
+        jobProgressBytes = 0
         fetchProgress = 0
         started.asked = false
         if (started.local === undefined)
@@ -1877,16 +2086,17 @@ Item {
         if (started.kind === "catalog") {
             started.asked = true
             started.local = false
-            log("fetch catalog cid=" + started.cid + " downloadChunks")
+            log("fetch catalog cid=" + started.cid + " downloadChunks advertise=true")
+            // storage_module_plugin.h:374 — downloadChunks(cid, local, chunkSize, isPrivate, advertise)
             call("storage_module", "downloadChunks",
-                 [started.cid, false, Catalog.BLOCK, false, false], function (accepted) {
+                 [started.cid, false, Catalog.BLOCK, false, true], function (accepted) {
                 if (job !== started) return
                 if (accepted && accepted.ok) return
                 if (lastStorageNoise || Catalog.storageNoise(accepted, accepted && accepted.error))
                     return
                 if (stillGoing(accepted)) return
                 finishJob(false, (accepted && accepted.error) || "The catalog could not be read.")
-            }, 60000)
+            }, 65000)
             return
         }
         if (!started.path || started.path.charAt(0) !== "/" || Catalog.isGlobalTmp(started.path)) {
@@ -1896,22 +2106,27 @@ Item {
         started.asked = true
         function asked(accepted) {
             if (job !== started) return
-            if (accepted && accepted.ok) {
-                finishJob(true, "")
-                return
-            }
+            // storage_module_plugin.h:350-356 — downloadToUrl is asynchronous;
+            // ok means the download was dispatched. Completion arrives via
+            // storageDownloadDone (or jobPoll if events are dropped).
+            if (accepted && accepted.ok) return
             openIfDestReady(started, function () {
                 if (job !== started) return
                 if (lastStorageNoise || Catalog.storageNoise(accepted, accepted && accepted.error))
                     return
                 if (stillGoing(accepted)) return
+                if (started.kind === "save") {
+                    finishJob(false, Catalog.OFFLINE_BOOK)
+                    return
+                }
                 openHoldThenFinish(started, lastCallError || (accepted && accepted.error)
-                                   || "Logos Storage could not find it.")
+                                   || Catalog.OFFLINE_BOOK)
             })
         }
-        log("fetch downloadToUrl local=false " + started.path)
+        log("fetch downloadToUrl local=false advertise=true " + started.path)
+        // storage_module_plugin.h:355 — downloadToUrl(cid, filePath, local, chunkSize, isPrivate, advertise)
         call("storage_module", "downloadToUrl",
-             [started.cid, started.path, false, Catalog.BLOCK, false, false], asked, 60000)
+             [started.cid, started.path, false, Catalog.BLOCK, false, true], asked, 65000)
     }
 
     function openHoldThenFinish(started, why) {
@@ -1920,7 +2135,11 @@ Item {
             finishJob(false, why || "The catalog could not be read.")
             return
         }
-        var miss = readerWhy(why) || "Logos Storage could not find it."
+        if (started.kind === "save") {
+            finishJob(false, readerWhy(why) || Catalog.OFFLINE_BOOK)
+            return
+        }
+        var miss = readerWhy(why) || Catalog.OFFLINE_BOOK
         if (started.triedHold) {
             finishJob(false, isMine(started.work) ? Catalog.CHOOSE_AGAIN : miss)
             return
@@ -1947,11 +2166,118 @@ Item {
         })
     }
 
+    function scheduleRetryWork(work) {
+        if (!work || !work.cid) return
+        var cid = Catalog.cleanText(work.cid, 200)
+        if (!cid) return
+        var keys = Object.keys(retryWorks)
+        if (!retryWorks[cid] && keys.length >= 20) return
+        var next = {}
+        var k
+        for (k in retryWorks) next[k] = retryWorks[k]
+        var prev = next[cid]
+        next[cid] = { work: work, tries: prev ? prev.tries : 0 }
+        retryWorks = next
+        if (!bgRetry.running) bgRetry.start()
+    }
+
+    function scheduleRetryCatalog(cid, deliveredAt) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return
+        var keys = Object.keys(retryCatalogs)
+        if (!retryCatalogs[cid] && keys.length >= 10) return
+        var next = {}
+        var k
+        for (k in retryCatalogs) next[k] = retryCatalogs[k]
+        var prev = next[cid]
+        next[cid] = { deliveredAt: deliveredAt || 0, tries: prev ? prev.tries : 0 }
+        retryCatalogs = next
+        if (!bgRetry.running) bgRetry.start()
+    }
+
+    function clearRetryWork(cid) {
+        if (!cid || !retryWorks[cid]) return
+        var next = {}
+        var k
+        for (k in retryWorks) {
+            if (k !== cid) next[k] = retryWorks[k]
+        }
+        retryWorks = next
+        maybeStopBgRetry()
+    }
+
+    function clearRetryCatalog(cid) {
+        if (!cid || !retryCatalogs[cid]) return
+        var next = {}
+        var k
+        for (k in retryCatalogs) {
+            if (k !== cid) next[k] = retryCatalogs[k]
+        }
+        retryCatalogs = next
+        maybeStopBgRetry()
+    }
+
+    function maybeStopBgRetry() {
+        if (!Object.keys(retryWorks).length && !Object.keys(retryCatalogs).length)
+            bgRetry.stop()
+    }
+
+    function runBgRetry() {
+        if (storageState !== "running" || job || bgManifestCid) return
+        var catKeys = Object.keys(retryCatalogs)
+        if (catKeys.length) {
+            var catCid = catKeys[0]
+            var catRec = retryCatalogs[catCid]
+            if (!catRec || catRec.tries >= 6) {
+                clearRetryCatalog(catCid)
+                return
+            }
+            catRec.tries++
+            delete fetchedCatalogs[catCid]
+            wantCatalog(catCid, catRec.deliveredAt)
+            return
+        }
+        var workKeys = Object.keys(retryWorks)
+        if (!workKeys.length) {
+            bgRetry.stop()
+            return
+        }
+        var cid = workKeys[0]
+        var rec = retryWorks[cid]
+        if (!rec || rec.tries >= 12) {
+            clearRetryWork(cid)
+            return
+        }
+        rec.tries++
+        bgManifestCid = cid
+        log("bg retry downloadManifest cid=" + cid + " try=" + rec.tries)
+        // storage_module_plugin.h:510 — downloadManifest(cid, isPrivate, advertise)
+        call("storage_module", "downloadManifest", [cid, false, true], function (dispatched) {
+            if (!dispatched || !dispatched.ok) {
+                if (bgManifestCid === cid) bgManifestCid = ""
+            }
+        }, 15000)
+    }
+
     function onManifest(p) {
+        if (bgManifestCid && p.cid === bgManifestCid) {
+            var cid = bgManifestCid
+            bgManifestCid = ""
+            var rec = retryWorks[cid]
+            if (p.success === true && rec) {
+                log("bg retry manifest found cid=" + cid + ", fetching in background")
+                clearRetryWork(cid)
+                // storage_module_plugin.h:405 — fetch(cid, isPrivate, advertise)
+                call("storage_module", "fetch", [cid, false, true], function () {}, 35000)
+                rememberDownloaded(cid)
+                workAvailable(rec.work)
+            }
+            return
+        }
         if (!job || (p.cid && p.cid !== job.cid)) return
         if (p.success === false) {
             if (Catalog.alreadyInitialized(p.error)) return
-            finishJob(false, p.error || "The description of this file could not be found.")
+            finishJob(false, p.error || Catalog.OFFLINE_BOOK)
             return
         }
         if (p.manifest && p.manifest.datasetSize > 0)
@@ -1973,12 +2299,20 @@ Item {
                 jobSeen = n
                 jobWatch.restart()
             }
-            if (want > 0 && n > 0) fetchProgress = n / want
+            if (want > 0 && n > 0) {
+                var ratio = Math.min(1, n / want)
+                if (started.kind === "save") saveProgress = Math.max(saveProgress, ratio)
+                else fetchProgress = Math.max(fetchProgress, ratio)
+            }
             if (fetchedEnough()) {
                 finishJob(true, "")
                 return
             }
             if (n > 0 && (want <= 0 || n >= want)) {
+                if (started.kind === "save") {
+                    finishJob(true, "")
+                    return
+                }
                 if (destPdfReady(n)) {
                     finishJob(true, "")
                     return
@@ -2012,8 +2346,15 @@ Item {
             }
         } else if (p.bytes || p.total) {
             size = p.total > 0 ? p.total : 0
-            if (size) fetchProgress = p.bytes / size
-            if (p.bytes > jobSeen) jobSeen = p.bytes
+            // storage_module_plugin.cpp:193-206 emits incremental delta bytes per event.
+            jobProgressBytes += (Number(p.bytes) || 0)
+            if (size > 0 && jobProgressBytes > size) jobProgressBytes = size
+            if (size > 0) {
+                var pct = Math.min(1, jobProgressBytes / size)
+                if (job.kind === "save") saveProgress = Math.max(saveProgress, pct)
+                else fetchProgress = Math.max(fetchProgress, pct)
+            }
+            if (jobProgressBytes > jobSeen) jobSeen = jobProgressBytes
             if (p.total > jobWant) jobWant = p.total
         }
         if (!job) return
@@ -2061,26 +2402,30 @@ Item {
             files.stat(started.path, function (n) {
                 if (job !== started) return
                 if (n > 0 && (jobWant <= 0 || n >= jobWant)) {
+                    if (started.kind === "save") {
+                        finishJob(true, "")
+                        return
+                    }
                     if (destPdfReady(n)) {
                         finishJob(true, "")
                         return
                     }
                     readDestIntoJob(started, n, function () {
                         if (job !== started) return
-                        openHoldThenFinish(started, lastCallError || "Logos Storage could not find it.")
+                        openHoldThenFinish(started, lastCallError || Catalog.OFFLINE_BOOK)
                     })
                     return
                 }
-                openHoldThenFinish(started, lastCallError || "Logos Storage could not find it.")
+                openHoldThenFinish(started, lastCallError || Catalog.OFFLINE_BOOK)
             })
             return
         }
-        openHoldThenFinish(started, lastCallError || "Logos Storage could not find it.")
+        openHoldThenFinish(started, lastCallError || Catalog.OFFLINE_BOOK)
     }
 
     function finishJob(ok, why) {
         if (!job) return
-        if (!ok && job.kind !== "catalog" && !job.triedHold) {
+        if (!ok && job.kind !== "catalog" && job.kind !== "save" && !job.triedHold) {
             openHoldThenFinish(job, why)
             return
         }
@@ -2090,34 +2435,61 @@ Item {
         jobBytes = ""
         jobWant = 0
         jobSeen = 0
+        jobProgressBytes = 0
         jobWatch.stop()
         jobPoll.stop()
         jobGrace.stop()
 
         if (done.kind === "catalog") {
             var listed = ok ? Catalog.readCatalog(Catalog.utf8decode(bytes)) : null
-            if (listed)
+            if (listed) {
+                clearRetryCatalog(done.cid)
+                rememberDownloaded(done.cid)
                 applyCatalogList(listed, done.cid, done.deliveredAt)
-            else {
+            } else {
                 log("catalog " + done.cid + " could not be read: " + (why || "empty"))
-                if (done.cid)
+                if (done.cid) {
                     delete fetchedCatalogs[done.cid]
+                    scheduleRetryCatalog(done.cid, done.deliveredAt)
+                }
+            }
+        } else if (done.kind === "save") {
+            var targetDest = (saveAfter && saveAfter.dest) ? saveAfter.dest : done.path
+            saveAfter = null
+            saveBusy = false
+            if (ok) {
+                saveProgress = 1
+                clearRetryWork(done.cid)
+                rememberDownloaded(done.cid)
+                saveReady(done.work, targetDest)
+            } else {
+                saveProgress = 0
+                if (done.work && !isMine(done.work))
+                    scheduleRetryWork(done.work)
+                var errMsg = (done.work && isMine(done.work))
+                    ? Catalog.CHOOSE_AGAIN
+                    : (Catalog.alreadyInitialized(why) ? Catalog.OFFLINE_BOOK : (readerWhy(why) || Catalog.OFFLINE_BOOK))
+                saveFailed(done.work, errMsg)
             }
         } else if (ok && done.path && done.work && Catalog.extensionOf(done.work.filename) === "pdf") {
+            clearRetryWork(done.cid)
+            rememberDownloaded(done.cid)
             openFromDest(done.work, done.path)
             next()
             return
         } else if (!ok) {
+            var failWhy = (done.work && isMine(done.work))
+                ? Catalog.CHOOSE_AGAIN
+                : (Catalog.alreadyInitialized(why) ? Catalog.OFFLINE_BOOK : (readerWhy(why) || Catalog.OFFLINE_BOOK))
+            if (done.work && !isMine(done.work))
+                scheduleRetryWork(done.work)
             if (saveAfter && saveAfter.work && done.work && saveAfter.work.id === done.work.id) {
-                var saveWhy = Catalog.alreadyInitialized(why) ? "Logos Storage could not find it."
-                    : (readerWhy(why) || "Logos Storage could not find it.")
                 saveAfter = null
                 saveBusy = false
                 saveProgress = 0
-                saveFailed(done.work, saveWhy)
+                saveFailed(done.work, failWhy)
             } else {
-                fetchFailed(done.work, Catalog.alreadyInitialized(why) ? "Logos Storage could not find it."
-                    : (readerWhy(why) || "Logos Storage could not find it."))
+                fetchFailed(done.work, failWhy)
             }
         } else if (saveAfter && saveAfter.work && done.work && saveAfter.work.id === done.work.id) {
             var dest = saveAfter.dest
@@ -2125,8 +2497,11 @@ Item {
             if (!bytes.length || (Catalog.extensionOf(done.work.filename) === "pdf" && !Catalog.isPdf(bytes))) {
                 saveBusy = false
                 saveProgress = 0
-                saveFailed(done.work, "Logos Storage returned an empty file.")
+                if (done.work && !isMine(done.work)) scheduleRetryWork(done.work)
+                saveFailed(done.work, Catalog.OFFLINE_BOOK)
             } else if (files && typeof files.writeAll === "function") {
+                clearRetryWork(done.cid)
+                rememberDownloaded(done.cid)
                 files.writeAll(dest, bytes, function (wrote) {
                     saveBusy = false
                     saveProgress = wrote ? 1 : 0
@@ -2142,19 +2517,25 @@ Item {
             }
         } else if (done.kind === "text") {
             if (!bytes.length) {
-                fetchFailed(done.work, "Logos Storage returned an empty file.")
+                if (done.work && !isMine(done.work)) scheduleRetryWork(done.work)
+                fetchFailed(done.work, Catalog.OFFLINE_BOOK)
             } else {
+                clearRetryWork(done.cid)
+                rememberDownloaded(done.cid)
                 textReady(done.work, Catalog.utf8decode(bytes))
             }
         } else if (bytes.length && (Catalog.extensionOf(done.work && done.work.filename) !== "pdf"
                 || Catalog.isPdf(bytes))) {
+            clearRetryWork(done.cid)
+            rememberDownloaded(done.cid)
             holdShared(done.work.cid, bytes)
             if (!lastFetchFrom)
                 lastFetchFrom = done.path ? "downloadToUrl" : "hold"
             bytesReady(done.work, bytes)
             if (done.path) fileReady(done.work, done.path)
         } else {
-            fetchFailed(done.work, "Logos Storage returned an empty file.")
+            if (done.work && !isMine(done.work)) scheduleRetryWork(done.work)
+            fetchFailed(done.work, Catalog.OFFLINE_BOOK)
         }
         next()
     }
@@ -2219,6 +2600,7 @@ Item {
         draft = { title: Catalog.cleanText(title, Catalog.TITLE_MAX), author: author, filename: filename, size: 0 }
         sharing = true
         shareProgress = 0.03
+        fileProgressBytes = 0
         fileSession = ""
         fileSource = path
         fileDisk = path
@@ -2323,8 +2705,11 @@ Item {
             return
         }
         var total = fileLen || (draft ? draft.size : p.total)
+        // storage_module_plugin.cpp:193-206 emits incremental delta bytes per event.
+        fileProgressBytes += (Number(p.bytes) || 0)
         if (total > 0) {
-            var next = Math.min(1, p.bytes / total)
+            if (fileProgressBytes > total) fileProgressBytes = total
+            var next = Math.min(1, fileProgressBytes / total)
             if (next > shareProgress) shareProgress = next
         }
     }
@@ -2393,7 +2778,7 @@ Item {
                 }
                 files.ensureDir(holdPath, function () {
                     call("storage_module", "downloadToUrl",
-                         [cid, holdPath, false, Catalog.BLOCK, false, false], function () {
+                         [cid, holdPath, false, Catalog.BLOCK, false, true], function () {
                         function waitReady(left) {
                             files.probe(holdPath, function (n) {
                                 if (n > 0) {
@@ -2447,8 +2832,13 @@ Item {
         sharePullCid = cid
         sharePullBytes = ""
         sharePullFinish = done
+        // storage_module_plugin.h:374 — downloadChunks(cid, local, chunkSize, isPrivate, advertise)
         call("storage_module", "downloadChunks",
-             [cid, false, Catalog.BLOCK, false, false], function () {})
+             [cid, false, Catalog.BLOCK, false, true], function (accepted) {
+            if (!accepted || !accepted.ok) {
+                if (sharePullCid === cid) finishSharePull("")
+            }
+        })
     }
 
     function cancelShare() {
@@ -2465,6 +2855,7 @@ Item {
     function endShare() {
         sharing = false
         fileSession = ""
+        fileProgressBytes = 0
         fileDisk = ""
         fileSource = ""
         filePending = ""

@@ -18,6 +18,7 @@ Rectangle {
 
     TextInput {
         id: input
+        objectName: box.objectName ? box.objectName + ".input" : ""
         anchors.fill: parent
         anchors.leftMargin: 10
         anchors.rightMargin: 10

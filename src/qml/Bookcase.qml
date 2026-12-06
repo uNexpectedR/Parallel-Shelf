@@ -113,6 +113,8 @@ Item {
         font.pixelSize: 16
         font.family: "Avenir Next"
         font.letterSpacing: 1.4
+        width: Math.min(implicitWidth, bay.width - 24)
+        elide: Text.ElideRight
         style: Text.Outline
         styleColor: "#071018"
         text: bay.heading
@@ -534,10 +536,13 @@ Item {
             width: parent.width - 24
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
+            objectName: "shelfEmptyLine"
             visible: bay.works.length === 0 && bay.emptyLine.length > 0
-            color: "#9a7a52"
-            font.pixelSize: 13
-            font.family: "Georgia"
+            color: "#f5fbff"
+            style: Text.Outline
+            styleColor: "#071018"
+            font.pixelSize: 14
+            font.family: "Avenir Next"
             text: bay.emptyLine
             z: 2
         }

@@ -6,7 +6,7 @@
   "category": "books",
   "description": "A public library. Anyone can put a book or audiobook on the shelf. Logos Storage keeps the files, Logos Delivery shares the catalog.",
   "view": "qml/Main.qml",
-  "icon": "assets/icon.png",
+  "icon": "src/icons/parallel-shelf.png",
   "dependencies": ["delivery_module", "storage_module", "parallel_shelf_core"],
   "nix": {
     "packages": {

@@ -1,5 +1,6 @@
 import QtQuick 2.15
 import Qt.labs.folderlistmodel 2.15
+import QtCore
 
 // Lists files in this view, where the user's home folder is visible.
 // The plugin process often cannot read ~/Downloads (Mac TCC). Native
@@ -37,7 +38,7 @@ Item {
             s = s.replace(/^file:\/\//, "")
             if (s.charAt(0) !== "/") s = "/" + s
         }
-        if (!s || s.charAt(0) !== "/") s = rootForThisOs()
+        if (!s || s.charAt(0) !== "/") s = defaultDir() || rootForThisOs()
         if (s.length > 1 && s.charAt(s.length - 1) === "/") s = s.substring(0, s.length - 1)
         here = s
         // Recreate the model with a real folder. An empty FolderListModel
@@ -46,6 +47,31 @@ Item {
         scan.sourceComponent = folderComp
         scan.active = true
     }
+
+    // StandardPaths gives file: URLs; "" when the folder kind is unknown.
+    function standardDir(kind) {
+        try {
+            var u = String(StandardPaths.writableLocation(kind) || "")
+            u = u.replace(/^file:\/\//, "")
+            if (u && u.charAt(0) !== "/") u = "/" + u
+            return u ? decodeURIComponent(u).replace(/\/+$/, "") : ""
+        } catch (e) {
+            return ""
+        }
+    }
+
+    // Where Choose file opens: Downloads, then home.
+    function defaultDir() {
+        return standardDir(StandardPaths.DownloadLocation) || standardDir(StandardPaths.HomeLocation)
+    }
+
+    readonly property var shortcuts: [
+        { label: "Downloads", name: "downloads", kind: StandardPaths.DownloadLocation },
+        { label: "Documents", name: "documents", kind: StandardPaths.DocumentsLocation },
+        { label: "Desktop", name: "desktop", kind: StandardPaths.DesktopLocation },
+        { label: "Music", name: "music", kind: StandardPaths.MusicLocation },
+        { label: "Home", name: "home", kind: StandardPaths.HomeLocation }
+    ]
 
     function rootForThisOs() {
         var os = Qt.platform.os
@@ -128,6 +154,7 @@ Item {
             spacing: 10
 
             ShelfButton {
+                objectName: "shelf.picker.up"
                 pal: box.pal
                 text: "Up"
                 enabled: box.here !== "/" && box.here !== ""
@@ -135,6 +162,7 @@ Item {
             }
 
             ShelfButton {
+                objectName: "shelf.picker.close"
                 pal: box.pal
                 text: "Close"
                 onClicked: box.close()
@@ -152,6 +180,26 @@ Item {
             }
         }
 
+        Flow {
+            id: places
+            width: parent.width
+            spacing: 6
+
+            Repeater {
+                model: box.shortcuts
+                ShelfButton {
+                    required property var modelData
+                    objectName: "shelf.picker." + modelData.name
+                    pal: box.pal
+                    text: modelData.label
+                    onClicked: {
+                        var d = box.standardDir(modelData.kind)
+                        if (d) box.go(d)
+                    }
+                }
+            }
+        }
+
         Text {
             width: parent.width
             wrapMode: Text.WrapAnywhere
@@ -164,7 +212,7 @@ Item {
         ListView {
             id: list
             width: parent.width
-            height: parent.height - 86
+            height: Math.max(80, parent.height - y)
             clip: true
             model: scan.item
             boundsBehavior: Flickable.StopAtBounds

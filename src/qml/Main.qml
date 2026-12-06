@@ -32,6 +32,8 @@ Item {
     property string notice: ""
 
     property bool adding: false
+    // Below this width the two bookcases stack and the header wraps.
+    readonly property bool narrow: width < 700
     property var saving: null
     property var reading: null
     property var readingPages: []
@@ -172,6 +174,18 @@ Item {
     function networkLine() {
         var words = { starting: "starting", running: "running", down: "not running" }
         return "Logos Storage: " + words[library.storageState] + " · Logos Delivery: " + words[library.deliveryState]
+    }
+
+    function mineEmptyLine() {
+        if (root.query) return "Nothing of yours matches that search."
+        return "Nothing here yet. Use Add to the shelf to share a book."
+    }
+
+    function othersEmptyLine() {
+        if (root.query) return "Nothing from others matches that search."
+        if (library.deliveryState === "starting") return "Looking for books from others…"
+        if (library.deliveryState === "down") return "Logos Delivery is not running, so books from others cannot load."
+        return "No books from others yet."
     }
 
     function bookCountLine() {
@@ -519,11 +533,14 @@ Item {
         }
 
         Text {
+            objectName: "shelf.status"
             z: 8
             anchors.left: parent.left
             anchors.leftMargin: 18
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 16
+            width: root.narrow ? parent.width - 36 : implicitWidth
+            elide: Text.ElideRight
             color: "#f5fbff"
             font.pixelSize: 12
             font.family: "Avenir Next"
@@ -533,11 +550,12 @@ Item {
         }
 
         Text {
+            objectName: "shelf.count"
             z: 8
             anchors.right: parent.right
             anchors.rightMargin: 18
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 16
+            anchors.bottomMargin: root.narrow ? 34 : 16
             color: "#f5fbff"
             font.pixelSize: 12
             font.family: "Avenir Next"
@@ -554,13 +572,16 @@ Item {
             library: root.library
             works: root.shownMine
             heading: "Your Shelf"
-            emptyLine: ""
+            emptyLine: root.mineEmptyLine()
             anchors.left: parent.left
             anchors.leftMargin: 18
-            anchors.top: parent.top
-            anchors.topMargin: 148
-            anchors.bottom: floor.top
+            anchors.right: root.narrow ? parent.right : undefined
+            anchors.rightMargin: 18
+            anchors.top: root.narrow ? search.bottom : parent.top
+            anchors.topMargin: root.narrow ? 12 : 148
+            anchors.bottom: root.narrow ? undefined : floor.top
             width: (parent.width - 168) / 2
+            height: root.narrow ? Math.max(160, (floor.y - search.y - search.height - 32) / 2) : 0
             z: 2
         }
 
@@ -572,11 +593,13 @@ Item {
             library: root.library
             works: root.shownOthers
             heading: "Parallel Shelf"
-            emptyLine: ""
+            emptyLine: root.othersEmptyLine()
             anchors.right: parent.right
             anchors.rightMargin: 18
-            anchors.top: parent.top
-            anchors.topMargin: 148
+            anchors.left: root.narrow ? parent.left : undefined
+            anchors.leftMargin: 18
+            anchors.top: root.narrow ? leftCase.bottom : parent.top
+            anchors.topMargin: root.narrow ? 8 : 148
             anchors.bottom: floor.top
             width: (parent.width - 168) / 2
             z: 2
@@ -585,6 +608,7 @@ Item {
         Item {
             id: neon
             objectName: "neonLight"
+            visible: !root.narrow
             property bool lit: false
             width: 92
             height: 14
@@ -684,10 +708,13 @@ Item {
 
         ShelfButton {
             id: add
+            objectName: "shelf.add"
             z: 9
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.topMargin: 16
+            anchors.right: root.narrow ? undefined : parent.right
+            anchors.left: root.narrow ? parent.left : undefined
+            anchors.leftMargin: 18
+            anchors.top: root.narrow ? heading.bottom : parent.top
+            anchors.topMargin: root.narrow ? 8 : 16
             anchors.rightMargin: 18
             pal: root.roomPal
             primary: true
@@ -705,8 +732,8 @@ Item {
             anchors.top: parent.top
             anchors.topMargin: 12
             anchors.leftMargin: 18
-            anchors.right: add.left
-            anchors.rightMargin: 12
+            anchors.right: root.narrow ? parent.right : add.left
+            anchors.rightMargin: root.narrow ? 18 : 12
             spacing: 12
 
             Image {
@@ -749,11 +776,14 @@ Item {
         }
 
         Text {
+            id: noticeText
+            objectName: "shelf.notice"
             z: 9
             anchors.left: heading.left
-            anchors.top: heading.bottom
-            anchors.topMargin: 2
-            anchors.right: add.left
+            anchors.top: root.narrow ? add.bottom : heading.bottom
+            anchors.topMargin: root.narrow ? 6 : 2
+            anchors.right: root.narrow ? parent.right : add.left
+            anchors.rightMargin: root.narrow ? 18 : 0
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
             color: "#f5fbff"
@@ -767,11 +797,12 @@ Item {
 
         ShelfField {
             id: search
+            objectName: "shelf.search"
             z: 9
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.topMargin: 96
+            anchors.top: root.narrow ? (noticeText.visible ? noticeText.bottom : add.bottom) : parent.top
+            anchors.topMargin: root.narrow ? 10 : 96
             anchors.leftMargin: 18
             anchors.rightMargin: 18
             pal: root.roomPal

@@ -49,6 +49,10 @@ Rectangle {
     function startDir() {
         var path = Catalog.folderOf(pathField.text ? pathField.text : panel.chosen)
         if (path) return path
+        if (dialog.item && typeof dialog.item.defaultDir === "function") {
+            var d = dialog.item.defaultDir()
+            if (d) return d
+        }
         if (panel.homeDir) return panel.homeDir
         var os = Qt.platform.os
         if (os === "osx" || os === "macos") return "/Users"
@@ -151,6 +155,7 @@ Rectangle {
 
         ShelfField {
             id: titleField
+            objectName: "shelf.add.title"
             width: parent.width
             pal: panel.pal
             placeholder: "Title"
@@ -159,6 +164,7 @@ Rectangle {
 
         ShelfField {
             id: authorField
+            objectName: "shelf.add.author"
             width: parent.width
             pal: panel.pal
             placeholder: "Author"
@@ -172,6 +178,7 @@ Rectangle {
 
             ShelfButton {
                 id: choose
+                objectName: "shelf.add.choose"
                 pal: panel.pal
                 text: "Choose file"
                 enabled: !panel.busy
@@ -191,6 +198,7 @@ Rectangle {
 
         ShelfField {
             id: pathField
+            objectName: "shelf.add.path"
             width: parent.width
             pal: panel.pal
             wrap: true
@@ -238,6 +246,7 @@ Rectangle {
             height: 36
 
             ShelfButton {
+                objectName: "shelf.add.cancel"
                 pal: panel.pal
                 text: "Cancel"
                 onClicked: panel.cancel()
@@ -245,6 +254,7 @@ Rectangle {
 
             ShelfButton {
                 id: shareBtn
+                objectName: "shelf.add.share"
                 anchors.right: parent.right
                 pal: panel.pal
                 primary: true

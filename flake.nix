@@ -115,6 +115,16 @@
               linux-amd64|linux-amd64-dev|darwin-arm64|darwin-arm64-dev) ;;
               *) echo "lgx-check: unexpected variant $variant" >&2; exit 1 ;;
             esac
+            # Basecamp 0.4.1 merges the root assets/ into the install dir and
+            # re-hashes it; a variant file under assets/ next to root assets
+            # (icon + lidl) can never match, so the install is refused as
+            # "modified or damaged". Keep the icon out of assets/ (metadata icon).
+            if tar -tzf "$work/pkg.lgx" | sed 's|^\./||' | grep -q '^assets/[^/]' \
+               && tar -tzf "$work/pkg.lgx" | sed 's|^\./||' | grep -qE '^variants/[^/]+/assets/[^/]+'; then
+              echo "lgx-check: variant files under assets/ collide with the package root assets:" >&2
+              tar -tzf "$work/pkg.lgx" | sed 's|^\./||' | grep -E '^variants/[^/]+/assets/' >&2
+              exit 1
+            fi
             lgx verify "$work/pkg.lgx"
             lgx extract "$work/pkg.lgx" --variant "$variant" --output "$work/extracted"
             echo "lgx extract --variant $variant ok" >&2

@@ -635,7 +635,8 @@ Item {
         storageState = "running"
         restoreShelf()
         readvertiseLocalCids()
-        wantCatalog(saved.catalog)
+        if (saved.catalog && readDownloaded().indexOf(saved.catalog) >= 0)
+            wantCatalog(saved.catalog)
         next()
     }
 
@@ -961,6 +962,7 @@ Item {
     }
 
     function rememberFetchedCatalog(cid) {
+        cid = Catalog.cleanText(cid, 200)
         if (!cid || fetchedCatalogs[cid]) return
         fetchedCatalogs[cid] = true
         fetchedCatalogOrder.push(cid)
@@ -971,6 +973,7 @@ Item {
     }
 
     function forgetFetchedCatalog(cid) {
+        cid = Catalog.cleanText(cid, 200)
         if (!cid || !fetchedCatalogs[cid]) return
         delete fetchedCatalogs[cid]
         var idx = fetchedCatalogOrder.indexOf(cid)
@@ -1129,11 +1132,38 @@ Item {
         }
     }
 
+    function dropQueuedCatalog(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid || !queue.length) return
+        var kept = []
+        var i
+        var changed = false
+        for (i = 0; i < queue.length; i++) {
+            if (queue[i] && queue[i].kind === "catalog" && queue[i].cid === cid) {
+                changed = true
+                continue
+            }
+            kept.push(queue[i])
+        }
+        if (changed) queue = kept
+    }
+
     function applyDeliveryBody(body, timestamp) {
         var ann = Catalog.readAnnouncement(body)
         if (!ann) return
-        if (ann.works && ann.works.length)
+        if (ann.works && ann.works.length) {
+            if (ann.cid) {
+                rememberFetchedCatalog(ann.cid)
+                clearRetryCatalog(ann.cid)
+                dropQueuedCatalog(ann.cid)
+                if (job && job.kind === "catalog" && job.cid === ann.cid)
+                    job.inlineApplied = true
+            }
             applyCatalogList(ann.works, ann.cid, timestamp)
+            if (storageState === "running" && !job && !queue.length)
+                shelfSettled()
+            return
+        }
         if (ann.cid)
             wantCatalog(ann.cid, timestamp)
     }
@@ -1240,6 +1270,7 @@ Item {
             log("catalog ingest failed")
             return 0
         }
+        if (cid) rememberFetchedCatalog(cid)
         applyCatalogList(listed, cid || "", 0)
         if (announce === false)
             largestCatalog = Math.max(largestCatalog, works.length)
@@ -1695,7 +1726,7 @@ Item {
     }
 
     function dropJob() {
-        if (job && job.kind === "catalog" && job.cid) {
+        if (job && job.kind === "catalog" && job.cid && !job.inlineApplied) {
             var cid = job.cid
             var i, queued = false
             for (i = 0; i < queue.length; i++) {
@@ -2787,7 +2818,7 @@ Item {
                 applyCatalogList(listed, done.cid, done.deliveredAt)
             } else {
                 log("catalog " + done.cid + " could not be read: " + (why || "empty"))
-                if (done.cid) {
+                if (done.cid && !done.inlineApplied) {
                     forgetFetchedCatalog(done.cid)
                     scheduleRetryCatalog(done.cid, done.deliveredAt)
                 }

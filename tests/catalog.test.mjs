@@ -451,6 +451,34 @@ test("0.2.0 announcement caps entries and byte size for Delivery limits", () => 
   assert.equal(ann.works[ann.works.length - 1].id, "w199")
 })
 
+test("readAnnouncement returns empty works when inline catalog is missing, empty or unparsable", () => {
+  const missing = c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvMissing" }))
+  assert.equal(missing.cid, "zDvMissing")
+  same(missing.works, [])
+
+  const empty = c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvEmpty", works: [] }))
+  assert.equal(empty.cid, "zDvEmpty")
+  same(empty.works, [])
+
+  const nonArray = c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvStr", works: "not-an-array" }))
+  assert.equal(nonArray.cid, "zDvStr")
+  same(nonArray.works, [])
+
+  const objWorks = c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvObj", works: { bad: true } }))
+  assert.equal(objWorks.cid, "zDvObj")
+  same(objWorks.works, [])
+
+  const badEntries = c.readAnnouncement(JSON.stringify({
+    kind: "shelf",
+    cid: "zDvBad",
+    works: [null, "garbage", { id: "", title: "" }, { id: "p1", title: "Prog", filename: "run.sh", cid: "z1" }],
+  }))
+  assert.equal(badEntries.cid, "zDvBad")
+  same(badEntries.works, [])
+
+  assert.equal(c.readAnnouncement("not json"), null)
+})
+
 test("OFFLINE_BOOK uses the plain offline message", () => {
   assert.equal(c.OFFLINE_BOOK, "Nobody who has this book is online right now. Try again later.")
 })

@@ -398,13 +398,152 @@ Item {
             // Simulate a late joiner whose Storage does NOT have the catalog CID
             var catCid = Catalog.readPointer(network.history[network.history.length - 1].body)
             verify(catCid.length > 0, "0.2.0 message still parses with 0.1.x readPointer")
+            tryVerify(function () { return ben.basecamp.pending.length === 0 }, 5000)
+            compare(chunksFor(ben, catCid), 0, "live inline catalog causes zero downloadChunks calls")
+            compare(ben.basecamp.downloads, 0)
             delete network.files[catCid]
 
+            ana.shelf.library.freezePersist = true
+            ben.shelf.library.freezePersist = true
             forget()
             var carol = install()
             running(carol)
             has(carol, 1)
+            tryVerify(function () { return carol.basecamp.pending.length === 0 }, 5000)
             compare(carol.shelf.shownOthers[0].title, "Offline Catalog Book")
+            compare(chunksFor(carol, catCid), 0, "history inline catalog causes zero downloadChunks calls")
+            compare(carol.basecamp.downloads, 0)
+            compare(Object.keys(carol.shelf.library.retryCatalogs).length, 0)
+        }
+
+        function test_inline_catalog_skips_storage_download_and_marks_cid_known() {
+            var ana = install()
+            var ben = install()
+            running(ana)
+            running(ben)
+
+            share(ana, "Inline Only Book", "Ana", file("inline-only.txt", "inline"))
+            has(ana, 1)
+            has(ben, 1)
+
+            var catCid = Catalog.readPointer(network.history[network.history.length - 1].body)
+            verify(catCid.length > 0)
+            tryVerify(function () { return ben.basecamp.pending.length === 0 }, 5000)
+            compare(chunksFor(ben, catCid), 0, "inline catalog causes zero downloadChunks calls")
+            compare(ben.basecamp.downloads, 0)
+            verify(ben.shelf.library.fetchedCatalogs[catCid] === true,
+                   "inline catalog marks its CID as known")
+
+            // A later pointer-only announce or history re-read for the same CID must not fetch it
+            network.send(null, Catalog.TOPIC, Catalog.catalogPointer(catCid))
+            ben.shelf.library.seenMessages = ({})
+            ben.shelf.library.seenMessageOrder = []
+            ben.shelf.library.storePeer = 0
+            ben.shelf.library.readHistory()
+            tryVerify(function () { return ben.basecamp.pending.length === 0 }, 5000)
+            wait(200)
+            compare(chunksFor(ben, catCid), 0,
+                    "known inline CID is not fetched on pointer re-announce or history re-read")
+            compare(ben.basecamp.downloads, 0)
+
+            // Restart after receiving an inline catalog must not call downloadChunks either
+            ana.shelf.library.freezePersist = true
+            ben.shelf.library.freezePersist = true
+            forget()
+            delete network.files[catCid]
+            var carol = install()
+            running(carol)
+            has(carol, 1)
+            tryVerify(function () { return remembered() === catCid }, 5000,
+                      "inline catalog CID is remembered in Settings")
+            tryVerify(function () { return carol.basecamp.pending.length === 0 }, 5000)
+            compare(chunksFor(carol, catCid), 0)
+            compare(carol.basecamp.downloads, 0)
+
+            var carol2 = install()
+            running(carol2)
+            has(carol2, 1)
+            tryVerify(function () { return carol2.basecamp.pending.length === 0 }, 5000)
+            compare(titles(carol2), ["Inline Only Book"])
+            compare(chunksFor(carol2, catCid), 0, "restart after inline catalog causes zero downloadChunks calls")
+            compare(carol2.basecamp.downloads, 0)
+        }
+
+        function test_catalog_without_usable_inline_fetches_once_from_storage() {
+            var ana = install()
+            running(ana)
+
+            var cid1 = network.put(Catalog.catalogDocument([{
+                id: "ondemand-1",
+                title: "Pointer Book",
+                author: "Ana",
+                kind: "book",
+                filename: "pointer.txt",
+                cid: "zDvOnDemandBook1",
+                size: 12,
+                addedAt: 1
+            }]))
+            network.send(null, Catalog.TOPIC, Catalog.catalogPointer(cid1))
+            has(ana, 1)
+            tryVerify(function () { return ana.basecamp.pending.length === 0 && !ana.shelf.library.job }, 5000)
+            compare(chunksFor(ana, cid1), 1, "pointer-only message fetches catalog from Storage once")
+
+            // A duplicate pointer-only announce (new message hash) must not fetch again
+            network.send(null, Catalog.TOPIC, Catalog.catalogPointer(cid1))
+            tryVerify(function () { return ana.basecamp.pending.length === 0 && !ana.shelf.library.job }, 5000)
+            wait(200)
+            compare(chunksFor(ana, cid1), 1, "duplicate pointer-only message does not re-fetch catalog")
+
+            var cid2 = network.put(Catalog.catalogDocument([{
+                id: "ondemand-2",
+                title: "Empty Inline Book",
+                author: "Ana",
+                kind: "book",
+                filename: "empty-inline.txt",
+                cid: "zDvOnDemandBook2",
+                size: 12,
+                addedAt: 2
+            }]))
+            network.send(null, Catalog.TOPIC, JSON.stringify({ kind: "shelf", cid: cid2, works: [] }))
+            has(ana, 2)
+            tryVerify(function () { return ana.basecamp.pending.length === 0 && !ana.shelf.library.job }, 5000)
+            compare(chunksFor(ana, cid2), 1, "empty inline works fetches catalog from Storage once")
+
+            var cid3 = network.put(Catalog.catalogDocument([{
+                id: "ondemand-3",
+                title: "Corrupt Inline Book",
+                author: "Ana",
+                kind: "book",
+                filename: "corrupt-inline.txt",
+                cid: "zDvOnDemandBook3",
+                size: 12,
+                addedAt: 3
+            }]))
+            network.send(null, Catalog.TOPIC, JSON.stringify({ kind: "shelf", cid: cid3, works: "not-an-array" }))
+            has(ana, 3)
+            tryVerify(function () { return ana.basecamp.pending.length === 0 && !ana.shelf.library.job }, 5000)
+            compare(chunksFor(ana, cid3), 1, "unparsable inline works fetches catalog from Storage once")
+
+            var cid4 = network.put(Catalog.catalogDocument([{
+                id: "ondemand-4",
+                title: "Invalid Entries Book",
+                author: "Ana",
+                kind: "book",
+                filename: "invalid-entries.txt",
+                cid: "zDvOnDemandBook4",
+                size: 12,
+                addedAt: 4
+            }]))
+            network.send(null, Catalog.TOPIC, JSON.stringify({
+                kind: "shelf",
+                cid: cid4,
+                works: [null, "bad", { id: "", title: "" }, { id: "x", title: "Prog", filename: "run.sh", cid: "zX" }]
+            }))
+            has(ana, 4)
+            tryVerify(function () { return ana.basecamp.pending.length === 0 && !ana.shelf.library.job }, 5000)
+            compare(chunksFor(ana, cid4), 1, "unusable inline entries fetch catalog from Storage once")
+
+            compare(titles(ana), ["Corrupt Inline Book", "Empty Inline Book", "Invalid Entries Book", "Pointer Book"])
         }
 
         function test_offline_book_shows_plain_message_and_retries() {

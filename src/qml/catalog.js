@@ -677,7 +677,7 @@ function readAnnouncement(body) {
     if (!obj || obj.kind !== "shelf" || typeof obj.cid !== "string") return null
     var cid = cleanText(obj.cid, 200)
     var listed = []
-    if (obj.works && obj.works.length !== undefined) {
+    if (Array.isArray(obj.works)) {
         listed = merge(obj.works, null, false)
     }
     if (!cid && !listed.length) return null

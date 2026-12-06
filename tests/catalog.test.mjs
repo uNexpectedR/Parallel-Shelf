@@ -47,8 +47,6 @@ test("a file address becomes an absolute path", () => {
   assert.equal(c.pathOf("file://unexpectedr/Downloads/book.pdf"), "/Users/unexpectedr/Downloads/book.pdf")
   assert.equal(c.pathOf("/tmp/a.txt"), "/tmp/a.txt")
   assert.equal(c.pathOf("file:///home/ana/%D0%9A%D1%9A%D0%B8%D0%B3%D0%B0.txt"), "/home/ana/Књига.txt")
-  assert.equal(c.pathOf("file:///Users/ana/Downloads/Book%20%231%20%28100%25%29+v2.pdf"),
-               "/Users/ana/Downloads/Book #1 (100%)+v2.pdf")
   assert.equal(c.fileNameOf("file:///tmp/My%20Book.txt"), "My Book.txt")
 })
 

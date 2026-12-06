@@ -477,6 +477,14 @@ test("module answers come in three shapes", () => {
   same(c.readResult({ success: true, value: 7 }), { ok: true, value: 7, error: "" })
   same(c.readResult(true), { ok: true, value: true, error: "" })
   same(c.readResult(false), { ok: false, value: false, error: "" })
+  // Basecamp 0.4.1: core reply JSON inside the transport envelope
+  same(c.readResult({ success: true, value: '{"error":"","success":true,"value":"/a/hold.bin"}' }),
+       { ok: true, value: "/a/hold.bin", error: "" })
+  same(c.readResult({ success: true, value: '{"error":"pdftoppm could not be run.","success":false,"value":null}' }),
+       { ok: false, value: null, error: "pdftoppm could not be run." })
+  // a JSON value without the core shape stays as it is
+  same(c.readResult({ success: true, value: '{"requestId":"x","messages":[]}' }),
+       { ok: true, value: '{"requestId":"x","messages":[]}', error: "" })
   same(c.readResult("session-1"), { ok: true, value: "session-1", error: "" })
   assert.equal(c.readResult(null).ok, false)
   assert.equal(c.readResult(undefined).ok, false)

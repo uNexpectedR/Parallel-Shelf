@@ -721,14 +721,32 @@ function readResult(payload) {
         return { ok: text.length > 0, value: text, error: text.length ? "" : "no answer" }
     }
     if (parsed && typeof parsed === "object" && (typeof parsed.success === "boolean" || parsed.error)) {
-        return {
+        var outer = {
             ok: parsed.success === true,
             value: parsed.value !== undefined ? parsed.value : null,
             error: parsed.error ? String(parsed.error) : ""
         }
+        // Basecamp 0.4.1 wraps the core's own reply (a JSON string with
+        // success/value/error, parallel_shelf_core_impl.cpp reply()) in its
+        // envelope: peel that second layer, or every core path reads as
+        // '{"error":…}' and Open, holds and page pictures all fail.
+        var inner = coreReply(outer.value)
+        if (outer.ok && inner) return inner
+        return outer
     }
     if (parsed === false) return { ok: false, value: false, error: "" }
     return { ok: true, value: parsed, error: "" }
+}
+
+// The exact shape parallel_shelf_core's reply() writes, or null.
+function coreReply(value) {
+    if (typeof value !== "string" || value.charAt(0) !== "{") return null
+    var o
+    try { o = JSON.parse(value) } catch (e) { return null }
+    if (!o || typeof o !== "object" || typeof o.success !== "boolean"
+            || !("value" in o) || !("error" in o)) return null
+    return { ok: o.success === true, value: o.value !== undefined ? o.value : null,
+             error: o.error ? String(o.error) : "" }
 }
 
 // Basecamp sometimes JSON-quotes a result once or twice. Peel those layers.

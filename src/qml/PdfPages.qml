@@ -24,6 +24,8 @@ Item {
     property alias paintedWidth: pageImage.paintedWidth
     property alias paintedHeight: pageImage.paintedHeight
 
+    signal pageReady()
+
     function pathFor(name) {
         name = String(name || "")
         if (!name || name.indexOf("/") >= 0 || name.indexOf(":") >= 0
@@ -74,6 +76,12 @@ Item {
         view.loadTries = 0
         view.loadExhausted = false
         view.imageSource = view.source
+        if (pageImage.status === Image.Ready) {
+            if (view.failText.indexOf("Could not draw") === 0)
+                view.failText = ""
+            view.pageReady()
+            return
+        }
         if (view.source && view.source.indexOf("page-") === 0
                 && pageImage.status !== Image.Ready
                 && view.failText.indexOf("Could not draw") !== 0)
@@ -134,6 +142,9 @@ Item {
             if (status === Image.Ready) {
                 loadRetry.stop()
                 view.loadExhausted = false
+                if (view.failText.indexOf("Could not draw") === 0)
+                    view.failText = ""
+                view.pageReady()
                 return
             }
             if (!view.source || view.source.indexOf("page-") !== 0) return

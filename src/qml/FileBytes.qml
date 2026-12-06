@@ -25,6 +25,32 @@ Item {
     property int paintGen: 0
     property bool hideViewDir: false
     property bool ignoreStandardPaths: false
+    property var renderInFlight: ({})
+    property int renderTimeoutMs: 30000
+    property string paintPdfCid: ""
+    property int scanTimeoutMs: 5000
+
+    signal pageRendered(string cid, int page, string rel)
+
+    function coreFileSize(path, done, timeoutMs) {
+        if (typeof done !== "function") return
+        path = Catalog.pathOf(path)
+        if (!path || typeof files.caller !== "function") {
+            done({ ok: false, value: -1, error: "" })
+            return
+        }
+        var ms = timeoutMs || 8000
+        function ask(attempt) {
+            files.caller("parallel_shelf_core", "fileSize", [path], function (r) {
+                if (!(r && r.ok) && attempt === 0 && Catalog.isTimeoutError(r && r.error)) {
+                    ask(1)
+                    return
+                }
+                done(r)
+            }, ms)
+        }
+        ask(0)
+    }
 
     function fileSize(path) {
         path = Catalog.pathOf(path)
@@ -197,7 +223,7 @@ Item {
             done(-1)
             return
         }
-        files.caller("parallel_shelf_core", "fileSize", [path], function (r) {
+        files.coreFileSize(path, function (r) {
             if (Catalog.alreadyInitialized(r && r.error)) {
                 done(files.fileSize(path) > 0 ? files.fileSize(path) : -1)
                 return
@@ -241,7 +267,7 @@ Item {
                 fail()
                 return
             }
-            files.caller("parallel_shelf_core", "fileSize", [path], function (sz) {
+            files.coreFileSize(path, function (sz) {
                 var n = Number(sz && sz.ok ? sz.value : 0)
                 if (n > 0) files.remember(path, n)
                 if (typeof done === "function") done(true, path)
@@ -267,7 +293,7 @@ Item {
                 fail()
                 return
             }
-            files.caller("parallel_shelf_core", "fileSize", [dest], function (sz) {
+            files.coreFileSize(dest, function (sz) {
                 var n = Number(sz && sz.ok ? sz.value : 0)
                 if (n > 0) files.remember(dest, n)
                 if (typeof done === "function") done(n > 0 ? dest : "")
@@ -361,7 +387,7 @@ Item {
                 fail()
                 return
             }
-            files.caller("parallel_shelf_core", "fileSize", [stored], function (sz) {
+            files.coreFileSize(stored, function (sz) {
                 var n = Number(sz && sz.ok ? sz.value : 0)
                 if (n > 0) files.remember(stored, n)
                 if (typeof done === "function") done(true, stored)
@@ -561,20 +587,10 @@ Item {
             files.putFile(path, String(n + 1), function () {})
     }
 
-    function renderPage(cid, page, width, done, pagesItem) {
-        var finished = false
-        var watch = null
-        function finish(url, err) {
-            if (finished) return
-            finished = true
-            if (watch) {
-                watch.stop()
-                watch.destroy()
-                watch = null
-            }
-            if (typeof done === "function") done(url || "", err || "")
+    function renderPage(cid, page, width, done, pagesItem, onError) {
+        function fail(err) {
+            if (typeof done === "function") done("", err || "")
         }
-        function fail(err) { finish("", err || "") }
         cid = Catalog.cleanText(cid, 200)
         var n = Math.max(0, Math.floor(Number(page) || 0))
         var w = Math.max(400, Math.min(640, Math.floor(Number(width) || 640)))
@@ -599,27 +615,111 @@ Item {
             fail("Could not find the view qml dir.")
             return
         }
-        function copyCore(r) {
+        var key = cid + ":" + n + ":" + w
+        var existing = files.renderInFlight[key]
+        if (existing && !existing.done) {
+            if (dest && !existing.dest)
+                existing.dest = dest
+            if (typeof onError === "function")
+                existing.errorListeners.push(onError)
+            if (dest) {
+                if (typeof done === "function") done(existing.rel, "")
+            } else if (typeof done === "function") {
+                existing.waiters.push(done)
+            }
+            return
+        }
+        var timeoutMs = Math.max(400, files.renderTimeoutMs)
+        var entry = {
+            key: key,
+            cid: cid,
+            page: n,
+            width: w,
+            rel: rel,
+            dest: dest,
+            done: false,
+            waiters: [],
+            errorListeners: [],
+            watch: null
+        }
+        if (typeof onError === "function")
+            entry.errorListeners.push(onError)
+        if (!dest && typeof done === "function")
+            entry.waiters.push(done)
+        files.renderInFlight[key] = entry
+
+        function settleEntry(url, err) {
+            if (entry.done) return
+            entry.done = true
+            if (entry.watch) {
+                entry.watch.stop()
+                entry.watch.destroy()
+                entry.watch = null
+            }
+            if (files.renderInFlight[key] === entry)
+                delete files.renderInFlight[key]
+            var waiters = entry.waiters.slice(0)
+            entry.waiters = []
+            var i
+            for (i = 0; i < waiters.length; i++) {
+                try { waiters[i](url || "", err || "") } catch (e) {}
+            }
+            if (!url && err && !Catalog.isTimeoutError(err)) {
+                var errs = entry.errorListeners.slice(0)
+                entry.errorListeners = []
+                for (i = 0; i < errs.length; i++) {
+                    try { errs[i](err) } catch (e2) {}
+                }
+            } else {
+                entry.errorListeners = []
+            }
+        }
+
+        function onCoreReply(r) {
             var path = Catalog.pathOf(r && r.value)
             if (!(r && r.ok && path && path.charAt(0) === "/" && path.indexOf(".png") > 0
                     && path.indexOf("/Downloads/") < 0)) {
-                if (!finished && r && r.error)
-                    console.log("parallel-shelf: renderPage core fail " + String(r.error))
+                var err = r && r.error ? String(r.error) : ""
+                if (err)
+                    console.log("parallel-shelf: renderPage core fail " + err)
+                settleEntry("", err)
                 return
             }
-            console.log("parallel-shelf: renderPage core=" + path + " dest=" + dest)
-            if (!dest || path === dest
-                    || path.substring(path.length - rel.length - 1) === "/" + rel)
+            console.log("parallel-shelf: renderPage core=" + path + " dest=" + entry.dest)
+            if (!entry.dest) {
+                settleEntry("", "")
                 return
-            files.copyFile(path, dest, function () {})
+            }
+            if (path === entry.dest
+                    || path.substring(path.length - rel.length - 1) === "/" + rel) {
+                files.pageRendered(cid, n, rel)
+                settleEntry(rel, "")
+                return
+            }
+            files.copyFile(path, entry.dest, function (ok) {
+                if (ok) {
+                    files.pageRendered(cid, n, rel)
+                    settleEntry(rel, "")
+                    return
+                }
+                settleEntry("", "Could not write this page into the view.")
+            })
         }
+
         function fireCore() {
+            if (entry.done) return
             try {
-                files.caller("parallel_shelf_core", "renderPage", [cid, n, w, dest], copyCore, 12000)
-            } catch (e) {}
+                files.caller("parallel_shelf_core", "renderPage", [cid, n, w, entry.dest],
+                             onCoreReply, timeoutMs)
+            } catch (e) {
+                settleEntry("", String(e))
+            }
         }
+
         function bindPdf(then) {
-            var pdf = Catalog.safeSource(files.paintPdfPath)
+            var pdf = (files.paintPdfCid && files.paintPdfCid !== cid)
+                      ? ""
+                      : Catalog.safeSource(files.paintPdfPath)
             if (!pdf || pdf.charAt(0) !== "/" || Catalog.isGlobalTmp(pdf)
                     || pdf.indexOf("/Downloads/") >= 0) {
                 if (typeof then === "function") then()
@@ -629,51 +729,25 @@ Item {
                 if (typeof then === "function") then()
             })
         }
-        function askCore() {
-            try {
-                watch = Qt.createQmlObject("import QtQuick 2.15; Timer { interval: 12000; repeat: false; running: true }", files)
-                watch.triggered.connect(function () { fail("Could not draw this page.") })
-            } catch (e) {
-                watch = null
-            }
-            files.caller("parallel_shelf_core", "renderPage", [cid, n, w, dest], function (r) {
-                if (finished) return
-                var path = Catalog.pathOf(r && r.value)
-                if (!(r && r.ok && path && path.charAt(0) === "/" && path.indexOf(".png") > 0
-                        && path.indexOf("/Downloads/") < 0)) {
-                    fail(r && r.error ? String(r.error) : "")
-                    return
-                }
-                if (!dest) {
-                    finish("")
-                    return
-                }
-                console.log("parallel-shelf: renderPage core=" + path + " dest=" + dest)
-                if (path === dest || path.substring(path.length - rel.length - 1) === "/" + rel) {
-                    finish(rel)
-                    return
-                }
-                files.copyFile(path, dest, function (ok) {
-                    if (finished) return
-                    if (!ok) {
-                        fail("Could not write this page into the view.")
-                        return
-                    }
-                    finish(rel)
-                })
-            }, 12000)
+
+        try {
+            entry.watch = Qt.createQmlObject(
+                "import QtQuick 2.15; Timer { interval: " + timeoutMs + "; repeat: false; running: true }",
+                files)
+            entry.watch.triggered.connect(function () {
+                settleEntry("", entry.dest ? "timeout" : "Could not draw this page.")
+            })
+        } catch (e) {
+            entry.watch = null
         }
+
+        bindPdf(fireCore)
         if (dest) {
-            // Do not wait on hung QtRO. Bind the dest PDF, fire-and-forget
-            // core pdftoppm into dest (copy if core wrote elsewhere), then
-            // return the relative name so Image retries until the PNG exists.
-            fireCore()
-            bindPdf(fireCore)
+            // Do not wait on hung QtRO. Return the relative name so Image
+            // retries until the PNG exists or the 30 s budget expires.
             console.log("parallel-shelf: dest skip core " + dest + " rel=" + rel)
-            finish(rel)
-            return
+            if (typeof done === "function") done(rel, "")
         }
-        askCore()
     }
 
     // Open needs a real PDF file in this core process. writeAll of lastShare
@@ -978,7 +1052,7 @@ Item {
             return
         }
         if (typeof files.caller === "function") {
-            files.caller("parallel_shelf_core", "fileSize", [path], function (r) {
+            files.coreFileSize(path, function (r) {
                 var got = Number(r && r.ok ? r.value : -1)
                 if (got > 0) {
                     files.remember(path, got)
@@ -990,32 +1064,57 @@ Item {
                     return
                 }
                 files._scan(path, done)
-            }, 60000)
+            }, 8000)
             return
         }
         files._scan(path, done)
     }
 
+    Timer {
+        id: scanWatch
+        interval: files.scanTimeoutMs
+        repeat: false
+        onTriggered: {
+            var job = files.pending
+            if (!job) return
+            files.pending = null
+            scan.active = false
+            job.done(files.fileSize(job.path))
+        }
+    }
+
     function _scan(path, done) {
+        var prev = files.pending
+        if (prev && typeof prev.done === "function") {
+            files.pending = null
+            prev.done(files.fileSize(prev.path))
+        }
         files.pending = { path: path, name: Catalog.fileNameOf(path), done: done }
         files.listDir = Catalog.folderOf(path)
         scan.active = false
         scan.sourceComponent = folderComp
         scan.active = true
+        scanWatch.interval = Math.max(200, files.scanTimeoutMs)
+        scanWatch.restart()
     }
 
     function _listed() {
         var listing = scan.item
-        if (!listing || listing.status !== FolderListModel.Ready) return
+        if (!listing) return
+        if (listing.status === FolderListModel.Loading || listing.status === FolderListModel.Null)
+            return
+        scanWatch.stop()
         var job = files.pending
-        var i
-        for (i = 0; i < listing.count; i++) {
-            var p = listing.get(i, "filePath")
-            var n = listing.get(i, "fileSize")
-            if (p) files.remember(p, n)
-            var name = listing.get(i, "fileName")
-            if (job && (name === job.name || String(p).indexOf("/" + job.name) >= 0))
-                files.remember(job.path, n)
+        if (listing.status === FolderListModel.Ready) {
+            var i
+            for (i = 0; i < listing.count; i++) {
+                var p = listing.get(i, "filePath")
+                var n = listing.get(i, "fileSize")
+                if (p) files.remember(p, n)
+                var name = listing.get(i, "fileName")
+                if (job && (name === job.name || String(p).indexOf("/" + job.name) >= 0))
+                    files.remember(job.path, n)
+            }
         }
         if (!job) return
         files.pending = null

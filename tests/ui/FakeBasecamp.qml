@@ -36,6 +36,12 @@ Item {
     property bool readPieceFails: false             // disk readPiece fails; Open must not hang
     property bool stageShareFails: false            // Mac: core cannot copy ~/Downloads
     property bool hangRenderPage: false             // Mac 0.41.0: renderPage never returns
+    property bool holdRenderPage: false             // hold renderPage until flushRenderPage()
+    property var heldRenderSteps: []
+    property string renderPageError: ""             // force renderPage error reply
+    property bool hangUploadDone: false             // uploadUrl opens session, storageUploadDone never arrives
+    property bool hangCatalogInit: false            // catalog uploadInit never replies
+    property int fileSizeTimeouts: 0                // fail first N core fileSize calls with timeout
     property var watchers: ({})
 
     signal moduleEventReceived(string moduleName, string eventName, var data)
@@ -87,9 +93,24 @@ Item {
         return true
     }
 
+    function flushRenderPage() {
+        var queued = heldRenderSteps
+        heldRenderSteps = []
+        pending = pending.concat(queued)
+    }
+
     function callModuleAsync(module, method, args, callback, timeoutMs) {
         calls = calls.concat([{ module: module, method: method, args: args }])
         if (module === "parallel_shelf_core" && method === "renderPage" && fake.hangRenderPage)
+            return
+        if (module === "parallel_shelf_core" && method === "renderPage" && fake.holdRenderPage) {
+            heldRenderSteps = heldRenderSteps.concat([function () {
+                var ans = shelfCore(method, args)
+                callback(JSON.stringify(ans))
+            }])
+            return
+        }
+        if (module === "storage_module" && method === "uploadInit" && fake.hangCatalogInit)
             return
         var events = []
         var answer
@@ -161,6 +182,10 @@ Item {
         }
         if (method === "fileSize") {
             if (wrong(method, args, ["string"])) return failed("bad arguments")
+            if (fake.fileSizeTimeouts > 0) {
+                fake.fileSizeTimeouts--
+                return failed("timeout")
+            }
             var path = String(args[0] || "")
             if (path.indexOf("memory:") === 0) {
                 var held = String(fake.held[path] || "")
@@ -289,6 +314,8 @@ Item {
         }
         if (method === "renderPage") {
             if (wrong(method, args, ["string", "number", "number", "string"])) return failed("bad arguments")
+            if (fake.renderPageError)
+                return failed(fake.renderPageError)
             var dest = String(args[3] || "")
             var png = TestFileBytes.renderPage(args[0], args[1], args[2], dest)
             if (!png || png.charAt(0) !== "/" || png.indexOf(".png") < 0
@@ -456,10 +483,12 @@ Item {
         }
         // Muster waits on storageUploadDone for the CID. Real Storage always
         // emits it, even when Basecamp drops progress events.
-        events.push(function () {
-            if (cancelled[session]) return
-            storageEvent("storageUploadDone", { success: true, sessionId: session, cid: cid })
-        })
+        if (!fake.hangUploadDone) {
+            events.push(function () {
+                if (cancelled[session]) return
+                storageEvent("storageUploadDone", { success: true, sessionId: session, cid: cid })
+            })
+        }
         return ok(session)
     }
 

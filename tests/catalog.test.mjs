@@ -509,6 +509,17 @@ test("already started is not treated as a failure", () => {
   assert.equal(c.storageNoise({ error: "not found" }, "not found"), false)
 })
 
+test("isTimeoutError detects timeout errors and ignores real errors", () => {
+  assert.equal(c.isTimeoutError("parallel_shelf_core.renderPage: timeout"), true)
+  assert.equal(c.isTimeoutError("parallel_shelf_core.fileSize: timeout"), true)
+  assert.equal(c.isTimeoutError("async callMethod timed out"), true)
+  assert.equal(c.isTimeoutError("Timeout"), true)
+  assert.equal(c.isTimeoutError("pdftoppm could not be run."), false)
+  assert.equal(c.isTimeoutError("File not found."), false)
+  assert.equal(c.isTimeoutError(""), false)
+  assert.equal(c.isTimeoutError(null), false)
+})
+
 test("base64 decodes to bytes, with or without padding", () => {
   assert.equal(c.b64decode(base64("hello")), "hello")
   assert.equal(c.b64decode(base64("hello").replace(/=/g, "")), "hello")

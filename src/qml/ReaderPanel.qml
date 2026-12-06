@@ -26,6 +26,7 @@ Rectangle {
             && (!pdfEngine.item.pageCount || pdfEngine.item.pageCount > 0)
 
     signal closed()
+    signal pdfPageReady()
     property bool fullScreen: false
     property real zoom: 1
     property bool zoomFit: true
@@ -395,6 +396,14 @@ Rectangle {
         function onNoteChanged() {
             if (pdfEngine.item)
                 pdfEngine.item.failText = panel.note
+        }
+    }
+
+    Connections {
+        target: pdfEngine.item
+        ignoreUnknownSignals: true
+        function onPageReady() {
+            panel.pdfPageReady()
         }
     }
 

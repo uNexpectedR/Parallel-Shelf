@@ -161,6 +161,10 @@ Item {
     property int catalogGen: 0
     property int catalogChunkGen: 0
     property int catalogChunkTimeoutMs: 30000
+    property int catalogTimeoutMs: 30000
+    property int shareGen: 0
+    property string shareStage: ""
+    property int shareTimeoutMs: 60000
 
     // The logos.dev store nodes, copied from logos-delivery
     // logos_delivery/waku/factory/networks_config.nim, LogosDevConf.storeNodes,
@@ -195,6 +199,9 @@ Item {
     Timer { id: deliveryProbe; interval: 1500; repeat: true; onTriggered: lib.probeDelivery() }
     Timer { id: historyFallback; interval: lib.historyFallbackMs; repeat: false; onTriggered: lib.onHistoryFallback() }
     Timer { id: catalogChunkWatch; interval: lib.catalogChunkTimeoutMs; repeat: false; onTriggered: lib.catalogChunkTimedOut() }
+    Timer { id: catalogWatch; interval: lib.catalogTimeoutMs; repeat: false; onTriggered: lib.catalogStepTimedOut() }
+    Timer { id: shareWatch; interval: lib.shareTimeoutMs; repeat: false; onTriggered: lib.shareTimedOut() }
+    Timer { id: sharePullWatch; interval: 15000; repeat: false; onTriggered: lib.sharePullTimedOut() }
     Timer { id: jobWatch; interval: 60000; onTriggered: lib.jobTimedOut() }
     Timer { id: jobPoll; interval: 400; repeat: true; onTriggered: lib.pollJob() }
     Timer { id: jobGrace; interval: 800; onTriggered: lib.jobStreamClosed() }
@@ -1173,7 +1180,7 @@ Item {
         call("delivery_module", "send", [Catalog.TOPIC, payload], function (sent) {
             if (!sent.ok) log("announce: " + sent.error)
             else if (unannounced === cid) unannounced = ""
-        })
+        }, Math.max(200, Math.min(15000, lib.shareTimeoutMs)))
     }
 
     // ---- Fetching from Storage --------------------------------------------
@@ -2906,6 +2913,46 @@ Item {
 
     // ---- Adding a work ----------------------------------------------------
 
+    function armShareWatch(stage) {
+        if (!sharing) return
+        if (stage) shareStage = stage
+        shareWatch.interval = Math.max(200, lib.shareTimeoutMs)
+        shareWatch.restart()
+    }
+
+    function plainShareError(why, fallback) {
+        var s = String(why || "")
+        if (Catalog.isTimeoutError(s))
+            return "Logos Storage did not answer. Try again."
+        return s || fallback || "The upload failed."
+    }
+
+    function shareTimedOut() {
+        if (!sharing) return
+        var stage = shareStage
+        log("share timeout stage=" + stage)
+        if (fileSession) call("storage_module", "uploadCancel", [fileSession], function () {})
+        if (catalogBusy) {
+            if (catalogSession) call("storage_module", "uploadCancel", [catalogSession], function () {})
+            catalogBusy = false
+            catalogSession = ""
+            catalogGen++
+            catalogChunkGen = 0
+            catalogWatch.stop()
+            catalogChunkWatch.stop()
+        }
+        var msg = (stage === "stage" || stage === "stat")
+                  ? "Could not prepare the file in time. Try again."
+                  : "Logos Storage did not answer. Try again."
+        failShare(msg)
+    }
+
+    function sharePullTimedOut() {
+        if (!sharePullCid) return
+        log("share pull timeout cid=" + sharePullCid)
+        finishSharePull("")
+    }
+
     function share(title, author, source) {
         if (sharing) return
         var path = Catalog.pathOf(source)
@@ -2923,6 +2970,7 @@ Item {
             return
         }
 
+        var gen = ++shareGen
         draft = { title: Catalog.cleanText(title, Catalog.TITLE_MAX), author: author, filename: filename, size: 0 }
         sharing = true
         shareProgress = 0.03
@@ -2939,6 +2987,7 @@ Item {
         fileParts = []
         fileDone = false
         pendingShareBytes = ""
+        armShareWatch("stage")
 
         function shareUsable(staged) {
             return staged && staged.charAt(0) === "/" && !Catalog.isGlobalTmp(staged)
@@ -2946,14 +2995,19 @@ Item {
         }
 
         function stashFrom(from, n, then) {
+            if (gen !== shareGen || !sharing) return
             if (!from || !files || typeof files.readAll !== "function") {
                 then()
                 return
             }
+            armShareWatch("stage")
             files.readAll(from, n, function (p) {
+                if (gen !== shareGen || !sharing) return
+                armShareWatch("stage")
                 if (p > shareProgress && p < 0.45)
                     shareProgress = Math.min(0.45, 0.05 + p * 0.4)
             }, function (bytes) {
+                if (gen !== shareGen || !sharing) return
                 if (Catalog.shareHit(bytes, n, filename))
                     pendingShareBytes = bytes
                 then()
@@ -2961,9 +3015,9 @@ Item {
         }
 
         function shareUpload(disk) {
-            if (!sharing) return
+            if (gen !== shareGen || !sharing) return
             function begin(n) {
-                if (!sharing) return
+                if (gen !== shareGen || !sharing) return
                 if (!(n > 0)) {
                     failShare("File not found: " + path)
                     return
@@ -2974,9 +3028,11 @@ Item {
                 draft.size = n
                 shareProgress = 0.05
                 function go() {
+                    if (gen !== shareGen || !sharing) return
                     startUploadUrl(disk)
                 }
                 stashFrom(disk, n, function () {
+                    if (gen !== shareGen || !sharing) return
                     if (pendingShareBytes.length || disk === path) {
                         go()
                         return
@@ -2986,12 +3042,15 @@ Item {
             }
             var n = files && typeof files.fileSize === "function" ? files.fileSize(disk) : 0
             if (n > 0) begin(n)
-            else if (files && typeof files.stat === "function") files.stat(disk, begin)
-            else begin(0)
+            else if (files && typeof files.stat === "function") {
+                armShareWatch("stat")
+                files.stat(disk, begin)
+            } else begin(0)
         }
 
         if (files && typeof files.stageShare === "function") {
             files.stageShare(path, function (staged) {
+                if (gen !== shareGen || !sharing) return
                 shareUpload(shareUsable(staged) ? staged : path)
             })
             return
@@ -3000,39 +3059,45 @@ Item {
     }
 
     function startUploadUrl(staged) {
+        var gen = shareGen
         pendingUpload = null
+        armShareWatch("upload")
         call("storage_module", "uploadUrl", [staged, Catalog.BLOCK, true], function (opened) {
-            if (!sharing) return
+            if (gen !== shareGen || !sharing) return
             if (!opened.ok || !opened.value) {
-                failShare(opened.error || "Logos Storage did not open an upload.")
+                failShare(plainShareError(opened.error, "Logos Storage did not open an upload."))
                 return
             }
             fileSession = String(opened.value)
+            armShareWatch("upload")
             if (pendingUpload && pendingUpload.sessionId === fileSession) {
                 var p = pendingUpload
                 pendingUpload = null
                 onFileUploadDone(p)
             }
-        }, 60000)
+        }, Math.max(200, lib.shareTimeoutMs))
     }
 
     function onFileUploadDone(p) {
         if (!sharing || fileDone) return
         if (p.success === false || !p.cid) {
-            failShare(p.error || "The upload failed.")
+            failShare(plainShareError(p.error, "The upload failed."))
             return
         }
         fileUploaded({ success: true, cid: String(p.cid), size: fileLen || (draft ? draft.size : 0) })
     }
 
     function fileProgress(p) {
+        if (!sharing || fileDone) return
         if (p.success === false) {
-            failShare(p.error || "The upload failed.")
+            failShare(plainShareError(p.error, "The upload failed."))
             return
         }
         var total = fileLen || (draft ? draft.size : p.total)
         // storage_module_plugin.cpp:193-206 emits incremental delta bytes per event.
-        fileProgressBytes += (Number(p.bytes) || 0)
+        var delta = Number(p.bytes) || 0
+        if (delta > 0) armShareWatch("upload")
+        fileProgressBytes += delta
         if (total > 0) {
             if (fileProgressBytes > total) fileProgressBytes = total
             var next = Math.min(1, fileProgressBytes / total)
@@ -3043,12 +3108,14 @@ Item {
     function fileUploaded(p) {
         if (!sharing || !draft || fileDone) return
         if (p.success === false || !p.cid) {
-            failShare(p.error || "The upload failed.")
+            failShare(plainShareError(p.error, "The upload failed."))
             return
         }
+        var gen = shareGen
         fileDone = true
         fileSession = ""
         shareProgress = 1
+        armShareWatch("finish")
         if (p.size) draft.size = p.size
         var cid = Catalog.cleanText(String(p.cid), 200)
         ownCid(cid)
@@ -3063,6 +3130,7 @@ Item {
                 keepLastShare(cid, bytes, stagedUsable(staged) ? staged : "")
         }
         function putCard() {
+            if (gen !== shareGen || !sharing) return
             works = Catalog.keepShare(works, {
                 id: Catalog.newId(),
                 title: draft.title,
@@ -3077,51 +3145,60 @@ Item {
             publishCatalog()
         }
         function afterHold(ok, holdPath) {
+            if (gen !== shareGen || !sharing) return
             if (ok) rememberHold(cid, holdPath)
             rememberCard(cid, source, ok ? holdPath : "")
             putCard()
         }
         function afterView() {
+            if (gen !== shareGen || !sharing) return
             keepView(pendingShareBytes)
             bindStaged()
         }
         function bindStaged() {
+            if (gen !== shareGen || !sharing) return
             function go() {
-            if (stagedUsable(staged) && files && typeof files.bindHold === "function") {
-                files.bindHold(cid, staged, afterHold)
-                return
-            }
-            if (!files || typeof files.caller !== "function") {
-                afterHold(false, "")
-                return
-            }
-            files.caller("parallel_shelf_core", "holdFile", [cid], function (r) {
-                var holdPath = Catalog.pathOf(r && r.value)
-                if (!holdPath || holdPath.charAt(0) !== "/" || Catalog.isGlobalTmp(holdPath)
-                        || holdPath.indexOf("/Downloads/") >= 0) {
+                if (gen !== shareGen || !sharing) return
+                if (stagedUsable(staged) && files && typeof files.bindHold === "function") {
+                    files.bindHold(cid, staged, afterHold)
+                    return
+                }
+                if (!files || typeof files.caller !== "function") {
                     afterHold(false, "")
                     return
                 }
-                files.ensureDir(holdPath, function () {
-                    call("storage_module", "downloadToUrl",
-                         [cid, holdPath, false, Catalog.BLOCK, false, true], function () {
-                        function waitReady(left) {
-                            files.probe(holdPath, function (n) {
-                                if (n > 0) {
-                                    files.bindHold(cid, holdPath, afterHold)
-                                    return
-                                }
-                                if (left <= 0) {
-                                    afterHold(false, "")
-                                    return
-                                }
-                                Qt.callLater(function () { waitReady(left - 1) })
-                            })
-                        }
-                        waitReady(50)
+                files.caller("parallel_shelf_core", "holdFile", [cid], function (r) {
+                    if (gen !== shareGen || !sharing) return
+                    var holdPath = Catalog.pathOf(r && r.value)
+                    if (!holdPath || holdPath.charAt(0) !== "/" || Catalog.isGlobalTmp(holdPath)
+                            || holdPath.indexOf("/Downloads/") >= 0) {
+                        afterHold(false, "")
+                        return
+                    }
+                    files.ensureDir(holdPath, function () {
+                        if (gen !== shareGen || !sharing) return
+                        call("storage_module", "downloadToUrl",
+                             [cid, holdPath, false, Catalog.BLOCK, false, true], function () {
+                            if (gen !== shareGen || !sharing) return
+                            function waitReady(left) {
+                                if (gen !== shareGen || !sharing) return
+                                files.probe(holdPath, function (n) {
+                                    if (gen !== shareGen || !sharing) return
+                                    if (n > 0) {
+                                        files.bindHold(cid, holdPath, afterHold)
+                                        return
+                                    }
+                                    if (left <= 0) {
+                                        afterHold(false, "")
+                                        return
+                                    }
+                                    Qt.callLater(function () { waitReady(left - 1) })
+                                })
+                            }
+                            waitReady(10)
+                        }, Math.max(200, Math.min(30000, lib.shareTimeoutMs)))
                     })
-                })
-            })
+                }, 15000)
             }
             if (files && typeof files.rememberSource === "function" && source) {
                 files.rememberSource(cid, source, go)
@@ -3134,6 +3211,7 @@ Item {
             return
         }
         pullShareIntoView(cid, draft.size, function (bytes) {
+            if (gen !== shareGen || !sharing) return
             if (Catalog.shareHit(bytes, draft.size, draft.filename))
                 pendingShareBytes = bytes
             afterView()
@@ -3141,6 +3219,7 @@ Item {
     }
 
     function finishSharePull(bytes) {
+        sharePullWatch.stop()
         var cb = sharePullFinish
         sharePullCid = ""
         sharePullBytes = ""
@@ -3158,27 +3237,45 @@ Item {
         sharePullCid = cid
         sharePullBytes = ""
         sharePullFinish = done
+        var pullTimeout = Math.max(200, Math.min(15000, lib.shareTimeoutMs))
+        sharePullWatch.interval = pullTimeout
+        sharePullWatch.restart()
         // storage_module_plugin.h:374 — downloadChunks(cid, local, chunkSize, isPrivate, advertise)
         call("storage_module", "downloadChunks",
              [cid, false, Catalog.BLOCK, false, true], function (accepted) {
             if (!accepted || !accepted.ok) {
                 if (sharePullCid === cid) finishSharePull("")
             }
-        })
+        }, pullTimeout)
     }
 
     function cancelShare() {
         if (fileSession) call("storage_module", "uploadCancel", [fileSession], function () {})
+        if (catalogBusy) {
+            if (catalogSession) call("storage_module", "uploadCancel", [catalogSession], function () {})
+            catalogBusy = false
+            catalogSession = ""
+            catalogGen++
+            catalogChunkGen = 0
+            catalogWatch.stop()
+            catalogChunkWatch.stop()
+        }
+        shareProgress = 0
         endShare()
     }
 
     function failShare(why) {
         if (!sharing) return
+        shareProgress = 0
         endShare()
-        shareFailed(why)
+        shareFailed(plainShareError(why))
     }
 
     function endShare() {
+        shareWatch.stop()
+        sharePullWatch.stop()
+        shareGen++
+        shareStage = ""
         sharing = false
         fileSession = ""
         fileProgressBytes = 0
@@ -3200,9 +3297,14 @@ Item {
     }
 
     function publishCatalog() {
-        if (storageState !== "running" || !works.length) return
+        if (storageState !== "running" || !works.length) {
+            if (sharing)
+                failShare("Logos Storage is not running, so nothing can be added.")
+            return
+        }
         if (catalogBusy) {
             catalogStale = true
+            if (sharing) armShareWatch("catalog")
             return
         }
         catalogBusy = true
@@ -3210,15 +3312,22 @@ Item {
         catalogCount = works.length
         catalogParts = Catalog.split(Catalog.catalogDocument(works), 60000)
         catalogPart = 0
-        catalogGen = 0
+        var initGen = ++catalogGen
+        var stepMs = Math.max(200, sharing ? lib.shareTimeoutMs : lib.catalogTimeoutMs)
+        catalogWatch.interval = stepMs
+        catalogWatch.restart()
+        if (sharing) armShareWatch("catalog")
         call("storage_module", "uploadInit", ["parallel-shelf.json", Catalog.BLOCK, true], function (opened) {
+            if (initGen !== catalogGen || !catalogBusy) return
+            catalogWatch.stop()
             if (!opened.ok || !opened.value) {
-                catalogFailed(opened.error || "Logos Storage did not open an upload.")
+                var err = opened.error || ""
+                catalogFailed(err || "Logos Storage did not open an upload.", Catalog.isTimeoutError(err))
                 return
             }
             catalogSession = String(opened.value)
             sendCatalogPart()
-        }, 60000)
+        }, stepMs)
     }
 
     function sendCatalogPart() {
@@ -3226,16 +3335,19 @@ Item {
         var gen = ++catalogGen
         // Arm before the call: the progress event can beat the RPC answer.
         catalogChunkGen = gen
+        var chunkMs = Math.max(200, sharing ? lib.shareTimeoutMs : lib.catalogChunkTimeoutMs)
+        catalogChunkWatch.interval = chunkMs
         catalogChunkWatch.restart()
+        if (sharing) armShareWatch("catalog")
         call("storage_module", "uploadChunk", [catalogSession, catalogParts[catalogPart]], function (sent) {
             if (gen !== catalogGen || !catalogBusy) return
             if (!sent.ok) {
-                catalogFailed(sent.error)
+                catalogFailed(sent.error, Catalog.isTimeoutError(sent.error))
                 return
             }
             // Storage 3.1.0: uploadChunk is asynchronous and reports with
             // storageUploadProgress (armed above); commitCatalogPart waits.
-        }, 60000)
+        }, chunkMs)
     }
 
     function catalogProgress(p) {
@@ -3244,16 +3356,23 @@ Item {
         catalogChunkGen = 0
         catalogChunkWatch.stop()
         if (p.success === false) {
-            catalogFailed(p.error || "A piece of the catalog did not upload.")
+            catalogFailed(p.error || "A piece of the catalog did not upload.", Catalog.isTimeoutError(p.error))
             return
         }
         commitCatalogPart(gen)
     }
 
+    function catalogStepTimedOut() {
+        if (!catalogBusy) return
+        if (catalogSession) call("storage_module", "uploadCancel", [catalogSession], function () {})
+        catalogFailed("Logos Storage did not answer. Try again.", true)
+    }
+
     function catalogChunkTimedOut() {
         if (!catalogBusy || !catalogChunkGen) return
         catalogChunkGen = 0
-        catalogFailed("Logos Storage did not confirm a piece of the catalog.")
+        if (catalogSession) call("storage_module", "uploadCancel", [catalogSession], function () {})
+        catalogFailed("Logos Storage did not answer. Try again.", true)
     }
 
     function commitCatalogPart(gen) {
@@ -3267,20 +3386,29 @@ Item {
     function finalizeCatalog() {
         var session = catalogSession
         catalogSession = ""
+        var finGen = ++catalogGen
+        var stepMs = Math.max(200, sharing ? lib.shareTimeoutMs : lib.catalogTimeoutMs)
+        catalogWatch.interval = stepMs
+        catalogWatch.restart()
+        if (sharing) armShareWatch("catalog")
         call("storage_module", "uploadFinalize", [session], function (finished) {
-            if (!catalogBusy) return
+            if (finGen !== catalogGen || !catalogBusy) return
+            catalogWatch.stop()
             if (!finished.ok || !finished.value) {
-                catalogFailed(finished.error || "Logos Storage did not return an address.")
+                var err = finished.error || ""
+                catalogFailed(err || "Logos Storage did not return an address.", Catalog.isTimeoutError(err))
                 return
             }
             catalogPublished(String(finished.value))
-        }, 60000)
+        }, stepMs)
     }
 
     function catalogPublished(cid) {
+        catalogWatch.stop()
+        catalogChunkWatch.stop()
         catalogFailures = 0
         catalogBusy = false
-        catalogGen = 0
+        catalogGen++
         rememberFetchedCatalog(cid)
         largestCatalog = Math.max(largestCatalog, catalogCount)
         saved.catalog = cid
@@ -3294,19 +3422,24 @@ Item {
         if (catalogStale) publishCatalog()
     }
 
-    function catalogFailed(why) {
+    function catalogFailed(why, timedOut) {
         if (!catalogBusy) return
         log("catalog upload: " + why)
         catalogFailures++
         catalogBusy = false
         catalogSession = ""
-        catalogGen = 0
+        catalogGen++
         catalogChunkGen = 0
+        catalogWatch.stop()
         catalogChunkWatch.stop()
         if (sharing) {
-            var title = draft.title
-            endShare()
-            shared(title, false)
+            if (timedOut || Catalog.isTimeoutError(why)) {
+                failShare("Logos Storage did not answer. Try again.")
+            } else {
+                var title = draft ? draft.title : ""
+                endShare()
+                shared(title, false)
+            }
         }
         next()
     }

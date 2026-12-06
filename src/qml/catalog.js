@@ -829,6 +829,11 @@ function notStartedYet(error) {
     return String(error || "").toLowerCase().indexOf("not started") >= 0
 }
 
+function isTimeoutError(error) {
+    var s = String(error || "").toLowerCase()
+    return s.indexOf("timeout") >= 0 || s.indexOf("timed out") >= 0
+}
+
 // Mac Storage 3.0.2 returns this from exists, downloadToUrl, downloadChunks
 // and downloadManifest when the node is already up. Never a fetch failure.
 function alreadyInitialized(error) {

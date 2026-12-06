@@ -21,6 +21,7 @@ Item {
     Component { id: networkMaker; FakeNetwork {} }
     Component { id: installMaker; Install {} }
     Component { id: bareShelf; Main {} }
+    Component { id: pdfPagesMaker; PdfPages {} }
 
     // The app remembers the last catalog between runs. This reads and clears
     // what it remembered, so that one test does not leak into the next.
@@ -2049,6 +2050,207 @@ Item {
             verify(String(ana.shelf.readingPdfUrl).indexOf("data:") < 0)
             verify(String(ana.shelf.readingPdfUrl).indexOf("file://") < 0)
             ana.shelf.closeReader()
+        }
+
+        function renderPageCalls(person, cid, page, since) {
+            var n = 0
+            var i
+            for (i = since || 0; i < person.basecamp.calls.length; i++) {
+                var c = person.basecamp.calls[i]
+                if (c.module === "parallel_shelf_core" && c.method === "renderPage"
+                        && String(c.args[0]) === String(cid)
+                        && Number(c.args[1]) === Number(page))
+                    n++
+            }
+            return n
+        }
+
+        function test_renderPage_dedupes_in_flight_calls() {
+            var ana = install({ holdRenderPage: true })
+            running(ana)
+            var disk = ana.shelf.library.files
+            var pathHelper = { pathFor: ana.shelf.pathFor }
+
+            // dest mode: 3 overlapping requests for the same (cid, page, width) send 1 core call
+            var before = ana.basecamp.calls.length
+            var r1 = ""
+            var r2 = ""
+            var r3 = ""
+            disk.renderPage("zDvDedupeDest", 0, 640, function (u) { r1 = u }, pathHelper)
+            disk.renderPage("zDvDedupeDest", 0, 640, function (u) { r2 = u }, pathHelper)
+            disk.renderPage("zDvDedupeDest", 0, 640, function (u) { r3 = u }, pathHelper)
+            compare(renderPageCalls(ana, "zDvDedupeDest", 0, before), 1,
+                    "overlapping dest renderPage calls dedupe to one core call")
+            compare(r1, "page-zDvDedupeDest-0.png")
+            compare(r2, "page-zDvDedupeDest-0.png")
+            compare(r3, "page-zDvDedupeDest-0.png")
+
+            // A different page for the same cid is not deduped against page 0
+            disk.renderPage("zDvDedupeDest", 1, 640, function () {}, pathHelper)
+            compare(renderPageCalls(ana, "zDvDedupeDest", 1, before), 1)
+
+            ana.basecamp.flushRenderPage()
+            tryVerify(function () { return ana.basecamp.pending.length === 0 }, 3000)
+
+            // Once settled, a new request is allowed to run
+            disk.renderPage("zDvDedupeDest", 0, 640, function () {}, pathHelper)
+            compare(renderPageCalls(ana, "zDvDedupeDest", 0, before), 2)
+            ana.basecamp.flushRenderPage()
+            tryVerify(function () { return ana.basecamp.pending.length === 0 }, 3000)
+
+            // askCore (!dest) mode: second caller joins the first in-flight result
+            ana.basecamp.renderPageError = "Could not draw this page."
+            var beforeAsk = ana.basecamp.calls.length
+            var e1 = ""
+            var e2 = ""
+            disk.renderPage("zDvDedupeAsk", 2, 640, function (u, e) { e1 = e }, null)
+            disk.renderPage("zDvDedupeAsk", 2, 640, function (u, e) { e2 = e }, null)
+            compare(renderPageCalls(ana, "zDvDedupeAsk", 2, beforeAsk), 1,
+                    "overlapping askCore renderPage calls dedupe to one core call")
+            compare(e1, "")
+            compare(e2, "")
+            ana.basecamp.flushRenderPage()
+            tryVerify(function () { return e1.length > 0 && e2.length > 0 }, 3000,
+                      "both askCore callers receive the joined result")
+            compare(e1, e2)
+        }
+
+        function test_open_does_not_duplicate_renderPage_after_persistHold() {
+            var ana = install()
+            running(ana)
+            var pdfBody = "%PDF-1.4\n/Type/Page\n/Type/Page\n" + Array(1200).join(" ")
+            share(ana, "Dedupe Open", "Ana", file("dedupe-open.pdf", pdfBody))
+            var work = ana.shelf.shown[0]
+            waitPersist(ana, work.cid, work.size)
+            tryVerify(function () { return ana.basecamp.pending.length === 0 }, 3000)
+
+            ana.basecamp.holdRenderPage = true
+            var before = ana.basecamp.calls.length
+            ana.shelf.open(work)
+            tryVerify(function () {
+                return openedPdf(ana) && renderPageCalls(ana, work.cid, 0, before) >= 1
+            }, 5000, "Open starts rendering page 0")
+            wait(300)
+            compare(renderPageCalls(ana, work.cid, 0, before), 1,
+                    "Open issues one renderPage call and persistHold does not repaint when first paint did not fail")
+            ana.basecamp.flushRenderPage()
+            ana.shelf.closeReader()
+        }
+
+        function test_reader_timeout_budget_and_ready_clears_failure() {
+            var ana = install({ renderPageError: "timeout" })
+            running(ana)
+            compare(ana.shelf.paintTimeoutMs, 30000, "reader paint budget defaults to 30 s")
+            compare(ana.shelf.library.files.renderTimeoutMs, 30000, "core render budget defaults to 30 s")
+
+            var pdfBody = "%PDF-1.4\n/Type/Page\n/Type/Page\n" + Array(1200).join(" ")
+            share(ana, "Timeout Budget", "Ana", file("timeout-budget.pdf", pdfBody))
+            var work = ana.shelf.shown[0]
+            waitPersist(ana, work.cid, work.size)
+            tryVerify(function () { return ana.basecamp.pending.length === 0 }, 3000)
+
+            ana.shelf.paintTimeoutMs = 1200
+            var before = ana.basecamp.calls.length
+            ana.shelf.open(work)
+            tryVerify(function () {
+                return openedPdf(ana) && renderPageCalls(ana, work.cid, 0, before) >= 1
+                        && ana.basecamp.pending.length === 0
+            }, 5000)
+            wait(150)
+            verify(String(ana.shelf.readingNote).indexOf("Could not draw") < 0,
+                   "core call timeout alone does not end the reader wait")
+            verify(ana.shelf.readerPanel.pdfEngine.item
+                   && String(ana.shelf.readerPanel.pdfEngine.item.failText).indexOf("Could not draw") < 0,
+                   "PdfPages retry is not stopped by a core timeout")
+            tryVerify(function () {
+                return String(ana.shelf.readingNote).indexOf("Could not draw this page") === 0
+            }, 3000, "reader fails once the budget expires")
+
+            // A real (non-timeout) core error fails promptly without waiting 30 s
+            ana.shelf.closeReader()
+            ana.shelf.paintTimeoutMs = 30000
+            ana.basecamp.renderPageError = "pdftoppm is missing from this install."
+            ana.shelf.open(work)
+            tryVerify(function () {
+                return String(ana.shelf.readingNote).indexOf("Could not draw this page") === 0
+            }, 3000, "real non-timeout core error fails promptly")
+
+            // If the PNG becomes Ready later, failure text is cleared
+            ana.shelf.readerPanel.pdfPageReady()
+            compare(String(ana.shelf.readingNote), "", "pdfPageReady clears draw failure note")
+            ana.shelf.closeReader()
+
+            var pagesView = createTemporaryObject(pdfPagesMaker, bench, {
+                width: 200,
+                height: 200,
+                pageCount: 3,
+                page: 1
+            })
+            var readySignals = 0
+            pagesView.pageReady.connect(function () { readySignals++ })
+            pagesView.failText = "Could not draw this page."
+            compare(pagesView.failText, "Could not draw this page.")
+            pagesView.source = "shelf-icon.png"
+            tryVerify(function () { return pagesView.status === Image.Ready }, 3000,
+                      "PNG loads and becomes Ready")
+            compare(pagesView.failText, "", "PdfPages clears failure text when PNG becomes Ready later")
+            verify(readySignals >= 1, "PdfPages emits pageReady")
+        }
+
+        function test_share_times_out_when_uploadDone_never_arrives() {
+            var ana = install({ hangUploadDone: true, uploadEvents: false })
+            running(ana)
+            ana.shelf.library.shareTimeoutMs = 400
+            ana.shelf.adding = true
+            ana.shelf.uploadPanel.share("Stuck Upload", "Ana", file("stuck-upload.txt", "stuck"))
+            verify(ana.shelf.library.sharing, "Share starts")
+            verify(ana.shelf.uploadPanel.busy)
+            verify(!ana.shelf.uploadPanel.shareButton.enabled)
+            tryVerify(function () { return !ana.shelf.library.sharing }, 5000,
+                      "Share times out instead of hanging forever")
+            compare(ana.shelf.adding, true, "dialog stays open to show the error")
+            compare(ana.shelf.uploadPanel.note, "Logos Storage did not answer. Try again.")
+            verify(ana.shelf.uploadPanel.shareButton.enabled, "Share button is re-enabled")
+            verify(ana.shelf.uploadPanel.cancelButton.enabled, "Cancel button is enabled")
+            compare(ana.shelf.library.works.length, 0)
+        }
+
+        function test_share_times_out_when_catalog_upload_hangs() {
+            var ana = install({ hangCatalogInit: true })
+            running(ana)
+            ana.shelf.library.shareTimeoutMs = 400
+            ana.shelf.adding = true
+            ana.shelf.uploadPanel.share("Stuck Catalog", "Ana", file("stuck-catalog.txt", "cat"))
+            tryVerify(function () { return !ana.shelf.library.sharing }, 5000,
+                      "Catalog upload timeout ends Share cleanly")
+            compare(ana.shelf.adding, true, "dialog stays open to show the error")
+            compare(ana.shelf.uploadPanel.note, "Logos Storage did not answer. Try again.")
+            verify(ana.shelf.uploadPanel.shareButton.enabled, "Share button is re-enabled")
+            verify(ana.shelf.uploadPanel.cancelButton.enabled, "Cancel button is enabled")
+        }
+
+        function test_share_retries_fileSize_once_on_timeout() {
+            var ana = install({ fileSizeTimeouts: 1 })
+            running(ana)
+            var before = ana.basecamp.calls.length
+            share(ana, "Retry FileSize", "Ana", file("retry-size.txt", "hello world"))
+            compare(ana.shelf.library.works.length, 1)
+            compare(ana.shelf.library.works[0].size, 11)
+            var i
+            var sizeCalls = 0
+            var uploadUrls = 0
+            for (i = before; i < ana.basecamp.calls.length; i++) {
+                var c = ana.basecamp.calls[i]
+                if (c.module === "parallel_shelf_core" && c.method === "fileSize")
+                    sizeCalls++
+                if (c.module === "storage_module" && c.method === "uploadUrl") {
+                    uploadUrls++
+                    verify(String(c.args[0]).indexOf("/Downloads/") < 0,
+                           "retried fileSize keeps staged AppData path for uploadUrl")
+                }
+            }
+            verify(sizeCalls >= 2, "core fileSize retried once after timeout")
+            verify(uploadUrls >= 1)
         }
 
         function test_screenshots_0_48_0() {

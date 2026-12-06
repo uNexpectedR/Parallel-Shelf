@@ -26,6 +26,7 @@ Rectangle {
         && dialog.status === Loader.Ready
 
     property alias shareButton: shareBtn
+    property alias cancelButton: cancelBtn
     property alias chooseButton: choose
     property alias pathInput: pathField
     readonly property var picker: dialog.item
@@ -232,6 +233,7 @@ Rectangle {
         }
 
         Text {
+            objectName: "shelf.add.note"
             width: parent.width
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
@@ -246,6 +248,7 @@ Rectangle {
             height: 36
 
             ShelfButton {
+                id: cancelBtn
                 objectName: "shelf.add.cancel"
                 pal: panel.pal
                 text: "Cancel"

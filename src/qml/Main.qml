@@ -221,11 +221,12 @@ Item {
     }
 
     property int paintGen: 0
-    property int paintTimeoutMs: 12000
+    property int paintTimeoutMs: 30000
+    property bool paintFailed: false
 
     Timer {
         id: paintWatch
-        interval: 12000
+        interval: 30000
         repeat: false
         property int gen: 0
         onTriggered: {
@@ -241,6 +242,7 @@ Item {
                     && item.status === Image.Ready
             if (ready)
                 return
+            root.paintFailed = true
             root.readingNote = "Could not draw this page."
         }
     }
@@ -271,6 +273,7 @@ Item {
     function startCorePaint(work, page, gen, item) {
         if (gen !== root.paintGen) return
         if (!work || !root.isOpen(root.reading, work)) return
+        disk.paintPdfCid = work.cid || ""
         disk.paintPdfPath = ""
         if (library && typeof library.destPath === "function")
             disk.paintPdfPath = library.destPath(work) || ""
@@ -294,20 +297,42 @@ Item {
                 })
                 return
             }
-            paintWatch.stop()
             var msg = String(err || "")
+            if (Catalog.isTimeoutError(msg) && paintWatch.running)
+                return
+            paintWatch.stop()
+            root.paintFailed = true
             if (msg.indexOf("Could not draw") === 0)
                 root.readingNote = msg
             else if (msg)
                 root.readingNote = "Could not draw this page. " + msg
             else
                 root.readingNote = "Could not draw this page."
-        }, item)
+        }, item, function (coreErr) {
+            if (gen !== root.paintGen) return
+            if (!root || !root.isOpen(root.reading, work)) return
+            var msg = String(coreErr || "")
+            if (!msg || Catalog.isTimeoutError(msg))
+                return
+            var curItem = root.readerPanel && root.readerPanel.pdfEngine
+                          && root.readerPanel.pdfEngine.item
+            if (curItem && curItem.status === Image.Ready)
+                return
+            paintWatch.stop()
+            root.paintFailed = true
+            if (msg.indexOf("Could not draw") === 0)
+                root.readingNote = msg
+            else
+                root.readingNote = "Could not draw this page. " + msg
+        })
     }
 
     function paintCorePage(work, page) {
         if (!work || !Catalog.isPdf(root.readingPdf)) return
         var gen = ++root.paintGen
+        root.paintFailed = false
+        if (String(root.readingNote).indexOf("Could not draw") === 0)
+            root.readingNote = ""
         paintWatch.gen = gen
         paintWatch.interval = Math.max(400, root.paintTimeoutMs)
         paintWatch.restart()
@@ -335,6 +360,10 @@ Item {
             listeningNote = "Audio playback is not available in this Basecamp. Use Download to save it."
             return
         } else {
+            paintWatch.stop()
+            paintWait.stop()
+            paintGen++
+            paintFailed = false
             reading = work
             readingPages = []
             readingNote = "Opening…"
@@ -352,6 +381,10 @@ Item {
     }
 
     function closeReader() {
+        paintWatch.stop()
+        paintWait.stop()
+        paintGen++
+        paintFailed = false
         reading = null
         readingPages = []
         readingPdf = ""
@@ -373,6 +406,23 @@ Item {
         id: disk
         caller: function (module, method, args, done, timeoutMs) {
             library.call(module, method, args, done, timeoutMs)
+        }
+        onPageRendered: function (cid, page, rel) {
+            if (!root.reading || String(root.reading.cid) !== String(cid)) return
+            if (!root.readerPanel || root.readerPanel.page !== page) return
+            var item = root.readerPanel.pdfEngine && root.readerPanel.pdfEngine.item
+            if (item && item.status === Image.Ready) return
+            root.paintFailed = false
+            if (String(root.readingNote).indexOf("Could not draw") === 0)
+                root.readingNote = ""
+            var gen = root.paintGen
+            root.readingPdfUrl = ""
+            Qt.callLater(function () {
+                if (gen !== root.paintGen) return
+                if (root.reading && String(root.reading.cid) === String(cid)
+                        && root.readerPanel && root.readerPanel.page === page)
+                    root.readingPdfUrl = rel
+            })
         }
     }
 
@@ -436,8 +486,8 @@ Item {
                         library.rememberHold(work.cid, holdPath)
                         library.dropCachedBytes(work.cid)
                     }
-                    // The first paint may have raced the hold: paint again now.
-                    if (root.isOpen(root.reading, work))
+                    // Repaint after hold only when the first paint failed.
+                    if (root.isOpen(root.reading, work) && root.paintFailed)
                         root.paintCorePage(work, root.readerPanel ? root.readerPanel.page : 0)
                 }, staged)
             }
@@ -903,6 +953,12 @@ Item {
         progress: library.fetchProgress
         pdfUrl: root.readingPdfUrl
         onClosed: root.closeReader()
+        onPdfPageReady: {
+            paintWatch.stop()
+            root.paintFailed = false
+            if (String(root.readingNote).indexOf("Could not draw") === 0)
+                root.readingNote = ""
+        }
         onPageChanged: {
             if (root.reading && Catalog.isPdf(root.readingPdf))
                 root.paintCorePage(root.reading, reader.page)

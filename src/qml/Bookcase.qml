@@ -294,10 +294,11 @@ Item {
                                 coverTries = 0
                                 var cid = card.modelData ? card.modelData.cid : ""
                                 coverSrc = coverRel
-                                if (coverRel && cid && bay.app)
-                                    bay.app.paintCover(cid)
-                                if (coverRel && status !== Image.Ready)
+                                if (coverRel && status !== Image.Ready) {
+                                    if (cid && bay.app)
+                                        bay.app.paintCover(cid)
                                     coverRetry.restart()
+                                }
                             }
                             Component.onCompleted: armCover()
                             onCoverRelChanged: armCover()
@@ -344,10 +345,6 @@ Item {
                                     return
                                 }
                                 coverArt.coverTries++
-                                if (cid && bay.app)
-                                    bay.app.paintCover(cid)
-                                console.log("parallel-shelf: dest skip core "
-                                            + (bay.app ? bay.app.pathFor(name) : "") + " rel=" + name)
                                 coverArt.coverSrc = ""
                                 Qt.callLater(function () {
                                     if (coverArt.coverRel === name

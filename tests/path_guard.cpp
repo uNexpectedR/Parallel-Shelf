@@ -115,6 +115,14 @@ int main(int argc, char **argv)
     check(parallelShelfIsValidAppFolder(cacheDir), "cacheDir is valid app folder");
     check(parallelShelfIsValidAppFolder(workDir), "workDir is valid app folder");
 
+    // 0. App-folder cache must not lock in an empty allowlist after a transient failure.
+    parallelShelfSetForceEmptyAppFoldersForTest(true);
+    check(parallelShelfAppFolders().isEmpty(),
+          "app-folder cache: transient empty lookup returns empty");
+    parallelShelfSetForceEmptyAppFoldersForTest(false);
+    check(!parallelShelfAppFolders().isEmpty(),
+          "app-folder cache: recovers on next call with same envKey");
+
     // Track files written in app folders for cleanup before exit.
     QStringList cleanupFiles;
     QStringList cleanupDirs;

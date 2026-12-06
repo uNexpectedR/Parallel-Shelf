@@ -532,11 +532,12 @@ Item {
         }
 
         Text {
-            anchors.centerIn: parent
-            width: parent.width - 24
+            objectName: "shelfEmptyLine"
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Math.max(0, parent.width - 24)
+            y: Math.max(0, (Math.min(parent.height, grid.cellHeight - 22) - height) / 2)
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
-            objectName: "shelfEmptyLine"
             visible: bay.works.length === 0 && bay.emptyLine.length > 0
             color: "#f5fbff"
             style: Text.Outline

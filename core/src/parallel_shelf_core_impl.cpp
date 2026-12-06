@@ -121,11 +121,15 @@ std::string ParallelShelfCoreImpl::writeHold(const std::string& cid, const std::
     const QString qpath = QString::fromStdString(path);
     if (!qpath.trimmed().isEmpty()) {
         if (!parallelShelfAllowDiskRead(qpath))
-            return reply(false, QJsonValue(), QStringLiteral("Could not remember the hold."));
+            return reply(false, QJsonValue(),
+                         QStringLiteral("That file is outside Parallel Shelf's folders."));
     } else {
         const QString defHold = parallelShelfHoldFile(qcid);
-        if (defHold.isEmpty() || !parallelShelfAllowDiskWrite(defHold))
+        if (defHold.isEmpty())
             return reply(false, QJsonValue(), QStringLiteral("Could not remember the hold."));
+        if (!parallelShelfAllowDiskWrite(defHold))
+            return reply(false, QJsonValue(),
+                         QStringLiteral("That file is outside Parallel Shelf's folders."));
     }
     if (!parallelShelfWriteHold(qcid, qpath))
         return reply(false, QJsonValue(), QStringLiteral("Could not remember the hold."));
@@ -211,11 +215,16 @@ std::string ParallelShelfCoreImpl::copyFile(const std::string& src, const std::s
 {
     const QString from = QString::fromStdString(src);
     const QString to = QString::fromStdString(dest);
-    const bool destAllowed = parallelShelfAllowDiskWrite(to)
-        || parallelShelfAllowDownloadWrite(to)
-        || parallelShelfAllowViewPngWrite(to);
-    if (!parallelShelfAllowDiskRead(from) || !destAllowed)
-        return reply(false, QJsonValue(), QStringLiteral("Could not copy the file."));
+    const bool allowDisk = parallelShelfAllowDiskWrite(to);
+    const bool allowDownload = parallelShelfAllowDownloadWrite(to);
+    const bool allowViewPng = parallelShelfAllowViewPngWrite(to);
+    const bool destAllowed = allowDisk || allowDownload || allowViewPng;
+    const QString resolvedFrom = parallelShelfResolvePath(from);
+    const bool viewSrcOk = !allowViewPng || allowDisk || allowDownload
+        || parallelShelfIsInsideAppFolder(resolvedFrom);
+    if (!parallelShelfAllowDiskRead(from) || !destAllowed || !viewSrcOk)
+        return reply(false, QJsonValue(),
+                     QStringLiteral("That file is outside Parallel Shelf's folders."));
     if (!parallelShelfCopyFile(from, to))
         return reply(false, QJsonValue(), QStringLiteral("Could not copy the file."));
     return reply(true, QJsonValue(parallelShelfResolvePath(to)), QString());
@@ -230,7 +239,8 @@ std::string ParallelShelfCoreImpl::renderPage(const std::string& cid, int64_t pa
             && !parallelShelfAllowDiskWrite(qdest)
             && !parallelShelfAllowViewPngWrite(qdest)
             && !(parallelShelfIsViewPngPath(qdest) && parallelShelfPngReady(qdest)))
-        return reply(false, QJsonValue(), QStringLiteral("pdftoppm could not be run."));
+        return reply(false, QJsonValue(),
+                     QStringLiteral("That page could not be drawn here."));
     const QString path = parallelShelfRenderPage(qcid, int(page), int(width), qdest);
     if (path.isEmpty() || path.at(0) != QLatin1Char('/')
             || !path.endsWith(QLatin1String(".png"))

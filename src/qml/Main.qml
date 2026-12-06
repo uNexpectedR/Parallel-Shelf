@@ -179,7 +179,8 @@ Item {
 
     function networkLine() {
         var words = { starting: "starting", running: "running", down: "not running" }
-        return "Logos Storage: " + words[library.storageState] + " · Logos Delivery: " + words[library.deliveryState]
+        var prefix = root.narrow ? "" : "Logos "
+        return prefix + "Storage: " + words[library.storageState] + " · " + prefix + "Delivery: " + words[library.deliveryState]
     }
 
     function mineEmptyLine() {
@@ -542,13 +543,16 @@ Item {
         }
 
         Text {
+            id: statusText
             objectName: "shelf.status"
             z: 8
             anchors.left: parent.left
             anchors.leftMargin: 18
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 16
-            width: root.narrow ? parent.width - 36 : implicitWidth
+            anchors.bottomMargin: root.narrow ? 10 : 16
+            width: root.narrow
+                   ? Math.max(0, parent.width - 36)
+                   : Math.min(implicitWidth, Math.max(0, parent.width - 36 - countText.implicitWidth - 12))
             elide: Text.ElideRight
             color: "#f5fbff"
             font.pixelSize: 12
@@ -559,12 +563,13 @@ Item {
         }
 
         Text {
+            id: countText
             objectName: "shelf.count"
             z: 8
             anchors.right: parent.right
             anchors.rightMargin: 18
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: root.narrow ? 34 : 16
+            anchors.bottomMargin: root.narrow ? Math.max(32, statusText.height + 14) : 16
             color: "#f5fbff"
             font.pixelSize: 12
             font.family: "Avenir Next"

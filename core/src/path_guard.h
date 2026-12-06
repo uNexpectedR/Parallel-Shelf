@@ -63,6 +63,18 @@ inline void parallelShelfSetViewDirForTest(const QString &dir)
     parallelShelfViewDirOverrideRef() = dir;
 }
 
+inline bool &parallelShelfForceEmptyAppFoldersForTestRef()
+{
+    static bool force = false;
+    return force;
+}
+
+inline void parallelShelfSetForceEmptyAppFoldersForTest(bool force)
+{
+    QMutexLocker lock(&parallelShelfGuardTestMutex());
+    parallelShelfForceEmptyAppFoldersForTestRef() = force;
+}
+
 // QFile in the Logos host process (parallel_shelf_core), not in QmlSandbox.
 inline QString parallelShelfPath(const QString &raw)
 {
@@ -530,30 +542,39 @@ inline QStringList parallelShelfAppFolders()
     const QString envKey = parallelShelfAppFoldersEnvKey();
     {
         QMutexLocker lock(&cache.mutex);
-        if (cache.ready && cache.key == envKey)
+        if (cache.ready && cache.key == envKey && !cache.dirs.isEmpty())
             return cache.dirs;
     }
 
     QStringList computed;
-    auto addDir = [&](const QString &raw) {
-        if (!parallelShelfIsValidAppFolder(raw))
-            return;
-        QString canon = QFileInfo(raw).canonicalFilePath();
-        if (canon.isEmpty() || !canon.startsWith(QLatin1Char('/')))
-            return;
-        if (!canon.endsWith(QLatin1Char('/')))
-            canon += QLatin1Char('/');
-        if (!computed.contains(canon))
-            computed << canon;
-    };
-    addDir(parallelShelfCacheDir());
-    addDir(parallelShelfWorkDir());
+    bool forceEmpty = false;
+    {
+        QMutexLocker lock(&parallelShelfGuardTestMutex());
+        forceEmpty = parallelShelfForceEmptyAppFoldersForTestRef();
+    }
+    if (!forceEmpty) {
+        auto addDir = [&](const QString &raw) {
+            if (!parallelShelfIsValidAppFolder(raw))
+                return;
+            QString canon = QFileInfo(raw).canonicalFilePath();
+            if (canon.isEmpty() || !canon.startsWith(QLatin1Char('/')))
+                return;
+            if (!canon.endsWith(QLatin1Char('/')))
+                canon += QLatin1Char('/');
+            if (!computed.contains(canon))
+                computed << canon;
+        };
+        addDir(parallelShelfCacheDir());
+        addDir(parallelShelfWorkDir());
+    }
 
-    QMutexLocker lock(&cache.mutex);
-    cache.ready = true;
-    cache.key = envKey;
-    cache.dirs = computed;
-    return cache.dirs;
+    if (!computed.isEmpty()) {
+        QMutexLocker lock(&cache.mutex);
+        cache.ready = true;
+        cache.key = envKey;
+        cache.dirs = computed;
+    }
+    return computed;
 }
 
 // Strip file://, make absolute, resolve symlinks and "..".

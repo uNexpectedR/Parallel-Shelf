@@ -49,16 +49,28 @@ work=/tmp/parallel-shelf-tests
 rm -rf "$work"
 mkdir -p "$work/config" "$work/Downloads" "$work/Users/unexpectedr/Downloads"
 
-# Same size as the 2.2 MB proof PDF, with a NUL in the first piece and 381
-# /Type/Page tokens so Share/Open tests work without external store files.
-python3 -c '
-p = bytearray(2276462)
-p[0:9] = b"%PDF-1.4\n"
-p[819] = 0
-pages = b"/Type/Page\n" * 381
-p[1024:1024+len(pages)] = pages
-open("/tmp/parallel-shelf-tests/farewell-to-westphalia-foss-edition.pdf", "wb").write(p)
-'
+# The real proof book: Farewell to Westphalia, FOSS edition (Creative Commons,
+# published by Logos). 2276462 bytes, 381 pages, a NUL at byte 819. Cached
+# between runs; the checksum pins the exact file the tests were written for.
+book_url="https://logos.co/book/farewell-to-westphalia-foss-edition.pdf"
+book_sha256="718c742072f31f5f2cf26f834c6feea52aa2deee86117aaff6b81f08944310c2"
+book_cache="${PARALLEL_SHELF_TEST_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/parallel-shelf-tests}"
+book="$book_cache/farewell-to-westphalia-foss-edition.pdf"
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d" " -f1
+  else shasum -a 256 "$1" | cut -d" " -f1; fi
+}
+if [ ! -f "$book" ] || [ "$(sha256_of "$book")" != "$book_sha256" ]; then
+  mkdir -p "$book_cache"
+  curl -fsSL --retry 3 -o "$book.part" "$book_url"
+  if [ "$(sha256_of "$book.part")" != "$book_sha256" ]; then
+    echo "run-ui: $book_url does not match the pinned checksum" >&2
+    rm -f "$book.part"
+    exit 1
+  fi
+  mv "$book.part" "$book"
+fi
+cp "$book" "$work/farewell-to-westphalia-foss-edition.pdf"
 cp "$work/farewell-to-westphalia-foss-edition.pdf" \
    "$work/Users/unexpectedr/Downloads/farewell-to-westphalia-foss-edition.pdf"
 

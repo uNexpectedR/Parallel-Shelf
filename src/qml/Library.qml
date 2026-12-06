@@ -953,7 +953,7 @@ Item {
 
     function rememberFetchedCatalog(cid) {
         if (!cid || fetchedCatalogs[cid]) return
-        rememberFetchedCatalog(cid)
+        fetchedCatalogs[cid] = true
         fetchedCatalogOrder.push(cid)
         while (fetchedCatalogOrder.length > seenCap) {
             var oldest = fetchedCatalogOrder.shift()

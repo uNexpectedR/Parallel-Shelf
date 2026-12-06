@@ -193,7 +193,8 @@ Rectangle {
                 textFormat: Text.PlainText
                 color: panel.chosen ? panel.pal.ink : panel.pal.mute
                 font.pixelSize: 13
-                text: panel.chosen ? Catalog.fileNameOf(panel.chosen) : "or drop a file here"
+                text: panel.chosen ? Catalog.fileNameOf(panel.chosen)
+                      : (pathField.text ? Catalog.fileNameOf(pathField.text) : "or drop a file here")
             }
         }
 
@@ -204,6 +205,12 @@ Rectangle {
             pal: panel.pal
             wrap: true
             placeholder: "Full path to the file, or drop it here"
+            // A typed or pasted path replaces whatever Choose file picked, so the
+            // name beside Choose file is always the file Share will send.
+            onTextChanged: {
+                if (panel.chosen && text !== Catalog.pathOf(panel.chosen))
+                    panel.chosen = ""
+            }
         }
 
         Text {

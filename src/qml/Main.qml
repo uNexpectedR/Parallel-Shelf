@@ -916,6 +916,8 @@ Item {
         onCancel: {
             if (library.sharing) library.cancelShare()
             root.adding = false
+            // Never keep a picked file around for the next Add.
+            upload.reset()
         }
         onPickRequested: {
             if (upload.hasDialog) {

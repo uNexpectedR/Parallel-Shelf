@@ -758,7 +758,7 @@ Item {
             if (typeof done === "function") done(false, "")
         }
         cid = Catalog.cleanText(cid, 200)
-        if (!cid || !bytes || !bytes.length) {
+        if (!cid || !bytes || !bytes.length || Catalog.isPageStub(bytes)) {
             fail()
             return
         }
@@ -934,9 +934,10 @@ Item {
     }
 
     function writeAll(path, bytes, done, onProgress) {
+        var memory = String(path || "").indexOf("memory:") === 0
         path = Catalog.pathOf(path)
         if (typeof done !== "function") return
-        if (!bytes || !bytes.length) {
+        if (!bytes || !bytes.length || (!memory && Catalog.isPageStub(bytes))) {
             done(false)
             return
         }

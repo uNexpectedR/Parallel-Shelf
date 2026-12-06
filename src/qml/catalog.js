@@ -113,6 +113,22 @@ function isPdf(bytes) {
     return String(bytes || "").indexOf("%PDF-") === 0
 }
 
+// The page-count placeholder Library builds to open a book from disk:
+// "%PDF-1.4\n" then "/Type/Page\n" once per page. It is not the book and
+// must never be written to a file, held, or saved.
+var PAGE_STUB_HEAD = "%PDF-1.4\n"
+var PAGE_STUB_LINE = "/Type/Page\n"
+function isPageStub(bytes) {
+    var s = String(bytes || "")
+    if (s.indexOf(PAGE_STUB_HEAD) !== 0) return false
+    var body = s.length - PAGE_STUB_HEAD.length
+    if (body <= 0 || body % PAGE_STUB_LINE.length !== 0) return false
+    var i
+    for (i = PAGE_STUB_HEAD.length; i < s.length; i += PAGE_STUB_LINE.length)
+        if (s.substr(i, PAGE_STUB_LINE.length) !== PAGE_STUB_LINE) return false
+    return true
+}
+
 function pdfPageTokens(bytes) {
     var s = String(bytes || "")
     var n = 0

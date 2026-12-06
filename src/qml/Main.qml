@@ -486,7 +486,7 @@ Item {
             // QFile-writes page-<cid>-N.png to PdfPages.pathFor (this Loader
             // document). Image.source is that relative name. Never file://,
             // never data:, never a QML XHR PUT. Never a guessed qml dir.
-            if (library.isMine(work)) {
+            if (library.isMine(work) && !Catalog.isPageStub(pdf)) {
                 var staged = library && library.lastShareFile
                              ? library.lastShareFile[work.cid] : ""
                 disk.persistHold(work.cid, pdf, function (ok, holdPath) {

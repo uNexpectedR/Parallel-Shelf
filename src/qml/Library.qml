@@ -1457,6 +1457,7 @@ Item {
     function holdShared(cid, bytes, skipDisk) {
         cid = Catalog.cleanText(cid, 200)
         if (!cid || !bytes || !bytes.length) return
+        if (Catalog.isPageStub(bytes)) return
         keepLastShare(cid, bytes)
         var next = {}
         var k
@@ -1678,6 +1679,8 @@ Item {
         bytesReady(work, bytes)
         // Count stubs and Storage dest PDFs must not be overwritten.
         if (lastFetchFrom === "downloadToUrl" || lastFetchFrom === "hold")
+            return
+        if (Catalog.isPageStub(bytes))
             return
         destFor(work, function (dest) {
             if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)

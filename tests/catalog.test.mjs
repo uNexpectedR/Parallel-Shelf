@@ -594,3 +594,14 @@ test("sizes and times are short labels", () => {
   assert.equal(c.clock(3725000), "1:02:05")
   assert.equal(c.clock(NaN), "0:00")
 })
+
+test("isPageStub spots the page-count placeholder and nothing else", () => {
+  const stub = n => "%PDF-1.4\n" + "/Type/Page\n".repeat(n)
+  assert.equal(c.isPageStub(stub(1)), true)
+  assert.equal(c.isPageStub(stub(381)), true)
+  assert.equal(c.isPageStub("%PDF-1.4\n"), false)
+  assert.equal(c.isPageStub(stub(3) + "trailer\n"), false)
+  assert.equal(c.isPageStub("%PDF-1.7\n1 0 obj\n<< /Type /Page >>\nendobj\n"), false)
+  assert.equal(c.isPageStub(""), false)
+  assert.equal(c.isPageStub("hello"), false)
+})

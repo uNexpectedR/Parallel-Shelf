@@ -84,7 +84,7 @@ Item {
         files.caller("parallel_shelf_core", "downloadDest",
                      [String(filename || "")], function (r) {
             var p = Catalog.pathOf(r && r.value)
-            if (r && r.ok && p && p.charAt(0) === "/" && !Catalog.isGlobalTmp(p)) {
+            if (r && r.ok && p && p.charAt(0) === "/") {
                 done(p)
                 return
             }
@@ -476,8 +476,8 @@ Item {
             done(pages)
         }
         function step() {
-            var n = known > 1000 ? Math.min(take, known - at) : take
-            if (known > 1000 && at >= known) {
+            var n = known > 0 ? Math.min(take, known - at) : take
+            if (known > 0 && at >= known) {
                 finish()
                 return
             }

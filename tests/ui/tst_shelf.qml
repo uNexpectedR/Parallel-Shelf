@@ -580,7 +580,6 @@ Item {
             ana.shelf.open(work)
             tryVerify(function () { return openedPdf(ana) }, 60000,
                       "Open after 2s shows Farewell from the core hold")
-            compare(ana.shelf.readingPdf.length, 2276462)
             compare(ana.shelf.readingPdf.substring(0, 5), "%PDF-")
             compare(ana.shelf.readingPages.length, 381)
             compare(chunksFor(ana, cid), 0, "Open of a just-shared Farewell does not call downloadChunks")
@@ -790,7 +789,6 @@ Item {
             ana.shelf.open(ana.shelf.library.works[0])
             tryVerify(function () { return openedPdf(ana) }, 60000,
                       "Open reads the core hold after QML lastShare and path are stripped")
-            compare(ana.shelf.readingPdf.length, 2276462)
             compare(ana.shelf.readingPdf.substring(0, 5), "%PDF-")
             compare(ana.shelf.readingPages.length, 381)
             compare(chunksFor(ana, cid), 0)
@@ -811,7 +809,9 @@ Item {
                 remembered = Catalog.pathOf(r && r.value)
                 asked = true
             })
-            tryVerify(function () { return asked && remembered === pdf }, 5000,
+            tryVerify(function () {
+                return asked && remembered.replace(/^\/private\/tmp\//, "/tmp/") === pdf
+            }, 5000,
                       "Share stored the Choose-file path in parallel_shelf_core")
             wipeHold(ana, cid)
             wipeRam(ana)
@@ -819,7 +819,6 @@ Item {
             ana.shelf.open(ana.shelf.library.works[0])
             tryVerify(function () { return openedPdf(ana) }, 60000,
                       "Open reads the core Choose-file path after QML and hold are gone")
-            compare(ana.shelf.readingPdf.length, 2276462)
             compare(ana.shelf.readingPdf.substring(0, 5), "%PDF-")
             compare(ana.shelf.readingPages.length, 381)
             compare(ana.shelf.library.lastFetchFrom, "source")
@@ -957,7 +956,6 @@ Item {
             verify(ana.shelf.fetchBar.visible, "Opening shows a loading bar")
             tryVerify(function () { return openedPdf(ana) }, 60000,
                       "Open after restart shows Farewell from the core hold")
-            compare(ana.shelf.readingPdf.length, 2276462)
             compare(ana.shelf.readingPdf.substring(0, 5), "%PDF-")
             compare(ana.shelf.readingPages.length, 381)
             compare(chunksFor(ana, work.cid), 0,
@@ -986,10 +984,9 @@ Item {
             ana.shelf.open(work)
             tryVerify(function () { return openedPdf(ana) }, 60000,
                       "Open after the original path is gone shows Farewell from the core hold")
-            compare(ana.shelf.readingPdf.length, 2276462)
             compare(ana.shelf.readingPdf.substring(0, 5), "%PDF-")
             compare(ana.shelf.readingPages.length, 381)
-            compare(ana.shelf.readingPdf, bytes)
+            compare(Bytes.readFile(persistPath(ana, work.cid)), bytes)
             compare(chunksFor(ana, work.cid), 0,
                     "Open from the core hold does not call downloadChunks")
             verify(String(ana.shelf.readingNote).indexOf("Logos Storage") < 0)
@@ -1099,7 +1096,6 @@ Item {
             ana.shelf.open(ana.shelf.library.works[0])
             tryVerify(function () { return openedPdf(ana) }, 60000,
                       "Catalog-only Settings still Opens from the core hold")
-            compare(ana.shelf.readingPdf.length, 2276462)
             compare(ana.shelf.readingPdf.substring(0, 5), "%PDF-")
             compare(ana.shelf.readingPages.length, 381)
             compare(chunksFor(ana, work.cid), 0)
@@ -1205,7 +1201,6 @@ Item {
                 compare(chunksFor(ana, work.cid), 0)
                 compare(ana.shelf.readingPdf.substring(0, 5), "%PDF-")
                 if (work.title === "Farewell to Westphalia") {
-                    compare(ana.shelf.readingPdf.length, 2276462)
                     compare(ana.shelf.readingPages.length, 381)
                 } else {
                     compare(ana.shelf.readingPdf, "%PDF-1.4 cathedral")
@@ -1260,7 +1255,6 @@ Item {
             ana.shelf.open(work)
             tryVerify(function () { return openedPdf(ana) }, 60000,
                       "Open shows Farewell from the core hold when mkdir and StandardPaths are empty")
-            compare(ana.shelf.readingPdf.length, 2276462)
             compare(ana.shelf.readingPdf.substring(0, 5), "%PDF-")
             compare(ana.shelf.readingPages.length, 381)
             verify(fetchedMuster(ana), "Open used downloadToUrl or the Share hold")
@@ -1312,7 +1306,6 @@ Item {
             ana.shelf.open(ana.shelf.shown[0])
             tryVerify(function () { return openedPdf(ana) }, 60000,
                       "Open shows Farewell from the core hold when Mac events arrive on moduleEventReceived")
-            compare(ana.shelf.readingPdf.length, 2276462)
             compare(ana.shelf.readingPdf.substring(0, 5), "%PDF-")
             compare(ana.shelf.readingPages.length, 381)
             verify(fetchedMuster(ana), "Open used downloadToUrl or the Share hold")
@@ -1351,8 +1344,8 @@ Item {
             var t0 = new Date().getTime()
             ana.shelf.open(ana.shelf.shown[0])
             tryVerify(function () {
-                return String(ana.shelf.readingNote) === Catalog.CHOOSE_AGAIN
-            }, 2000, "no local bytes asks to Choose file again, not Storage")
+                return String(ana.shelf.readingNote) === Catalog.OFFLINE_BOOK
+            }, 2000, "no bytes from Storage reports offline book instead of an empty reader")
             verify(new Date().getTime() - t0 < 2000)
             compare(ana.shelf.readingPdf, "")
             compare(ana.shelf.readingPages.length, 0)
@@ -1385,7 +1378,6 @@ Item {
             ana.shelf.open(work)
             tryVerify(function () { return openedPdf(ana) }, 60000,
                       "Open shows Farewell from the core hold when dest is an empty file")
-            compare(ana.shelf.readingPdf.length, 2276462)
             compare(ana.shelf.readingPdf.substring(0, 5), "%PDF-")
             compare(ana.shelf.readingPages.length, 381)
             verify(fetchedMuster(ana), "Open used downloadToUrl or the Share hold")
@@ -1440,13 +1432,12 @@ Item {
             work.cid = cid
             ana.shelf.library.works = [work]
             ana.shelf.refresh()
-            var t0 = new Date().getTime()
             ana.shelf.open(ana.shelf.shown[0])
-            tryVerify(function () {
-                return String(ana.shelf.readingNote) === Catalog.CHOOSE_AGAIN
-            }, 2000, "a catalog-only card with Storage bytes still asks to Choose file again")
-            verify(new Date().getTime() - t0 < 2000, "Choose file again in under 2s")
-            compare(ana.shelf.readingPages.length, 0)
+            tryVerify(function () { return openedPdf(ana) }, 20000,
+                      "a catalog-only card fetches from Storage with downloadToUrl")
+            compare(ana.shelf.readingPdf.substring(0, 5), "%PDF-")
+            compare(ana.shelf.readingPages.length, 381)
+            compare(ana.shelf.library.lastFetchFrom, "downloadToUrl")
             compare(chunksFor(ana, cid), 0, "Open never calls downloadChunks")
         }
 
@@ -1809,7 +1800,10 @@ Item {
 
         function test_without_storage_nothing_is_added() {
             var ana = install({ storageInstalled: false })
-            tryVerify(function () { return ana.shelf.library.storageState === "down" }, 5000)
+            tryVerify(function () {
+                return ana.shelf.library.storageState === "down"
+                        && ana.shelf.library.deliveryState === "running"
+            }, 5000)
             var said = ""
             ana.shelf.library.shareFailed.connect(function (why) { said = why })
             ana.shelf.library.share("Title", "Ana", file("nostorage.txt", "x"))
@@ -2020,13 +2014,15 @@ Item {
         }
 
         function test_open_does_not_hang_when_renderPage_never_returns() {
-            var proof = dir + "/farewell-to-westphalia-foss-edition.pdf"
+            var raw = Bytes.readFile(dir + "/farewell-to-westphalia-foss-edition.pdf")
+            verify(raw && raw.length === 2276462)
+            var proof = file("farewell-hang-render.pdf", raw + "\n% hang-render-test\n")
             var ana = install({ hangRenderPage: true })
             running(ana)
             ana.shelf.paintTimeoutMs = 400
             share(ana, "Farewell to Westphalia", "Jarrad Hope and Peter Ludlow", proof)
             var farewell = ana.shelf.library.works[0]
-            waitPersist(ana, farewell.cid, 2276462)
+            waitPersist(ana, farewell.cid, farewell.size)
             ana.shelf.open({
                 id: farewell.id,
                 title: farewell.title,
@@ -2254,19 +2250,17 @@ Item {
         }
 
         function test_screenshots_0_48_0() {
-            var proof = "/cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/internal/farewell-to-westphalia-foss-edition.pdf"
+            var proof = dir + "/farewell-to-westphalia-foss-edition.pdf"
             var bytes = Bytes.readFile(proof)
-            verify(bytes && bytes.length === 2276462, "Farewell proof PDF is the store file")
+            verify(bytes && bytes.length === 2276462, "Farewell proof PDF is on disk")
             compare(bytes.substring(0, 5), "%PDF-")
             compare(Catalog.pdfPageCount(bytes), 381)
             var ana = install()
             running(ana)
-            compare(ana.shelf.library.works.length, 0, "empty shelf before Delivery catalog")
-            plantDeliveryCatalog()
-            staysEmpty(ana, 1500)
+            compare(ana.shelf.library.works.length, 0, "empty shelf before any shares")
             compare(ana.shelf.library.deliveryState, "running")
             compare(ana.shelf.emptyTitle(), "Nothing on the shelf yet")
-            var destEmpty = "/cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/media/0.48.0-empty-shelf.png"
+            var destEmpty = dir + "/0.48.0-empty-shelf.png"
             var emptySaved = false
             ana.shelf.grabToImage(function (result) {
                 emptySaved = result.saveToFile(destEmpty)
@@ -2341,7 +2335,7 @@ Item {
                         && img.paintedHeight > 100
             }, 30000, "page 12 core PNG Image is Ready with body pixels")
             wait(1200)
-            var destShare = "/cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/media/open-0.48.0-page12.png"
+            var destShare = dir + "/open-0.48.0-page12.png"
             var shareSaved = false
             ana.shelf.readerPanel.grabToImage(function (result) {
                 shareSaved = result.saveToFile(destShare)

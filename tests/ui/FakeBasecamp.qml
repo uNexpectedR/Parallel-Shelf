@@ -118,7 +118,7 @@ Item {
             answer = failed("view modules must be called via logos.module()")
         else if (module === "parallel_shelf_core") answer = shelfCore(method, args)
         else if (module === "storage_module" && storageInstalled) answer = storage(method, args, events)
-        else if (module === "delivery_module" && deliveryInstalled) answer = delivery(method, args)
+        else if (module === "delivery_module" && deliveryInstalled) answer = delivery(method, args, events)
         else answer = failed("module not loaded: " + module)
 
         var steps = [function () { callback(JSON.stringify(answer)) }]
@@ -589,6 +589,13 @@ Item {
             return failed("cannot write path")
         }
         if (bytes === undefined) return failed("manifest not found")
+        if (fake.downloadEmptyDone) {
+            events.push(function () {
+                if (!cancelled[cid])
+                    storageEvent("storageDownloadDone", { success: true, sessionId: cid })
+            })
+            return ok(cid)
+        }
         if (fake.contextAlreadyInitialized) {
             TestFileBytes.writePiece(path, 0, bytes)
             return failed("Context already initialized")
@@ -619,7 +626,7 @@ Item {
 
     // ---- Logos Delivery ---------------------------------------------------
 
-    function delivery(method, args) {
+    function delivery(method, args, events) {
         if (method === "createNode") {
             if (wrong(method, args, ["string"])) return failed("bad arguments")
             try {
@@ -633,6 +640,9 @@ Item {
         if (method === "start") {
             if (wrong(method, args, [])) return failed("bad arguments")
             deliveryRunning = true
+            events.push(function () {
+                emit("delivery_module", "nodeStarted", [true, ""])
+            })
             return ok()
         }
 

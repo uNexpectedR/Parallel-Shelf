@@ -277,6 +277,8 @@ Item {
             return
         if (s.indexOf("downloadCancel") >= 0)
             return
+        if (s.indexOf("parallel_shelf_core.renderPage") === 0)
+            return
         lastCallError = msg
     }
 
@@ -847,7 +849,7 @@ Item {
         if (job.kind === "file" && job.work && Catalog.extensionOf(job.work.filename) === "pdf"
                 && !Catalog.isPdf(jobBytes))
             return false
-        if (jobWant > 0 && jobBytes.length < jobWant) return false
+        if (!job.streamDone && jobWant > 0 && jobBytes.length < jobWant) return false
         return true
     }
 
@@ -1167,6 +1169,11 @@ Item {
             }
             var i
             for (i = 0; i < messages.length; i++) {
+                var hash = messages[i] && messages[i].messageHash ? String(messages[i].messageHash) : ""
+                if (hash) {
+                    if (seenMessages[hash]) continue
+                    rememberSeenMessage(hash)
+                }
                 var message = messages[i] && messages[i].message ? messages[i].message : messages[i]
                 applyDeliveryBody(message ? message.payload : "", message ? message.timestamp : 0)
             }
@@ -1747,7 +1754,7 @@ Item {
             return
         }
 
-        function beginDisk(path) {
+        function beginDisk(path, origin) {
             function openDisk(n) {
                 n = Number(n) || 0
                 // Miss (0) must not become 1 page: that hides Prev/Next
@@ -1758,7 +1765,7 @@ Item {
                 var stub = "%PDF-1.4\n"
                 var i
                 for (i = 0; i < n; i++) stub += "/Type/Page\n"
-                lastFetchFrom = "hold"
+                lastFetchFrom = origin || "hold"
                 fetchProgress = 1
                 log("fetch disk cid=" + work.cid + " path=" + path + " pages=" + n)
                 keepLastShare(work.cid, stub, path, isMine(work))
@@ -1781,41 +1788,50 @@ Item {
             retrieveFromStorage(work)
         }
 
-        var triedCoreDisk = false
+        var triedCoreHold = false
+        var triedCoreSource = false
 
-        function askCoreDisk() {
-            if (triedCoreDisk || !isMine(work) || !files || typeof files.caller !== "function") {
+        function askCoreSource() {
+            if (triedCoreSource || !isMine(work) || !files || typeof files.caller !== "function") {
                 beginStorage()
                 return
             }
-            triedCoreDisk = true
+            triedCoreSource = true
+            files.caller("parallel_shelf_core", "readSource", [work.cid], function (sr) {
+                if (!openingWork || openingWork.cid !== work.cid) return
+                var spath = Catalog.pathOf(sr && sr.value)
+                if (sr && sr.ok && spath && spath.charAt(0) === "/") {
+                    considerPath(spath, beginStorage, "source")
+                    return
+                }
+                beginStorage()
+            })
+        }
+
+        function askCoreHold() {
+            if (triedCoreHold || !isMine(work) || !files || typeof files.caller !== "function") {
+                askCoreSource()
+                return
+            }
+            triedCoreHold = true
             files.caller("parallel_shelf_core", "readHold", [work.cid], function (hr) {
                 if (!openingWork || openingWork.cid !== work.cid) return
                 var hpath = Catalog.pathOf(hr && hr.value)
                 if (hr && hr.ok && hpath && hpath.charAt(0) === "/") {
-                    considerPath(hpath, true)
+                    considerPath(hpath, askCoreSource, "hold")
                     return
                 }
-                files.caller("parallel_shelf_core", "readSource", [work.cid], function (sr) {
-                    if (!openingWork || openingWork.cid !== work.cid) return
-                    var spath = Catalog.pathOf(sr && sr.value)
-                    if (sr && sr.ok && spath && spath.charAt(0) === "/") {
-                        considerPath(spath, true)
-                        return
-                    }
-                    beginStorage()
-                })
+                askCoreSource()
             })
         }
 
-        function considerPath(path, fromCore) {
+        function considerPath(path, onMiss, origin) {
             if (!path || path.charAt(0) !== "/") {
-                if (fromCore) beginStorage()
-                else askCoreDisk()
+                onMiss()
                 return
             }
             if (!files || typeof files.probe !== "function") {
-                beginDisk(path)
+                beginDisk(path, origin)
                 return
             }
             files.probe(path, function (n) {
@@ -1827,43 +1843,45 @@ Item {
                         }, function (bytes) {
                             if (!openingWork || openingWork.cid !== work.cid) return
                             if (bytes && bytes.length) {
-                                lastFetchFrom = "hold"
+                                lastFetchFrom = origin || "hold"
                                 dropJob()
                                 openFromHold(work, bytes)
                                 next()
                                 return
                             }
-                            if (fromCore) beginStorage()
-                            else askCoreDisk()
+                            onMiss()
                         })
                         return
                     }
                     log("open miss local cid=" + work.cid + " path=" + path + " n=" + n)
-                    if (fromCore) beginStorage()
-                    else askCoreDisk()
+                    onMiss()
                     return
                 }
                 if (n > 1000)
-                    beginDisk(path)
+                    beginDisk(path, origin)
                 else {
                     log("open miss local cid=" + work.cid + " path=" + path + " n=" + n)
-                    if (fromCore) beginStorage()
-                    else askCoreDisk()
+                    onMiss()
                 }
             })
         }
 
         var filled = filledWork(work)
         var disk = ""
+        var diskOrigin = "hold"
         // Others never stream a catalog dest/source. Open is always
         // downloadToUrl of the CID into a core-owned dest on this machine.
         if (isMine(work)) {
-            disk = cardHold(filled) || cardSource(filled) || ""
+            disk = cardHold(filled) || ""
+            if (!disk) {
+                disk = cardSource(filled) || ""
+                if (disk) diskOrigin = "source"
+            }
         }
         if (disk)
-            considerPath(disk, false)
+            considerPath(disk, askCoreHold, diskOrigin)
         else if (isMine(work))
-            askCoreDisk()
+            askCoreHold()
         else
             beginStorage()
     }
@@ -2092,7 +2110,7 @@ Item {
             return
         }
         files.downloadDest(Catalog.saveName(work), function (dest) {
-            if (!dest || dest.charAt(0) !== "/" || Catalog.isGlobalTmp(dest)) {
+            if (!dest || dest.charAt(0) !== "/") {
                 fail("Could not write the file.")
                 return
             }
@@ -2170,6 +2188,10 @@ Item {
             function fromDest() {
                 destFor(work, function (stored) {
                     copyPath(stored, function () {
+                        if (!isMine(work)) {
+                            fromStorage()
+                            return
+                        }
                         takeBytes(work, function (bytes) {
                             if (Catalog.shareHit(bytes, work && work.size > 0 ? work.size : 0, work.filename)) {
                                 writeViaCache(bytes)
@@ -2189,13 +2211,13 @@ Item {
                     copyPath(Catalog.pathOf(r && r.value), fromDest)
                 })
             }
-            if (files && typeof files.caller === "function") {
+            if (isMine(work) && files && typeof files.caller === "function") {
                 files.caller("parallel_shelf_core", "readHold", [work.cid], function (r) {
                     copyPath(Catalog.pathOf(r && r.value), fromSource)
                 })
                 return
             }
-            fromSource()
+            fromDest()
         })
     }
 
@@ -2331,7 +2353,7 @@ Item {
         files.stat(started.path, function (n) {
             if (job !== started) return
             var want = jobWant || (started.work && started.work.size > 0 ? started.work.size : 0)
-            if (n > 0 && (want <= 0 || n >= want)) {
+            if (n > 0 && (started.streamDone || want <= 0 || n >= want)) {
                 if (destPdfReady(n)) {
                     finishJob(true, "")
                     return
@@ -2804,7 +2826,7 @@ Item {
                     : (Catalog.alreadyInitialized(why) ? Catalog.OFFLINE_BOOK : (readerWhy(why) || Catalog.OFFLINE_BOOK))
                 saveFailed(done.work, errMsg)
             }
-        } else if (ok && done.path && done.work && Catalog.extensionOf(done.work.filename) === "pdf") {
+        } else if (ok && !bytes.length && done.path && done.work && Catalog.extensionOf(done.work.filename) === "pdf") {
             clearRetryWork(done.cid)
             rememberDownloaded(done.cid)
             openFromDest(done.work, done.path)
@@ -2861,7 +2883,8 @@ Item {
                 || Catalog.isPdf(bytes))) {
             clearRetryWork(done.cid)
             rememberDownloaded(done.cid)
-            holdShared(done.work.cid, bytes)
+            if (isMine(done.work))
+                holdShared(done.work.cid, bytes)
             if (!lastFetchFrom)
                 lastFetchFrom = done.path ? "downloadToUrl" : "hold"
             bytesReady(done.work, bytes)

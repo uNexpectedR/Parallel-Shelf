@@ -155,6 +155,7 @@ function pdfPageCount(bytes) {
 
 function pdfPages(bytes) {
     var count = pdfPageCount(bytes)
+    if (count < 1 && isPdf(bytes)) count = 1
     var pages = []
     var i
     for (i = 0; i < count; i++) pages.push("")

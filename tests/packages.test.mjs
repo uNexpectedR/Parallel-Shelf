@@ -412,7 +412,7 @@ test("Open retrieves with downloadToUrl, Share uses uploadUrl like muster", () =
   assert.doesNotMatch(pdfPages, /Image retry/)
   assert.match(main, /function paintCover/)
   assert.match(main, /function pathFor/)
-  assert.match(bookcase, /String\(coverSrc \|\| coverRel \|\| ""\)/)
+  assert.match(bookcase, /String\(coverSrc \|\| \(coverArt\.useSandboxImages \? "" : coverRel\) \|\| ""\)/)
   assert.doesNotMatch(main, /if \(!source \|\| source\.indexOf\("page-"\)/)
   assert.doesNotMatch(main, /pageProof/)
   assert.doesNotMatch(pdfPages, /source: "file:/)

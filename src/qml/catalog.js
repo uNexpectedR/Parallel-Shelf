@@ -705,6 +705,15 @@ function isText(filename) {
 // A module call answers with { success, value, error }, with a bare true or
 // false, or with a bare value. This turns all three into { ok, value, error }.
 function readResult(payload) {
+    var r = readResultOnce(payload)
+    // Basecamp 0.4.1 hands parallel_shelf_core's reply() JSON back as the
+    // value, in or out of an envelope: peel it, or every core path reads as
+    // '{"error":…}' and holds, Open and page pictures all fail.
+    var inner = r.ok ? coreReply(r.value) : null
+    return inner || r
+}
+
+function readResultOnce(payload) {
     if (payload === null || payload === undefined) return { ok: false, value: null, error: "no answer" }
     var text = payload
     if (typeof payload !== "string") {
@@ -721,18 +730,11 @@ function readResult(payload) {
         return { ok: text.length > 0, value: text, error: text.length ? "" : "no answer" }
     }
     if (parsed && typeof parsed === "object" && (typeof parsed.success === "boolean" || parsed.error)) {
-        var outer = {
+        return {
             ok: parsed.success === true,
             value: parsed.value !== undefined ? parsed.value : null,
             error: parsed.error ? String(parsed.error) : ""
         }
-        // Basecamp 0.4.1 wraps the core's own reply (a JSON string with
-        // success/value/error, parallel_shelf_core_impl.cpp reply()) in its
-        // envelope: peel that second layer, or every core path reads as
-        // '{"error":…}' and Open, holds and page pictures all fail.
-        var inner = coreReply(outer.value)
-        if (outer.ok && inner) return inner
-        return outer
     }
     if (parsed === false) return { ok: false, value: false, error: "" }
     return { ok: true, value: parsed, error: "" }

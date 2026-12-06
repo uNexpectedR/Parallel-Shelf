@@ -482,6 +482,9 @@ test("module answers come in three shapes", () => {
        { ok: true, value: "/a/hold.bin", error: "" })
   same(c.readResult({ success: true, value: '{"error":"pdftoppm could not be run.","success":false,"value":null}' }),
        { ok: false, value: null, error: "pdftoppm could not be run." })
+  // the core reply JSON-quoted as a bare string
+  same(c.readResult(JSON.stringify('{"error":"","success":true,"value":"/a/hold.bin"}')),
+       { ok: true, value: "/a/hold.bin", error: "" })
   // a JSON value without the core shape stays as it is
   same(c.readResult({ success: true, value: '{"requestId":"x","messages":[]}' }),
        { ok: true, value: '{"requestId":"x","messages":[]}', error: "" })

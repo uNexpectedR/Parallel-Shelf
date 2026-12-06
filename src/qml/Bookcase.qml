@@ -410,6 +410,7 @@ Item {
                                 coverArt.coverTries++
                                 coverArt.coverSrc = ""
                                 Qt.callLater(function () {
+                                    if (!coverArt) return
                                     if (coverArt.coverRel === name
                                             && coverArt.coverTries <= coverArt.maxCoverTries
                                             && coverArt.status !== Image.Ready)

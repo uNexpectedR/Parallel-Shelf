@@ -276,7 +276,7 @@ test("Open retrieves with downloadToUrl, Share uses uploadUrl like muster", () =
   assert.match(rootFlake, /-path '\*\/bin\/pdftoppm'/)
   assert.doesNotMatch(pageRender, /return QStringLiteral\("data:image\/png;base64,/)
   assert.doesNotMatch(pageRender, /parallelShelfViewDir/)
-  assert.match(pageRender, /parallelShelfIsViewPngDest/)
+  assert.match(pageRender, /parallelShelfAllowViewPngWrite/)
   assert.doesNotMatch(pageRender, /plugins\/parallel_shelf\/qml/)
   assert.doesNotMatch(pageRender, /XDG_DATA_HOME/)
   assert.match(main, /page-/)

@@ -16,6 +16,7 @@ public:
     Q_INVOKABLE bool writePiece(const QString &path, int offset, const QString &piece) const;
     Q_INVOKABLE QString mkdir(const QString &path) const;
     Q_INVOKABLE QString fetchDest(const QString &id, const QString &ext) const;
+    Q_INVOKABLE QString downloadDest(const QString &filename) const;
     Q_INVOKABLE QString holdFile(const QString &cid) const;
     Q_INVOKABLE bool writeHold(const QString &cid, const QString &path) const;
     Q_INVOKABLE QString readHold(const QString &cid) const;
@@ -26,5 +27,6 @@ public:
     Q_INVOKABLE bool rememberSource(const QString &cid, const QString &path) const;
     Q_INVOKABLE QString readSource(const QString &cid) const;
     Q_INVOKABLE bool copyFile(const QString &src, const QString &dest) const;
-    Q_INVOKABLE QString renderPage(const QString &cid, int page, int width) const;
+    Q_INVOKABLE QString renderPage(const QString &cid, int page, int width,
+                                   const QString &dest = QString()) const;
 };

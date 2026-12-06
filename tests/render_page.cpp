@@ -9,22 +9,94 @@
 #include <QImage>
 #include <QRgb>
 #include <QString>
+#include <QTemporaryDir>
 #include <cstdio>
+
+static QByteArray makeMinimalValidPdf()
+{
+    const QByteArray stream("0 0 0 rg 50 50 400 400 re f\n");
+    QByteArray out("%PDF-1.4\n");
+    QList<int> offsets;
+    offsets << 0;
+    auto addObj = [&](const QByteArray &body) {
+        offsets << out.size();
+        out += QByteArray::number(offsets.size() - 1) + " 0 obj\n" + body + "\nendobj\n";
+    };
+    addObj("<< /Type /Catalog /Pages 2 0 R >>");
+    addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>");
+    addObj("<< /Length " + QByteArray::number(stream.size()) + " >>\nstream\n" + stream + "endstream");
+    const int xrefPos = out.size();
+    out += "xref\n0 " + QByteArray::number(offsets.size()) + "\n";
+    out += "0000000000 65535 f \n";
+    for (int i = 1; i < offsets.size(); ++i) {
+        QByteArray off = QByteArray::number(offsets.at(i));
+        while (off.size() < 10)
+            off.prepend('0');
+        out += off + " 00000 n \n";
+    }
+    out += "trailer\n<< /Size " + QByteArray::number(offsets.size())
+        + " /Root 1 0 R >>\nstartxref\n" + QByteArray::number(xrefPos) + "\n%%EOF\n";
+    return out;
+}
 
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
-    const QString pdf = argc > 1
-        ? QString::fromLocal8Bit(argv[1])
-        : QStringLiteral("/cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/internal/farewell-to-westphalia-foss-edition.pdf");
-    const QString cid = QStringLiteral("zDvRenderPage48");
+    app.setOrganizationName(QStringLiteral("parallel-shelf-tests"));
+    app.setApplicationName(QStringLiteral("parallel-shelf-tests"));
+
+    QTemporaryDir tmpHome;
+    if (!tmpHome.isValid()) {
+        std::fprintf(stderr, "RENDER_FAIL could not create temporary HOME\n");
+        return 1;
+    }
+    qputenv("HOME", tmpHome.path().toLocal8Bit());
+    qunsetenv("XDG_CACHE_HOME");
+    qunsetenv("XDG_DATA_HOME");
+
+    const QString home = QFileInfo(tmpHome.path()).canonicalFilePath();
+    const QString pdf = home + QStringLiteral("/Documents/sample.pdf");
+    QDir().mkpath(QFileInfo(pdf).absolutePath());
+
+    int pageToRender = 0;
+    bool copiedReal = false;
+    if (argc > 1) {
+        const QString argPdf = QString::fromLocal8Bit(argv[1]);
+        QFile in(argPdf);
+        if (in.open(QIODevice::ReadOnly)) {
+            const QByteArray bytes = in.readAll();
+            in.close();
+            if (bytes.startsWith("%PDF-") && bytes.contains("%%EOF")) {
+                QFile out(pdf);
+                if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                        && out.write(bytes) == bytes.size()) {
+                    out.close();
+                    copiedReal = true;
+                    pageToRender = bytes.count("/Type /Page") > 12 || bytes.count("/Type/Page") > 12 ? 11 : 0;
+                }
+            }
+        }
+    }
+    if (!copiedReal) {
+        const QByteArray minimal = makeMinimalValidPdf();
+        QFile out(pdf);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                || out.write(minimal) != minimal.size()) {
+            std::fprintf(stderr, "RENDER_FAIL write minimal PDF\n");
+            return 1;
+        }
+        out.close();
+    }
+
+    const QString cid = QStringLiteral("zDvRenderPage48-%1").arg(QCoreApplication::applicationPid());
     if (!parallelShelfWriteHold(cid, pdf)) {
         std::fprintf(stderr, "RENDER_FAIL writeHold\n");
         return 1;
     }
 
     {
-        const QString root = QStringLiteral("/tmp/parallel-shelf-tests/mac-unpack");
+        const QString root = home + QStringLiteral("/mac-unpack");
         QDir().mkpath(root + QStringLiteral("/variants/darwin-arm64/bin"));
         QFile plug(root + QStringLiteral("/variants/darwin-arm64/parallel_shelf_core_plugin.dylib"));
         if (!plug.open(QIODevice::WriteOnly) || plug.write("dylib") < 1) {
@@ -93,7 +165,7 @@ int main(int argc, char **argv)
     qputenv("PARALLEL_SHELF_NO_PDFTOPPM", QByteArray());
     qunsetenv("PARALLEL_SHELF_NO_PDFTOPPM");
 
-    const QString path = parallelShelfRenderPage(cid, 11, 800);
+    const QString path = parallelShelfRenderPage(cid, pageToRender, 800);
     if (path.isEmpty() || path.at(0) != QLatin1Char('/')
             || !path.endsWith(QLatin1String(".png"))
             || path.startsWith(QLatin1String("data:"))) {
@@ -111,8 +183,7 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "RENDER_FAIL png bytes=%d\n", int(png.size()));
         return 1;
     }
-    const QString out = QStringLiteral("/tmp/parallel-shelf-tests/page-11.png");
-    QDir().mkpath(QFileInfo(out).absolutePath());
+    const QString out = home + QStringLiteral("/page-rendered.png");
     QFile copy(out);
     if (!copy.open(QIODevice::WriteOnly) || copy.write(png) != png.size()) {
         std::fprintf(stderr, "RENDER_FAIL write %s\n", qPrintable(out));
@@ -132,17 +203,21 @@ int main(int argc, char **argv)
             ? double(ink) / double(img.width() * img.height()) : 0;
     std::printf("RENDER_OK path=%s %dx%d ink=%d ratio=%.4f renderer=pdftoppm\n",
                 qPrintable(out), img.width(), img.height(), ink, ratio);
-    if (img.width() < 200 || img.height() < 200 || ink < 4000 || ratio < 0.01)
+    if (img.width() < 200 || img.height() < 200 || ink < 4000 || ratio < 0.01) {
+        QFile::remove(path);
         return 1;
+    }
 
     qputenv("PARALLEL_SHELF_NO_PDFTOPPM", "1");
-    const QString cached = parallelShelfRenderPage(cid, 11, 800);
+    const QString cached = parallelShelfRenderPage(cid, pageToRender, 800);
     if (cached != path) {
         std::fprintf(stderr, "CACHE_FAIL got=%s want=%s\n",
                      qPrintable(cached.left(80)), qPrintable(path.left(80)));
+        QFile::remove(path);
         return 1;
     }
     std::printf("CACHE_OK Open is a local read of %s\n", qPrintable(path));
     qunsetenv("PARALLEL_SHELF_NO_PDFTOPPM");
+    QFile::remove(path);
     return 0;
 }

@@ -132,6 +132,7 @@ Item {
     property string sharePullBytes: ""
     property var sharePullFinish: null
     property var byCid: ({})
+    property var destById: ({})
     readonly property string shelfEpoch: "1.0.0"
     property var openingWork: null
     property var pendingUpload: null
@@ -1079,7 +1080,28 @@ Item {
         return ""
     }
 
+    function destKey(work) {
+        if (!work) return ""
+        return Catalog.safeId(work.id) || Catalog.cleanText(work.cid, 200) || ""
+    }
+
+    function rememberDest(work, path) {
+        var key = destKey(work)
+        path = Catalog.pathOf(path)
+        if (!key || !path || path.charAt(0) !== "/") return
+        var next = {}
+        var k
+        for (k in destById) next[k] = destById[k]
+        next[key] = path
+        destById = next
+    }
+
     function destPath(work) {
+        var key = destKey(work)
+        if (key && destById[key])
+            return destById[key]
+        if (files && typeof files.caller === "function")
+            return ""
         return Catalog.destPath(work, destRoot())
     }
 
@@ -1382,46 +1404,67 @@ Item {
             return
         }
         if (work.kind === "audiobook") {
-            var audioDest = destPath(work)
-            if (audioDest && audioDest.charAt(0) === "/" && !Catalog.isGlobalTmp(audioDest)
-                    && files && typeof files.writeAll === "function") {
-                files.ensureDir(audioDest, function () {
-                    files.writeAll(audioDest, bytes, function (ok) {
-                        if (ok) fileReady(work, audioDest)
-                        else fetchFailed(work, Catalog.CHOOSE_AGAIN)
+            destFor(work, function (audioDest) {
+                if (audioDest && audioDest.charAt(0) === "/" && !Catalog.isGlobalTmp(audioDest)
+                        && files && typeof files.writeAll === "function") {
+                    files.ensureDir(audioDest, function () {
+                        files.writeAll(audioDest, bytes, function (ok) {
+                            if (ok) fileReady(work, audioDest)
+                            else fetchFailed(work, Catalog.CHOOSE_AGAIN)
+                        })
                     })
-                })
-                return
-            }
-            fetchFailed(work, Catalog.CHOOSE_AGAIN)
+                    return
+                }
+                fetchFailed(work, Catalog.CHOOSE_AGAIN)
+            })
             return
         }
         bytesReady(work, bytes)
         // Count stubs and Storage dest PDFs must not be overwritten.
         if (lastFetchFrom === "downloadToUrl" || lastFetchFrom === "hold")
             return
-        var dest = destPath(work)
-        if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)
-                && files && typeof files.writeAll === "function") {
-            files.ensureDir(dest, function () {
-                files.writeAll(dest, bytes, function (ok) {
-                    if (ok) fileReady(work, dest)
+        destFor(work, function (dest) {
+            if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)
+                    && files && typeof files.writeAll === "function") {
+                files.ensureDir(dest, function () {
+                    files.writeAll(dest, bytes, function (ok) {
+                        if (ok) fileReady(work, dest)
+                    })
                 })
-            })
-        }
+            }
+        })
     }
 
     function destFor(work, done) {
         if (typeof done !== "function") return
-        // Dest is always on THIS machine (destRoot from StandardPaths or
-        // this install's QML path). Never a catalog source/holdPath,
-        // never another install's home.
+        var key = destKey(work)
+        if (key && destById[key]) {
+            log("destFor cid=" + (work && work.cid) + " dest=" + destById[key])
+            done(destById[key])
+            return
+        }
+        // Ask parallel_shelf_core for a path inside its own app folder instead
+        // of building a view-local StandardPaths path under ~/Library.
+        if (files && typeof files.fetchDest === "function" && typeof files.caller === "function") {
+            var id = Catalog.safeId(work && work.id) || "book"
+            var ext = Catalog.extensionOf(work && work.filename) || "pdf"
+            files.fetchDest(id, ext, function (dest) {
+                log("destFor cid=" + (work && work.cid) + " dest=" + dest)
+                if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)) {
+                    rememberDest(work, dest)
+                    done(dest)
+                    return
+                }
+                done("")
+            })
+            return
+        }
         var root = destRoot()
-        var dest = Catalog.destPath(work, root)
-        log("destFor cid=" + (work && work.cid) + " dest=" + dest)
-        if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)
-                && root && dest.indexOf(root + "/") === 0)
-            done(dest)
+        var fallback = Catalog.destPath(work, root)
+        log("destFor cid=" + (work && work.cid) + " dest=" + fallback)
+        if (fallback && fallback.charAt(0) === "/" && !Catalog.isGlobalTmp(fallback)
+                && root && fallback.indexOf(root + "/") === 0)
+            done(fallback)
         else
             done("")
     }
@@ -1520,9 +1563,37 @@ Item {
             retrieveFromStorage(work)
         }
 
-        function considerPath(path) {
-            if (!path || path.charAt(0) !== "/") {
+        var triedCoreDisk = false
+
+        function askCoreDisk() {
+            if (triedCoreDisk || !isMine(work) || !files || typeof files.caller !== "function") {
                 beginStorage()
+                return
+            }
+            triedCoreDisk = true
+            files.caller("parallel_shelf_core", "readHold", [work.cid], function (hr) {
+                if (!openingWork || openingWork.cid !== work.cid) return
+                var hpath = Catalog.pathOf(hr && hr.value)
+                if (hr && hr.ok && hpath && hpath.charAt(0) === "/") {
+                    considerPath(hpath, true)
+                    return
+                }
+                files.caller("parallel_shelf_core", "readSource", [work.cid], function (sr) {
+                    if (!openingWork || openingWork.cid !== work.cid) return
+                    var spath = Catalog.pathOf(sr && sr.value)
+                    if (sr && sr.ok && spath && spath.charAt(0) === "/") {
+                        considerPath(spath, true)
+                        return
+                    }
+                    beginStorage()
+                })
+            })
+        }
+
+        function considerPath(path, fromCore) {
+            if (!path || path.charAt(0) !== "/") {
+                if (fromCore) beginStorage()
+                else askCoreDisk()
                 return
             }
             if (!files || typeof files.probe !== "function") {
@@ -1531,11 +1602,35 @@ Item {
             }
             files.probe(path, function (n) {
                 if (!openingWork || openingWork.cid !== work.cid) return
+                if (Catalog.isText(work.filename)) {
+                    if (n > 0 && typeof files.readAll === "function") {
+                        files.readAll(path, 0, function (p) {
+                            if (p > fetchProgress && p < 1) fetchProgress = p
+                        }, function (bytes) {
+                            if (!openingWork || openingWork.cid !== work.cid) return
+                            if (bytes && bytes.length) {
+                                lastFetchFrom = "hold"
+                                dropJob()
+                                openFromHold(work, bytes)
+                                next()
+                                return
+                            }
+                            if (fromCore) beginStorage()
+                            else askCoreDisk()
+                        })
+                        return
+                    }
+                    log("open miss local cid=" + work.cid + " path=" + path + " n=" + n)
+                    if (fromCore) beginStorage()
+                    else askCoreDisk()
+                    return
+                }
                 if (n > 1000)
                     beginDisk(path)
                 else {
                     log("open miss local cid=" + work.cid + " path=" + path + " n=" + n)
-                    beginStorage()
+                    if (fromCore) beginStorage()
+                    else askCoreDisk()
                 }
             })
         }
@@ -1543,14 +1638,14 @@ Item {
         var filled = filledWork(work)
         var disk = ""
         // Others never stream a catalog dest/source. Open is always
-        // downloadToUrl of the CID into a dest on this machine.
+        // downloadToUrl of the CID into a core-owned dest on this machine.
         if (isMine(work)) {
             disk = cardHold(filled) || cardSource(filled) || ""
-            if (!disk && files && typeof files.holdPath === "function")
-                disk = files.holdPath(work.cid)
         }
         if (disk)
-            considerPath(disk)
+            considerPath(disk, false)
+        else if (isMine(work))
+            askCoreDisk()
         else
             beginStorage()
     }
@@ -1759,15 +1854,13 @@ Item {
         }, onProgress)
     }
 
+    // Saves a copy into ~/Downloads/Parallel Shelf/<name> (auto-creating the
+    // folder and appending " (2)" etc. so existing files are never overwritten).
     function saveCopy(work, dir) {
-        var folder = Catalog.pathOf(dir)
-        if (!folder || folder.charAt(0) !== "/" || Catalog.isGlobalTmp(folder)) {
-            saveFailed(work, "Choose a folder on this computer.")
+        if (!work) {
+            saveFailed(work, "Could not write the file.")
             return
         }
-        if (folder.length > 1 && folder.charAt(folder.length - 1) === "/")
-            folder = folder.substring(0, folder.length - 1)
-        var dest = folder + "/" + Catalog.saveName(work)
         saveBusy = true
         saveProgress = 0.03
         function fail(why) {
@@ -1776,110 +1869,116 @@ Item {
             saveProgress = 0
             saveFailed(work, why)
         }
-        function finishOk() {
-            saveBusy = false
-            saveProgress = 1
-            saveReady(work, dest)
+        if (!files || typeof files.downloadDest !== "function") {
+            fail("Could not write the file.")
+            return
         }
-        function write(bytes) {
-            if (!files || typeof files.writeAll !== "function") {
+        files.downloadDest(Catalog.saveName(work), function (dest) {
+            if (!dest || dest.charAt(0) !== "/" || Catalog.isGlobalTmp(dest)) {
                 fail("Could not write the file.")
                 return
             }
-            files.ensureDir(dest, function () {
-                files.writeAll(dest, bytes, function (ok) {
-                    if (ok) {
-                        finishOk()
-                        return
-                    }
-                    if (typeof files.putFile === "function") {
-                        files.putFile(dest, bytes, function (put) {
-                            if (put) finishOk()
-                            else openHoldInstead("Could not write the file.")
-                        })
-                        return
-                    }
-                    openHoldInstead("Could not write the file.")
-                }, function (p) { saveProgress = p })
-            })
-        }
-        function openHoldInstead(why) {
-            takeBytes(work, function (bytes) {
-                if (Catalog.shareHit(bytes, work && work.size > 0 ? work.size : 0, work.filename)) {
-                    saveBusy = false
-                    saveProgress = 1
-                    openFromHold(work, bytes)
-                    saveFailed(work, why)
-                    return
-                }
-                fail(why)
-            })
-        }
-        function copyPath(path, next) {
-            if (!path || !files || typeof files.copyFile !== "function") {
-                next()
-                return
+            function finishOk() {
+                saveBusy = false
+                saveProgress = 1
+                saveReady(work, dest)
             }
-            files.copyFile(path, dest, function (ok) {
-                if (!ok) {
+            function copyPath(path, next) {
+                if (!path || !files || typeof files.copyFile !== "function") {
                     next()
                     return
                 }
-                var n = files.fileSize(dest)
-                var want = work && work.size > 0 ? work.size : 0
-                if (want > 0 && !(n >= want)) {
-                    next()
-                    return
-                }
-                finishOk()
-            })
-        }
-        function fromStorage() {
-            if (!work || !work.cid) {
-                fail(isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
-                return
-            }
-            if (storageState !== "running") {
-                fail(storageState === "starting"
-                     ? "Logos Storage is still starting. Try again in a moment."
-                     : "Logos Storage is not running, so this file cannot be downloaded.")
-                return
-            }
-            if (files && typeof files.ensureDir === "function") {
-                try { files.ensureDir(dest, function () {}) } catch (e) {}
-            }
-            saveAfter = { work: work, dest: dest }
-            queueSaveFetch(work, dest)
-        }
-        function fromDest() {
-            destFor(work, function (stored) {
-                copyPath(stored, function () {
-                    takeBytes(work, function (bytes) {
-                        if (Catalog.shareHit(bytes, work && work.size > 0 ? work.size : 0, work.filename)) {
-                            write(bytes)
-                            return
-                        }
-                        fromStorage()
-                    }, function (p) { saveProgress = Math.min(0.45, p * 0.45) })
+                files.copyFile(path, dest, function (ok) {
+                    if (!ok) {
+                        next()
+                        return
+                    }
+                    var n = files.fileSize(dest)
+                    var want = work && work.size > 0 ? work.size : 0
+                    if (want > 0 && !(n >= want)) {
+                        next()
+                        return
+                    }
+                    finishOk()
                 })
-            })
-        }
-        function fromSource() {
-            if (!files || typeof files.caller !== "function") {
-                fromDest()
+            }
+            function writeViaCache(bytes) {
+                if (!files || typeof files.writeAll !== "function") {
+                    fail("Could not write the file.")
+                    return
+                }
+                destFor(work, function (stagePath) {
+                    if (!stagePath) {
+                        fail("Could not write the file.")
+                        return
+                    }
+                    files.ensureDir(stagePath, function () {
+                        files.writeAll(stagePath, bytes, function (ok) {
+                            if (!ok) {
+                                fail("Could not write the file.")
+                                return
+                            }
+                            files.copyFile(stagePath, dest, function (copied) {
+                                if (copied) finishOk()
+                                else fail("Could not write the file.")
+                            })
+                        }, function (p) { saveProgress = Math.min(0.9, p * 0.9) })
+                    })
+                })
+            }
+            function fromStorage() {
+                if (!work || !work.cid) {
+                    fail(isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
+                    return
+                }
+                if (storageState !== "running") {
+                    fail(storageState === "starting"
+                         ? "Logos Storage is still starting. Try again in a moment."
+                         : "Logos Storage is not running, so this file cannot be downloaded.")
+                    return
+                }
+                destFor(work, function (stagePath) {
+                    if (!stagePath || stagePath.charAt(0) !== "/" || Catalog.isGlobalTmp(stagePath)) {
+                        fail("Could not write the file.")
+                        return
+                    }
+                    if (files && typeof files.ensureDir === "function") {
+                        try { files.ensureDir(stagePath, function () {}) } catch (e) {}
+                    }
+                    saveAfter = { work: work, dest: dest, stage: stagePath }
+                    queueSaveFetch(work, stagePath)
+                })
+            }
+            function fromDest() {
+                destFor(work, function (stored) {
+                    copyPath(stored, function () {
+                        takeBytes(work, function (bytes) {
+                            if (Catalog.shareHit(bytes, work && work.size > 0 ? work.size : 0, work.filename)) {
+                                writeViaCache(bytes)
+                                return
+                            }
+                            fromStorage()
+                        }, function (p) { saveProgress = Math.min(0.45, p * 0.45) })
+                    })
+                })
+            }
+            function fromSource() {
+                if (!files || typeof files.caller !== "function") {
+                    fromDest()
+                    return
+                }
+                files.caller("parallel_shelf_core", "readSource", [work.cid], function (r) {
+                    copyPath(Catalog.pathOf(r && r.value), fromDest)
+                })
+            }
+            if (files && typeof files.caller === "function") {
+                files.caller("parallel_shelf_core", "readHold", [work.cid], function (r) {
+                    copyPath(Catalog.pathOf(r && r.value), fromSource)
+                })
                 return
             }
-            files.caller("parallel_shelf_core", "readSource", [work.cid], function (r) {
-                copyPath(Catalog.pathOf(r && r.value), fromDest)
-            })
-        }
-        if (files && typeof files.caller === "function") {
-            files.caller("parallel_shelf_core", "readHold", [work.cid], function (r) {
-                copyPath(Catalog.pathOf(r && r.value), fromSource)
-            })
-            return
-        }
-        fromSource()
+            fromSource()
+        })
     }
 
     function openFromDest(work, dest) {
@@ -1939,8 +2038,8 @@ Item {
             files.probe(dest, function (n) {
                 if (!openingWork || openingWork.cid !== work.cid) return
                 // Others always downloadToUrl the CID. Mine opens a dest
-                // on this machine even when core fileSize is -1.
-                if (isMine(work)) {
+                // already cached on this machine when present.
+                if (isMine(work) && n > 1000) {
                     log("open dest already cid=" + work.cid + " n=" + n)
                     openFromDest(work, dest)
                     return
@@ -2454,15 +2553,31 @@ Item {
                 }
             }
         } else if (done.kind === "save") {
-            var targetDest = (saveAfter && saveAfter.dest) ? saveAfter.dest : done.path
+            var targetDest = (saveAfter && saveAfter.dest) ? saveAfter.dest : ""
             saveAfter = null
-            saveBusy = false
             if (ok) {
-                saveProgress = 1
                 clearRetryWork(done.cid)
                 rememberDownloaded(done.cid)
-                saveReady(done.work, targetDest)
+                if (targetDest && done.path && targetDest !== done.path
+                        && files && typeof files.copyFile === "function") {
+                    files.copyFile(done.path, targetDest, function (copied) {
+                        saveBusy = false
+                        if (copied) {
+                            saveProgress = 1
+                            saveReady(done.work, targetDest)
+                        } else {
+                            saveProgress = 0
+                            saveFailed(done.work, "Could not write the file.")
+                        }
+                        next()
+                    })
+                    return
+                }
+                saveBusy = false
+                saveProgress = 1
+                saveReady(done.work, targetDest || done.path)
             } else {
+                saveBusy = false
                 saveProgress = 0
                 if (done.work && !isMine(done.work))
                     scheduleRetryWork(done.work)
@@ -2499,16 +2614,16 @@ Item {
                 saveProgress = 0
                 if (done.work && !isMine(done.work)) scheduleRetryWork(done.work)
                 saveFailed(done.work, Catalog.OFFLINE_BOOK)
-            } else if (files && typeof files.writeAll === "function") {
+            } else if (done.path && files && typeof files.copyFile === "function") {
                 clearRetryWork(done.cid)
                 rememberDownloaded(done.cid)
-                files.writeAll(dest, bytes, function (wrote) {
+                files.copyFile(done.path, dest, function (copied) {
                     saveBusy = false
-                    saveProgress = wrote ? 1 : 0
-                    if (wrote) saveReady(done.work, dest)
+                    saveProgress = copied ? 1 : 0
+                    if (copied) saveReady(done.work, dest)
                     else saveFailed(done.work, "Could not write the file.")
                     next()
-                }, function (p) { saveProgress = 0.5 + p * 0.5 })
+                })
                 return
             } else {
                 saveBusy = false

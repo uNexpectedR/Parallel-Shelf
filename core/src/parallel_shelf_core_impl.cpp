@@ -49,6 +49,14 @@ std::string ParallelShelfCoreImpl::fetchDest(const std::string& id, const std::s
     return reply(true, QJsonValue(dest), QString());
 }
 
+std::string ParallelShelfCoreImpl::downloadDest(const std::string& filename)
+{
+    const QString dest = parallelShelfUniqueDownloadPath(QString::fromStdString(filename));
+    if (dest.isEmpty() || dest.at(0) != QLatin1Char('/') || !parallelShelfAllowDownloadWrite(dest))
+        return reply(false, QJsonValue(), QStringLiteral("Could not write the file."));
+    return reply(true, QJsonValue(dest), QString());
+}
+
 std::string ParallelShelfCoreImpl::fileSize(const std::string& path)
 {
     const QString qpath = QString::fromStdString(path);
@@ -203,7 +211,10 @@ std::string ParallelShelfCoreImpl::copyFile(const std::string& src, const std::s
 {
     const QString from = QString::fromStdString(src);
     const QString to = QString::fromStdString(dest);
-    if (!parallelShelfAllowDiskRead(from) || !parallelShelfAllowDiskWrite(to))
+    const bool destAllowed = parallelShelfAllowDiskWrite(to)
+        || parallelShelfAllowDownloadWrite(to)
+        || parallelShelfAllowViewPngWrite(to);
+    if (!parallelShelfAllowDiskRead(from) || !destAllowed)
         return reply(false, QJsonValue(), QStringLiteral("Could not copy the file."));
     if (!parallelShelfCopyFile(from, to))
         return reply(false, QJsonValue(), QStringLiteral("Could not copy the file."));
@@ -215,7 +226,10 @@ std::string ParallelShelfCoreImpl::renderPage(const std::string& cid, int64_t pa
 {
     const QString qcid = QString::fromStdString(cid);
     const QString qdest = QString::fromStdString(dest);
-    if (!qdest.trimmed().isEmpty() && !parallelShelfAllowDiskWrite(qdest))
+    if (!qdest.trimmed().isEmpty()
+            && !parallelShelfAllowDiskWrite(qdest)
+            && !parallelShelfAllowViewPngWrite(qdest)
+            && !(parallelShelfIsViewPngPath(qdest) && parallelShelfPngReady(qdest)))
         return reply(false, QJsonValue(), QStringLiteral("pdftoppm could not be run."));
     const QString path = parallelShelfRenderPage(qcid, int(page), int(width), qdest);
     if (path.isEmpty() || path.at(0) != QLatin1Char('/')

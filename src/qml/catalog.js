@@ -86,12 +86,12 @@ function safeId(raw) {
     return String(raw === null || raw === undefined ? "" : raw).toLowerCase().replace(/[^a-z0-9-]/g, "").substring(0, 48)
 }
 
-// Filename only: <id>.<ext> under AppData/parallel-shelf/. The directory
-// is StandardPaths.AppDataLocation in the view, not core fetchDest.
+// Filename only: <id>.<ext>. The directory is owned by parallel_shelf_core
+// (fetchDest).
 function destFileName(work) {
     var id = safeId(work && work.id) || "book"
     var ext = extensionOf(work && work.filename)
-    if (AUDIO_EXT.indexOf(ext) < 0 && ext !== "pdf") ext = "pdf"
+    if (AUDIO_EXT.indexOf(ext) < 0 && BOOK_EXT.indexOf(ext) < 0) ext = "pdf"
     return id + "." + ext
 }
 

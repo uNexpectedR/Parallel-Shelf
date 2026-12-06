@@ -17,6 +17,7 @@ logos_module(
     SOURCES
         src/parallel_shelf_core_impl.h
         src/parallel_shelf_core_impl.cpp
+        src/path_guard.h
         src/file_read.h
         src/page_render.h
     INCLUDE_DIRS src

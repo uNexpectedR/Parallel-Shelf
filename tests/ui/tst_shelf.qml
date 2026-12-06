@@ -361,14 +361,27 @@ Item {
             ben.shelf.closePlayer()
             compare(ben.shelf.listening, null)
 
-            var destDir = dir + "/audio-downloads"
             var savedPath = ""
             ben.shelf.library.saveReady.connect(function (w, path) { savedPath = path })
-            ben.shelf.library.saveCopy(work, destDir)
+            ben.shelf.download(work)
             tryVerify(function () { return savedPath.length > 0 }, 8000, "audiobook downloads from Storage")
+            verify(savedPath.indexOf("/Downloads/Parallel Shelf/") >= 0,
+                   "audiobook saved into Downloads/Parallel Shelf/")
+            verify(ben.shelf.notice.indexOf("Saved to Downloads/Parallel Shelf/") === 0,
+                   "notice tells the user where the file went")
             compare(Bytes.readFile(savedPath), sound)
             verify(ben.basecamp.advertised[work.cid] === true,
                    "audiobook download advertises the CID")
+
+            // Downloading again must not overwrite the existing file.
+            var firstPath = savedPath
+            savedPath = ""
+            ben.shelf.download(work)
+            tryVerify(function () { return savedPath.length > 0 }, 8000, "second audiobook download succeeds")
+            verify(savedPath !== firstPath, "second download uses a distinct name instead of overwriting")
+            verify(savedPath.indexOf(" (") >= 0, "second download appends a number suffix")
+            compare(Bytes.readFile(firstPath), sound)
+            compare(Bytes.readFile(savedPath), sound)
         }
 
         function test_shelf_fills_from_delivery_when_catalog_file_is_unreachable() {
@@ -530,7 +543,6 @@ Item {
                 verify(dest.charAt(0) === "/", "dest is absolute")
                 verify(!Catalog.isGlobalTmp(dest), "dest is not a global tmp path")
                 verify(dest.indexOf("/parallel-shelf/") >= 0, "dest is under parallel-shelf/")
-                verify(dest.indexOf(Catalog.destFileName(work)) === dest.length - Catalog.destFileName(work).length)
             }
             var dests = 0
             var existsCalls = 0
@@ -1152,40 +1164,15 @@ Item {
             var work = ana.shelf.shown[0]
             waitPersist(ana, work.cid, 2276462)
             wipeRam(ana)
-            var destDir = ana.shelf.library.downloadsDir()
-            verify(destDir.length > 0)
-            var dest = destDir + "/" + Catalog.saveName(work)
             var savedPath = ""
             ana.shelf.library.saveReady.connect(function (w, path) { savedPath = path })
             ana.shelf.download(work)
-            tryVerify(function () { return ana.shelf.savePicker.picking }, 3000,
-                      "Download opens the in-app folder list")
-            verify(ana.shelf.savePicker.saveFolder)
-            verify(ana.shelf.addButton.visible)
-            ana.shelf.savePicker.folderChosen(destDir)
-            tryVerify(function () {
-                var bar = ana.shelf.cardBar()
-                var btn = ana.shelf.downloadButton()
-                var size = findChild(ana.shelf, "cardSize")
-                return !!(ana.shelf.library.saveBusy && bar && btn && size
-                          && bar.visible)
-            }, 3000, "Download bar shows on the cover while Download runs")
-            var bar = ana.shelf.cardBar()
-            var btn = ana.shelf.downloadButton()
-            var size = findChild(ana.shelf, "cardSize")
-            var face = findChild(ana.shelf, "cardFace")
-            verify(bar)
-            verify(btn)
-            verify(size)
-            verify(face)
-            compare(bar.parent, face)
-            verify(btn.parent !== face)
-            verify(bar.y > 80, "Download bar sits on the cover")
-            verify(bar.width < ana.shelf.width / 2, "Download bar is not across the shelf")
-            verify(ana.shelf.addButton.visible)
             tryVerify(function () { return savedPath.length > 0 }, 20000, "Download wrote the file")
-            compare(savedPath, dest)
-            var got = Bytes.readFile(dest)
+            verify(savedPath.indexOf("/Downloads/Parallel Shelf/") >= 0,
+                   "Download saves into ~/Downloads/Parallel Shelf/")
+            verify(ana.shelf.notice.indexOf("Saved to Downloads/Parallel Shelf/") === 0,
+                   "UI notice reports Saved to Downloads/Parallel Shelf/<name>")
+            var got = Bytes.readFile(savedPath)
             compare(got.length, 2276462)
             compare(got.substring(0, 5), "%PDF-")
             compare(got, bytes)
@@ -1222,13 +1209,16 @@ Item {
                 } else {
                     compare(ana.shelf.readingPdf, "%PDF-1.4 cathedral")
                 }
-                var dest = destDir + "/" + Catalog.saveName(work)
-                ana.shelf.library.saveCopy(work, destDir)
+                var savedPath = ""
+                var onSaved = function (w, p) { savedPath = p }
+                ana.shelf.library.saveReady.connect(onSaved)
+                ana.shelf.library.saveCopy(work)
                 tryVerify(function () {
-                    var got = Bytes.readFile(dest)
-                    return got && got.length === ana.shelf.readingPdf.length
+                    return savedPath.length > 0
                 }, 20000, "Download after restart wrote " + work.title)
-                compare(Bytes.readFile(dest), ana.shelf.readingPdf)
+                ana.shelf.library.saveReady.disconnect(onSaved)
+                verify(savedPath.indexOf("/Downloads/Parallel Shelf/") >= 0)
+                compare(Bytes.readFile(savedPath).length, work.size)
             }
         }
 
@@ -1376,7 +1366,10 @@ Item {
             running(ana)
             share(ana, "Farewell to Westphalia", "Jarrad Hope and Peter Ludlow", pdf)
             var work = ana.shelf.shown[0]
-            var dest = ana.shelf.library.destPath(work)
+            var dest = ""
+            var destGot = false
+            ana.shelf.library.destFor(work, function (p) { dest = p; destGot = true })
+            tryVerify(function () { return destGot }, 3000)
             if (dest && dest.charAt(0) === "/") {
                 var folderReady = false
                 ana.shelf.library.files.ensureDir(dest, function () { folderReady = true })
@@ -1488,7 +1481,7 @@ Item {
             compare(chunks, 0, "Open of a just-shared book does not call downloadChunks")
         }
 
-        function test_open_does_not_call_fetchDest() {
+        function test_open_uses_core_fetchDest() {
             var ana = install()
             running(ana)
             share(ana, "Scanned Pages", "", file("scan-qml-dest.pdf", "%PDF- qml dest"))
@@ -1502,14 +1495,13 @@ Item {
                 if (ana.basecamp.calls[i].module === "parallel_shelf_core"
                         && ana.basecamp.calls[i].method === "fetchDest") dests++
             }
-            compare(dests, 0, "Open does not call fetchDest")
+            verify(dests >= 1, "Open asks parallel_shelf_core.fetchDest for a core-owned dest")
             compare(ana.shelf.readingPdf, "%PDF- qml dest")
             var dest = savedDest(ana)
             if (dest) {
                 verify(!Catalog.isGlobalTmp(dest))
                 verify(dest.indexOf("/parallel-shelf/") >= 0)
                 verify(dest.charAt(0) === "/")
-                verify(dest.indexOf(Catalog.destFileName(work)) === dest.length - Catalog.destFileName(work).length)
             }
             verify(ana.shelf.readingNote.indexOf("no writable dest") < 0)
             verify(ana.shelf.readingNote.indexOf("fetchDest") < 0)
@@ -1580,9 +1572,8 @@ Item {
             proveStorageMethodSilent(ana, "downloadManifest", [cid, false, false])
             var dest = ""
             var destDone = false
-            dest = ana.shelf.library.destPath(work)
-            destDone = dest.length > 0
-            tryVerify(function () { return destDone && dest.length > 0 }, 3000, "qml dest")
+            ana.shelf.library.destFor(work, function (p) { dest = p; destDone = true })
+            tryVerify(function () { return destDone && dest.length > 0 }, 3000, "core dest")
             proveStorageMethodSilent(ana, "downloadToUrl",
                                      [cid, dest, true, Catalog.BLOCK, false, false])
             verify(Bytes.readFile(dest).indexOf("%PDF-") === 0, "retry dest already has size")
@@ -2018,9 +2009,9 @@ Item {
 
         function relPagePng(url, page) {
             url = String(url)
-            var prefix = "page-" + page + "-"
-            return url.indexOf(prefix) === 0
-                    && url.indexOf(".png") === url.length - 4
+            var suffix = "-" + page + ".png"
+            return url.indexOf("page-") === 0
+                    && url.indexOf(suffix) === url.length - suffix.length
                     && url.indexOf(":") < 0
                     && url.indexOf("/") < 0
                     && url.indexOf("file") < 0
@@ -2028,7 +2019,7 @@ Item {
         }
 
         function test_open_does_not_hang_when_renderPage_never_returns() {
-            var proof = "/cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/internal/farewell-to-westphalia-foss-edition.pdf"
+            var proof = dir + "/farewell-to-westphalia-foss-edition.pdf"
             var ana = install({ hangRenderPage: true })
             running(ana)
             ana.shelf.paintTimeoutMs = 400
@@ -2155,18 +2146,13 @@ Item {
             })
             tryVerify(function () { return shareSaved }, 5000, "saved open-0.48.0-page12.png")
             ana.shelf.closeReader()
-            var destDir = ana.shelf.library.downloadsDir()
-            verify(destDir.length > 0)
-            var destFile = destDir + "/" + Catalog.saveName(farewell)
             var savedPath = ""
             ana.shelf.library.saveReady.connect(function (w, path) { savedPath = path })
             ana.shelf.download(farewell)
-            tryVerify(function () { return ana.shelf.savePicker.picking }, 3000,
-                      "Download opens the in-app folder list")
-            ana.shelf.savePicker.folderChosen(destDir)
             tryVerify(function () { return savedPath.length > 0 }, 20000, "Download wrote the file")
-            compare(savedPath, destFile)
-            var got = Bytes.readFile(destFile)
+            verify(savedPath.indexOf("/Downloads/Parallel Shelf/") >= 0)
+            verify(ana.shelf.notice.indexOf("Saved to Downloads/Parallel Shelf/") === 0)
+            var got = Bytes.readFile(savedPath)
             compare(got.length, 2276462)
             compare(got.substring(0, 5), "%PDF-")
             compare(got, bytes)

@@ -153,6 +153,12 @@ Item {
             if (!dest) return failed("No writable dest.")
             return ok(dest)
         }
+        if (method === "downloadDest") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var dl = TestFileBytes.downloadDest(args[0])
+            if (!dl || dl.charAt(0) !== "/") return failed("Could not write the file.")
+            return ok(dl)
+        }
         if (method === "fileSize") {
             if (wrong(method, args, ["string"])) return failed("bad arguments")
             var path = String(args[0] || "")
@@ -283,17 +289,11 @@ Item {
         }
         if (method === "renderPage") {
             if (wrong(method, args, ["string", "number", "number", "string"])) return failed("bad arguments")
-            var png = TestFileBytes.renderPage(args[0], args[1], args[2])
+            var dest = String(args[3] || "")
+            var png = TestFileBytes.renderPage(args[0], args[1], args[2], dest)
             if (!png || png.charAt(0) !== "/" || png.indexOf(".png") < 0
                     || png.indexOf("/Downloads/") >= 0)
                 return failed("Could not draw this page.")
-            var dest = String(args[3] || "")
-            if (dest && dest.charAt(0) === "/" && dest.indexOf(".png") > 0
-                    && dest.indexOf("/Downloads/") < 0) {
-                if (!TestFileBytes.copyFile(png, dest))
-                    return failed("Could not write this page into the view.")
-                return ok(dest)
-            }
             return ok(png)
         }
         network.mistake("parallel_shelf_core has no method " + method)

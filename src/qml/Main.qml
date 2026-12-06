@@ -325,12 +325,9 @@ Item {
     }
 
     function download(work) {
+        if (!work) return
         saving = work
-        var start = library.downloadsDir()
-        if (!start) start = library.homeDir
-        if (saveBrowse.pal !== root.pal) saveBrowse.pal = root.pal
-        saveBrowse.saveFolder = true
-        saveBrowse.openAt(start)
+        library.saveCopy(work)
     }
 
     function closeReader() {
@@ -471,7 +468,11 @@ Item {
 
         onSaveReady: function (work, path) {
             root.saving = null
-            root.notice = "Saved “" + work.title + "” to " + path
+            var name = Catalog.fileNameOf(path) || Catalog.saveName(work)
+            var msg = "Saved to Downloads/Parallel Shelf/" + name
+            root.notice = msg
+            if (root.listening && work && root.listening.id === work.id)
+                root.listeningNote = msg
         }
 
         onSaveFailed: function (work, why) {

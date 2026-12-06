@@ -1,7 +1,36 @@
 #include "filebytes.h"
+#include "path_guard.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QQmlEngine>
 #include <QQmlExtensionPlugin>
+
+#if defined(Q_OS_UNIX)
+#include <dlfcn.h>
+#endif
+
+static void configureTestViewDir()
+{
+#if defined(Q_OS_UNIX)
+    static volatile int anchor = 1;
+    Dl_info info;
+    info.dli_fname = nullptr;
+    if (dladdr(const_cast<int *>(&anchor), &info) && info.dli_fname && info.dli_fname[0]) {
+        QDir dir = QFileInfo(QString::fromLocal8Bit(info.dli_fname)).absoluteDir();
+        for (int i = 0; i < 6; ++i) {
+            const QString qml = dir.filePath(QStringLiteral("src/qml"));
+            if (QFileInfo(qml + QStringLiteral("/Main.qml")).isFile()
+                    && QFileInfo(qml + QStringLiteral("/PdfPages.qml")).isFile()) {
+                parallelShelfSetViewDirForTest(QFileInfo(qml).canonicalFilePath());
+                return;
+            }
+            if (!dir.cdUp())
+                break;
+        }
+    }
+#endif
+}
 
 // qmltestrunner only. Not packed in the lgx. Basecamp 0.3.2 QmlSandbox
 // rejects a view qmldir that contains `plugin`.
@@ -12,6 +41,7 @@ class FileBytesPlugin : public QQmlExtensionPlugin
 public:
     void registerTypes(const char *uri) override
     {
+        configureTestViewDir();
         qmlRegisterSingletonType<FileBytes>(uri, 1, 0, "TestFileBytes",
             [](QQmlEngine *, QJSEngine *) -> QObject * {
                 return new FileBytes;

@@ -38,7 +38,7 @@ Item {
         }
 
         function test_open_paints_without_qml_xhr_put() {
-            var proof = "/cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/internal/farewell-to-westphalia-foss-edition.pdf"
+            var proof = "/tmp/parallel-shelf-tests/farewell-to-westphalia-foss-edition.pdf"
             var ana = createTemporaryObject(installMaker, bench, { network: network })
             var library = ana.shelf.library
             tryVerify(function () {
@@ -66,8 +66,8 @@ Item {
                 var url = String(ana.shelf.readingPdfUrl)
                 var item = ana.shelf.readerPanel.pdfEngine.item
                 var img = item ? findChild(item, "pdfImage") : null
-                return url.indexOf("page-0-") === 0
-                        && url.indexOf(".png") === url.length - 4
+                return url.indexOf("page-") === 0
+                        && url.indexOf("-0.png") === url.length - 6
                         && url.indexOf(":") < 0
                         && url.indexOf("/") < 0
                         && item
@@ -78,7 +78,7 @@ Item {
             }, 20000, "Image Ready from core QFile next to PdfPages, not XHR PUT")
             var item = ana.shelf.readerPanel.pdfEngine.item
             var dest = item.pathFor(String(ana.shelf.readingPdfUrl))
-            verify(dest.indexOf("/src/qml/page-0-") >= 0)
+            verify(dest.indexOf("/src/qml/page-") >= 0)
             verify(dest.indexOf("file:") < 0)
             verify(String(ana.shelf.readingPdfUrl).indexOf("file") < 0)
             verify(String(ana.shelf.readingPdfUrl).indexOf("data") < 0)

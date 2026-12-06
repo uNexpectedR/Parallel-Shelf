@@ -32,6 +32,40 @@ Item {
         return -1
     }
 
+    function fetchDest(id, ext, done) {
+        if (typeof done !== "function") return
+        if (typeof files.caller !== "function") {
+            done("")
+            return
+        }
+        files.caller("parallel_shelf_core", "fetchDest",
+                     [String(id || ""), String(ext || "")], function (r) {
+            var p = Catalog.pathOf(r && r.value)
+            if (r && r.ok && p && p.charAt(0) === "/" && !Catalog.isGlobalTmp(p)) {
+                done(p)
+                return
+            }
+            done("")
+        }, 15000)
+    }
+
+    function downloadDest(filename, done) {
+        if (typeof done !== "function") return
+        if (typeof files.caller !== "function") {
+            done("")
+            return
+        }
+        files.caller("parallel_shelf_core", "downloadDest",
+                     [String(filename || "")], function (r) {
+            var p = Catalog.pathOf(r && r.value)
+            if (r && r.ok && p && p.charAt(0) === "/" && !Catalog.isGlobalTmp(p)) {
+                done(p)
+                return
+            }
+            done("")
+        }, 15000)
+    }
+
     function ensureDir(path, done) {
         path = Catalog.pathOf(path)
         var dir = Catalog.folderOf(path)
@@ -631,10 +665,8 @@ Item {
         }
         if (dest) {
             // Do not wait on hung QtRO. Bind the dest PDF, fire-and-forget
-            // core pdftoppm into dest (copy if core wrote elsewhere), write
-            // a wanted marker for the sidecar, then return the relative name
-            // so Image retries until the PNG exists.
-            files.wantPage(cid, n, dest)
+            // core pdftoppm into dest (copy if core wrote elsewhere), then
+            // return the relative name so Image retries until the PNG exists.
             fireCore()
             bindPdf(fireCore)
             console.log("parallel-shelf: dest skip core " + dest + " rel=" + rel)
@@ -656,13 +688,8 @@ Item {
             fail()
             return
         }
-        // Do not writeAll lastShare (drops PDF NULs). The real Choose/stage
-        // file is copied NUL-safe onto holdPath. Downloads source is allowed.
-        var dest = files.holdPath(cid)
-        console.log("parallel-shelf: persistHold dest=" + dest + " src=" + srcHint)
-        if (dest && dest.charAt(0) === "/") {
-            files.remember(dest, bytes.length)
-            if (typeof done === "function") done(true, dest)
+        if (typeof files.caller !== "function") {
+            fail()
             return
         }
         function bind(path) {
@@ -740,10 +767,6 @@ Item {
             done("")
             return
         }
-        // Do not QtRO readHold on this Mac (it hangs and Open becomes
-        // Choose file again). Fetch uses holdPath on disk instead.
-        done("")
-        return
         if (typeof files.caller !== "function") {
             done("")
             return

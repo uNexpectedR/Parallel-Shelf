@@ -208,6 +208,7 @@ inline QString parallelShelfSafeExt(const QString &raw)
     if (slash >= 0)
         ext = ext.mid(slash + 1);
     static const QStringList ok = {
+        QStringLiteral("txt"), QStringLiteral("md"),
         QStringLiteral("pdf"), QStringLiteral("mp3"),
         QStringLiteral("m4a"), QStringLiteral("ogg")
     };
@@ -477,15 +478,92 @@ inline QString parallelShelfReadSource(const QString &rawCid)
     return QString();
 }
 
+inline bool parallelShelfHasPngMagic(const QString &resolved)
+{
+    if (resolved.isEmpty() || !parallelShelfAllowDiskRead(resolved))
+        return false;
+    if (parallelShelfFileSize(resolved) < 32)
+        return false;
+    QFile f(resolved);
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    return f.read(8).startsWith("\x89PNG");
+}
+
+// Atomic non-overwriting 64 KiB copy (O_CREAT|O_EXCL via QIODevice::NewOnly).
+// Used for ~/Downloads/Parallel Shelf/ and rendered page-*.png in the view dir.
+inline bool parallelShelfCopyNewFile(const QString &resolvedSrc, const QString &resolvedDest)
+{
+    if (resolvedSrc.isEmpty() || resolvedDest.isEmpty()
+            || resolvedSrc.at(0) != QLatin1Char('/')
+            || resolvedDest.at(0) != QLatin1Char('/')
+            || resolvedSrc == resolvedDest)
+        return false;
+    if (parallelShelfPathExistsOrSymlink(resolvedDest))
+        return false;
+    QFile in(resolvedSrc);
+    if (!in.open(QIODevice::ReadOnly))
+        return false;
+    QFile out(resolvedDest);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        in.close();
+        return false;
+    }
+    char buf[65536];
+    qint64 total = 0;
+    for (;;) {
+        const qint64 n = in.read(buf, sizeof(buf));
+        if (n < 0) {
+            in.close();
+            out.close();
+            QFile::remove(resolvedDest);
+            return false;
+        }
+        if (n == 0)
+            break;
+        if (out.write(buf, n) != n) {
+            in.close();
+            out.close();
+            QFile::remove(resolvedDest);
+            return false;
+        }
+        total += n;
+    }
+    in.close();
+    out.close();
+    if (total <= 0) {
+        QFile::remove(resolvedDest);
+        return false;
+    }
+    return true;
+}
+
 // 64 KiB QFile copy. Open/Download use this so the PDF does not ride QML IPC.
 inline bool parallelShelfCopyFile(const QString &rawSrc, const QString &rawDest)
 {
-    if (!parallelShelfAllowDiskRead(rawSrc) || !parallelShelfAllowDiskWrite(rawDest))
+    if (!parallelShelfAllowDiskRead(rawSrc))
         return false;
     const QString src = parallelShelfResolvePath(rawSrc);
     const QString dest = parallelShelfResolvePath(rawDest);
     if (src.isEmpty() || dest.isEmpty() || src.at(0) != QLatin1Char('/')
             || dest.at(0) != QLatin1Char('/'))
+        return false;
+
+    if (parallelShelfAllowDownloadWrite(rawDest)) {
+        const QString parentDir = QFileInfo(dest).absolutePath();
+        if (!parallelShelfAllowMkdir(parentDir))
+            return false;
+        QDir().mkpath(parentDir);
+        return parallelShelfCopyNewFile(src, dest);
+    }
+
+    if (parallelShelfAllowViewPngWrite(rawDest)) {
+        if (!parallelShelfIsInsideAppFolder(src) || !parallelShelfHasPngMagic(src))
+            return false;
+        return parallelShelfCopyNewFile(src, dest);
+    }
+
+    if (!parallelShelfAllowDiskWrite(rawDest))
         return false;
     if (src == dest)
         return parallelShelfFileSize(src) > 0 || QFile(src).open(QIODevice::ReadOnly);

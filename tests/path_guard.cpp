@@ -287,6 +287,155 @@ int main(int argc, char **argv)
     check(!parallelShelfIsValidAppFolder(polluted),
           "~/parallel-shelf containing unrelated files never counts as app folder");
 
+    // 8. Narrow view-dir page PNG rule: derived from core's own location
+    //    (<root>/modules/parallel_shelf_core/... -> <root>/plugins/parallel_shelf/).
+    {
+        const QString basecampRoot = home + QStringLiteral("/Library/Application Support/Logos/LogosBasecamp");
+        const QString fakeCorePlug = basecampRoot
+            + QStringLiteral("/modules/parallel_shelf_core/parallel_shelf_core_plugin.dylib");
+        const QString viewDir = basecampRoot + QStringLiteral("/plugins/parallel_shelf");
+        const QString mainQml = viewDir + QStringLiteral("/Main.qml");
+        const QString shippedIcon = viewDir + QStringLiteral("/shelf-icon.png");
+        const QString shippedPage = viewDir + QStringLiteral("/page-shipped.png");
+        const QString otherAppDir = basecampRoot + QStringLiteral("/plugins/other_app");
+        const QString callerDir = home + QStringLiteral("/Documents/caller-view");
+
+        const QByteArray fakePng = QByteArray("\x89PNG\r\n\x1a\n", 8) + QByteArray(40, 'P');
+        check(writeRawFile(fakeCorePlug, QByteArray("dylib")), "create simulated core plugin");
+        check(writeRawFile(mainQml, QByteArray("import QtQuick 2.15\nItem {}\n")), "create shipped Main.qml");
+        check(writeRawFile(shippedIcon, fakePng), "create shipped shelf-icon.png");
+        check(writeRawFile(shippedPage, QByteArray("shipped-png-bytes")), "create shipped page-shipped.png");
+        QDir().mkpath(otherAppDir);
+        QDir().mkpath(callerDir);
+
+        parallelShelfSetCoreBinaryForTest(fakeCorePlug);
+        const QString activeCacheDir = parallelShelfCacheDir();
+        const QString cachePng = QDir(activeCacheDir).filePath(QStringLiteral("ps-guard-src-%1.png").arg(pidTag));
+        cleanupFiles << cachePng;
+        check(writeRawFile(cachePng, fakePng), "create cache PNG source");
+        check(parallelShelfViewDir() == QFileInfo(viewDir).canonicalFilePath(),
+              "viewDir derived from core binary location");
+
+        // Allowed: new page-1.png directly in view dir
+        const QString page1 = viewDir + QStringLiteral("/page-1.png");
+        check(parallelShelfAllowViewPngWrite(page1), "view dir: new page-1.png allowed");
+        check(parallelShelfCopyFile(cachePng, page1), "view dir: copyFile cache PNG -> page-1.png succeeds");
+        check(parallelShelfAllowDiskRead(page1), "view dir: written page-1.png readable");
+        check(!parallelShelfAllowViewPngWrite(page1), "view dir: existing page-1.png not overwritten");
+        check(!parallelShelfCopyFile(cachePng, page1), "view dir: copyFile refuses overwriting page-1.png");
+
+        // Refused: writePiece into view dir even for page-*.png
+        const QString page2 = viewDir + QStringLiteral("/page-2.png");
+        check(!parallelShelfAllowWrite(page2), "view dir: writePiece to page-2.png refused");
+        check(!parallelShelfWritePiece(page2, 0, QStringLiteral("raw")),
+              "view dir: writePiece does not write page-2.png");
+        check(!QFileInfo::exists(page2), "view dir: page-2.png not created by writePiece");
+
+        // Refused: Main.qml, x.js, qmldir
+        const QString xJs = viewDir + QStringLiteral("/x.js");
+        const QString qmldir = viewDir + QStringLiteral("/qmldir");
+        check(!parallelShelfAllowViewPngWrite(mainQml), "view dir: Main.qml refused");
+        check(!parallelShelfCopyFile(cachePng, mainQml), "view dir: copyFile to Main.qml refused");
+        check(!parallelShelfAllowViewPngWrite(xJs), "view dir: x.js refused");
+        check(!parallelShelfCopyFile(cachePng, xJs), "view dir: copyFile to x.js refused");
+        check(!QFileInfo::exists(xJs), "view dir: x.js not created");
+        check(!parallelShelfAllowViewPngWrite(qmldir), "view dir: qmldir refused");
+        check(!parallelShelfCopyFile(cachePng, qmldir), "view dir: copyFile to qmldir refused");
+        check(!QFileInfo::exists(qmldir), "view dir: qmldir not created");
+
+        // Refused: existing shipped files (both non-page asset and existing page-shipped.png)
+        check(!parallelShelfAllowViewPngWrite(shippedIcon), "view dir: existing shelf-icon.png refused");
+        check(!parallelShelfCopyFile(cachePng, shippedIcon), "view dir: copyFile to shelf-icon.png refused");
+        check(!parallelShelfAllowViewPngWrite(shippedPage), "view dir: existing shipped page-shipped.png refused");
+        check(!parallelShelfCopyFile(cachePng, shippedPage), "view dir: copyFile to shipped page-shipped.png refused");
+        {
+            QFile checkShipped(shippedPage);
+            check(checkShipped.open(QIODevice::ReadOnly)
+                      && checkShipped.readAll() == QByteArray("shipped-png-bytes"),
+                  "view dir: existing shipped file bytes unchanged");
+        }
+
+        // Refused: caller-chosen view dir and subdirectories
+        const QString callerPage = callerDir + QStringLiteral("/page-1.png");
+        const QString otherAppPage = otherAppDir + QStringLiteral("/page-1.png");
+        const QString subPage = viewDir + QStringLiteral("/sub/page-1.png");
+        check(!parallelShelfAllowViewPngWrite(callerPage), "caller-chosen view dir refused");
+        check(!parallelShelfCopyFile(cachePng, callerPage), "copyFile to caller-chosen view dir refused");
+        check(!QFileInfo::exists(callerPage), "caller-chosen view dir page-1.png not created");
+        check(!parallelShelfAllowViewPngWrite(otherAppPage), "other plugin dir refused");
+        check(!parallelShelfAllowViewPngWrite(subPage), "view dir subdirectory refused");
+
+        // Also verify qml/ subdirectory layout (<root>/plugins/parallel_shelf/qml/Main.qml)
+        const QString qmlSubDir = viewDir + QStringLiteral("/qml");
+        check(writeRawFile(qmlSubDir + QStringLiteral("/Main.qml"), QByteArray("Item {}\n")),
+              "create plugins/parallel_shelf/qml/Main.qml");
+        check(parallelShelfViewDir() == QFileInfo(qmlSubDir).canonicalFilePath(),
+              "viewDir resolves to qml/ subdir when qml/Main.qml exists");
+        check(parallelShelfAllowViewPngWrite(qmlSubDir + QStringLiteral("/page-1.png")),
+              "qml/ view dir: new page-1.png allowed");
+        check(!parallelShelfAllowViewPngWrite(qmlSubDir + QStringLiteral("/Main.qml")),
+              "qml/ view dir: Main.qml refused");
+
+        parallelShelfSetCoreBinaryForTest(QString());
+    }
+
+    // 9. Narrow Downloads/Parallel Shelf/ rule: create folder, allow only new
+    //    files with shareable extensions, never overwrite, refuse elsewhere in Downloads.
+    {
+        const QString dlDir = home + QStringLiteral("/Downloads/Parallel Shelf");
+        check(parallelShelfDownloadsDir() == dlDir, "downloads dir is ~/Downloads/Parallel Shelf");
+
+        const QString dlBook = dlDir + QStringLiteral("/book.pdf");
+        check(parallelShelfAllowDownloadWrite(dlBook), "Downloads/Parallel Shelf/book.pdf allowed");
+        const QString firstPath = parallelShelfUniqueDownloadPath(QStringLiteral("book.pdf"));
+        check(firstPath == dlBook, "uniqueDownloadPath creates dir and returns book.pdf");
+        check(QFileInfo(dlDir).isDir(), "Downloads/Parallel Shelf directory created");
+
+        const QString src1 = QDir(workDir).filePath(QStringLiteral("ps-guard-dl1-%1.pdf").arg(pidTag));
+        const QString src2 = QDir(workDir).filePath(QStringLiteral("ps-guard-dl2-%1.pdf").arg(pidTag));
+        cleanupFiles << src1 << src2;
+        check(writeRawFile(src1, QByteArray("%PDF-first")), "create first download source");
+        check(writeRawFile(src2, QByteArray("%PDF-second")), "create second download source");
+
+        check(parallelShelfCopyFile(src1, firstPath), "copyFile to Downloads/Parallel Shelf/book.pdf succeeds");
+        check(!parallelShelfAllowDownloadWrite(dlBook), "existing Downloads/Parallel Shelf/book.pdf refused");
+        check(!parallelShelfCopyFile(src2, dlBook), "copyFile does not overwrite existing book.pdf");
+        {
+            QFile orig(dlBook);
+            check(orig.open(QIODevice::ReadOnly) && orig.readAll() == QByteArray("%PDF-first"),
+                  "existing book.pdf content unchanged");
+        }
+
+        const QString secondPath = parallelShelfUniqueDownloadPath(QStringLiteral("book.pdf"));
+        check(secondPath == dlDir + QStringLiteral("/book (2).pdf"),
+              "uniqueDownloadPath appends ' (2)' when book.pdf exists");
+        check(parallelShelfAllowDownloadWrite(secondPath), "Downloads/Parallel Shelf/book (2).pdf allowed");
+        check(parallelShelfCopyFile(src2, secondPath), "copyFile to book (2).pdf succeeds");
+
+        // Refused: directly in ~/Downloads/ (outside Parallel Shelf/)
+        const QString bareDownloadsBook = home + QStringLiteral("/Downloads/new-book.pdf");
+        check(!parallelShelfAllowDownloadWrite(bareDownloadsBook), "~/Downloads/new-book.pdf refused");
+        check(!parallelShelfCopyFile(src1, bareDownloadsBook), "copyFile to ~/Downloads/new-book.pdf refused");
+        check(!QFileInfo::exists(bareDownloadsBook), "~/Downloads/new-book.pdf not created");
+
+        // Refused: subdirectory under ~/Downloads/Parallel Shelf/
+        const QString dlSubBook = dlDir + QStringLiteral("/sub/book.pdf");
+        check(!parallelShelfAllowDownloadWrite(dlSubBook), "Downloads/Parallel Shelf/sub/book.pdf refused");
+
+        // Refused: non-shareable extension (notes.json)
+        const QString dlJson = dlDir + QStringLiteral("/notes.json");
+        check(!parallelShelfAllowDownloadWrite(dlJson), "Downloads/Parallel Shelf/notes.json refused");
+        check(parallelShelfUniqueDownloadPath(QStringLiteral("notes.json")).isEmpty(),
+              "uniqueDownloadPath refuses notes.json");
+        check(!parallelShelfCopyFile(src1, dlJson), "copyFile to notes.json refused");
+        check(!QFileInfo::exists(dlJson), "Downloads/Parallel Shelf/notes.json not created");
+
+        // Allowed: shareable audiobook extension (track.mp3)
+        const QString dlMp3 = parallelShelfUniqueDownloadPath(QStringLiteral("track.mp3"));
+        check(dlMp3 == dlDir + QStringLiteral("/track.mp3"), "uniqueDownloadPath allows track.mp3");
+        check(parallelShelfAllowDownloadWrite(dlMp3), "Downloads/Parallel Shelf/track.mp3 allowed");
+    }
+
     // Clean up temporary files created inside cacheDir / workDir.
     for (const QString &f : cleanupFiles)
         QFile::remove(f);

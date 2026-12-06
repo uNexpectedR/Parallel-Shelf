@@ -2,9 +2,11 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QString>
+#include <QTemporaryDir>
 #include <cstdio>
 
 int main(int argc, char **argv)
@@ -12,6 +14,18 @@ int main(int argc, char **argv)
     QCoreApplication app(argc, argv);
     app.setOrganizationName(QStringLiteral("parallel-shelf-tests"));
     app.setApplicationName(QStringLiteral("parallel-shelf-tests"));
+
+    QTemporaryDir tmpHome;
+    if (!tmpHome.isValid()) {
+        std::printf("HOLD_MAP could not create temporary HOME\n");
+        return 1;
+    }
+    qputenv("HOME", tmpHome.path().toLocal8Bit());
+    qunsetenv("XDG_CACHE_HOME");
+    qunsetenv("XDG_DATA_HOME");
+
+    const QString home = QFileInfo(tmpHome.path()).canonicalFilePath();
+    QDir().mkpath(home + QStringLiteral("/Downloads"));
 
     const QString cid = QStringLiteral("zDvHoldMapTestCid");
     const QString hold = parallelShelfHoldFile(cid);
@@ -46,7 +60,7 @@ int main(int argc, char **argv)
     if (parallelShelfFileSize(got) <= 0)
         return 2;
 
-    const QString src = QDir::temp().filePath(QStringLiteral("ps-keep-hold-src.bin"));
+    const QString src = home + QStringLiteral("/Downloads/ps-keep-hold-src.pdf");
     QFile srcFile(src);
     if (!srcFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return 3;
@@ -62,13 +76,20 @@ int main(int argc, char **argv)
     if (parallelShelfReadHold(keptCid) != kept)
         return 3;
 
-    const QString choose = QStringLiteral("/Users/unexpectedr/Downloads/farewell-to-westphalia-foss-edition.pdf");
+    const QString choose = home + QStringLiteral("/Downloads/farewell-to-westphalia-foss-edition.pdf");
+    QFile chooseFile(choose);
+    if (!chooseFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return 4;
+    chooseFile.write("%PDF-choose");
+    chooseFile.close();
+    const QString chooseCanon = QFileInfo(choose).canonicalFilePath();
+
     const QString sourceCid = QStringLiteral("zDvRememberSourceCid");
     if (!parallelShelfRememberSource(sourceCid, choose)) {
         std::printf("HOLD_MAP rememberSource failed\n");
         return 4;
     }
-    if (parallelShelfReadSource(sourceCid) != choose) {
+    if (parallelShelfReadSource(sourceCid) != chooseCanon) {
         std::printf("HOLD_MAP readSource=%s\n", qPrintable(parallelShelfReadSource(sourceCid)));
         return 4;
     }
@@ -78,6 +99,7 @@ int main(int argc, char **argv)
         return 4;
     if (!parallelShelfRememberSource(sourceCid, choose))
         return 4;
+    parallelShelfRememberSource(sourceCid, QString());
 
     const QString copyDest = QDir(QFileInfo(hold).absolutePath())
             .filePath(QStringLiteral("parallel-shelf-copy.bin"));
@@ -87,5 +109,11 @@ int main(int argc, char **argv)
     }
     if (parallelShelfFileSize(copyDest) != parallelShelfFileSize(hold))
         return 5;
+
+    QFile::remove(copyDest);
+    QFile::remove(kept);
+    QFile::remove(kept + QStringLiteral(".cid"));
+    QFile::remove(hold);
+    QFile::remove(sidecar);
     return 0;
 }

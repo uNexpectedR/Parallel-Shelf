@@ -11,11 +11,57 @@
 #include <QString>
 #include <QStringList>
 
+#include <cstring>
+
 #if defined(Q_OS_UNIX)
+#include <dlfcn.h>
 #include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#if defined(Q_OS_MACOS)
+#include <mach-o/dyld.h>
+#endif
+
+// Lives in this core dylib's data, not logoscore. Taking the address of an
+// inline empty function was inlined away on Mac 0.44.0, so dladdr pointed at
+// the host and sibling/module paths were never found.
+inline const void *parallelShelfPluginAnchor()
+{
+    static volatile int k = 45;
+    return const_cast<int *>(&k);
+}
+
+// Test-only hooks (never exposed via ParallelShelfCoreImpl RPC).
+inline QMutex &parallelShelfGuardTestMutex()
+{
+    static QMutex mutex;
+    return mutex;
+}
+
+inline QString &parallelShelfCoreBinaryOverrideRef()
+{
+    static QString path;
+    return path;
+}
+
+inline QString &parallelShelfViewDirOverrideRef()
+{
+    static QString dir;
+    return dir;
+}
+
+inline void parallelShelfSetCoreBinaryForTest(const QString &path)
+{
+    QMutexLocker lock(&parallelShelfGuardTestMutex());
+    parallelShelfCoreBinaryOverrideRef() = path;
+}
+
+inline void parallelShelfSetViewDirForTest(const QString &dir)
+{
+    QMutexLocker lock(&parallelShelfGuardTestMutex());
+    parallelShelfViewDirOverrideRef() = dir;
+}
 
 // QFile in the Logos host process (parallel_shelf_core), not in QmlSandbox.
 inline QString parallelShelfPath(const QString &raw)
@@ -119,6 +165,97 @@ inline QString parallelShelfGuardHome()
     return canonicalHome(parallelShelfUnixHome());
 }
 
+inline QString parallelShelfDetectCoreBinaryPath()
+{
+    {
+        QMutexLocker lock(&parallelShelfGuardTestMutex());
+        if (!parallelShelfCoreBinaryOverrideRef().isEmpty())
+            return parallelShelfCoreBinaryOverrideRef();
+    }
+#if defined(Q_OS_UNIX)
+    Dl_info info;
+    info.dli_fname = nullptr;
+    info.dli_fbase = nullptr;
+    info.dli_sname = nullptr;
+    info.dli_saddr = nullptr;
+    if (dladdr(parallelShelfPluginAnchor(), &info)
+            && info.dli_fname && info.dli_fname[0]) {
+        const QString p = QString::fromLocal8Bit(info.dli_fname);
+        if (!p.startsWith(QLatin1String("@"))) {
+            QFileInfo fi(p);
+            if (!fi.isAbsolute()) {
+                const QString app = QCoreApplication::applicationDirPath();
+                if (!app.isEmpty())
+                    fi = QFileInfo(QDir(app).filePath(p));
+            }
+            const QString canon = fi.canonicalFilePath();
+            if (!canon.isEmpty())
+                return canon;
+        }
+    }
+#endif
+#if defined(Q_OS_MACOS)
+    const uint32_t nimg = _dyld_image_count();
+    for (uint32_t i = 0; i < nimg; ++i) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name || !name[0])
+            continue;
+        if (!std::strstr(name, "parallel_shelf_core_plugin"))
+            continue;
+        const QString canon = QFileInfo(QString::fromLocal8Bit(name)).canonicalFilePath();
+        if (!canon.isEmpty())
+            return canon;
+    }
+#endif
+    return QString();
+}
+
+// Derive the Basecamp install root (<root>) strictly from the core module's
+// own binary location: <root>/modules/parallel_shelf_core/... -> <root>.
+inline QString parallelShelfBasecampRootFromCore(const QString &coreBinaryPath)
+{
+    if (coreBinaryPath.isEmpty() || coreBinaryPath.contains(QChar(0)))
+        return QString();
+    const QFileInfo fi(coreBinaryPath);
+    QString cur = fi.canonicalFilePath();
+    if (cur.isEmpty())
+        cur = fi.absoluteFilePath();
+    if (cur.isEmpty() || !cur.startsWith(QLatin1Char('/')))
+        return QString();
+    QDir dir = QFileInfo(cur).isDir() ? QDir(cur) : QFileInfo(cur).absoluteDir();
+    for (int i = 0; i < 8; ++i) {
+        const QString name = dir.dirName();
+        QDir parent = dir;
+        if (!parent.cdUp())
+            break;
+        if (name == QLatin1String("parallel_shelf_core")
+                && parent.dirName() == QLatin1String("modules")) {
+            QDir root = parent;
+            if (root.cdUp()) {
+                const QString canonRoot = QFileInfo(root.absolutePath()).canonicalFilePath();
+                if (!canonRoot.isEmpty() && canonRoot != QLatin1String("/")
+                        && !parallelShelfIsBareTmpRoot(canonRoot))
+                    return canonRoot;
+            }
+        }
+        dir = parent;
+    }
+    return QString();
+}
+
+inline QString parallelShelfBasecampRoot()
+{
+    return parallelShelfBasecampRootFromCore(parallelShelfDetectCoreBinaryPath());
+}
+
+inline QString parallelShelfModuleDataRoot()
+{
+    const QString root = parallelShelfBasecampRoot();
+    if (root.isEmpty() || parallelShelfIsGlobalTmp(root))
+        return QString();
+    return QDir(root).filePath(QStringLiteral("module_data/parallel_shelf_core"));
+}
+
 inline QString parallelShelfJoinCache(const QString &root)
 {
     if (root.trimmed().isEmpty() || root.contains(QChar(0)))
@@ -205,6 +342,12 @@ inline bool parallelShelfIsStandardAppRoot(const QString &canonDir)
     addSub(home);
     if (guardHome != home)
         addSub(guardHome);
+    const QString modData = parallelShelfModuleDataRoot();
+    if (!modData.isEmpty()) {
+        const QString c = QFileInfo(modData).canonicalFilePath();
+        if (!c.isEmpty() && !bases.contains(c))
+            bases << c;
+    }
     for (const QString &b : bases) {
         if (canonDir == b)
             continue;
@@ -292,7 +435,9 @@ inline QString parallelShelfPickDir(const QString &root)
 inline QString parallelShelfCacheDir()
 {
     const QString home = parallelShelfUnixHome();
+    const QString modData = parallelShelfModuleDataRoot();
     const QString candidates[] = {
+        modData,
         QStandardPaths::writableLocation(QStandardPaths::CacheLocation),
         QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation),
         QStandardPaths::writableLocation(QStandardPaths::AppDataLocation),
@@ -326,7 +471,9 @@ inline QString parallelShelfCacheDir()
 inline QString parallelShelfWorkDir()
 {
     const QString home = parallelShelfUnixHome();
+    const QString modData = parallelShelfModuleDataRoot();
     const QString candidates[] = {
+        modData,
         QStandardPaths::writableLocation(QStandardPaths::AppDataLocation),
         QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation),
         QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation),
@@ -364,7 +511,8 @@ inline QString parallelShelfAppFoldersEnvKey()
         + QLatin1Char('\n') + QString::fromLocal8Bit(qgetenv("XDG_DATA_HOME"))
         + QLatin1Char('\n') + QString::fromLocal8Bit(qgetenv("TMPDIR"))
         + QLatin1Char('\n') + org
-        + QLatin1Char('\n') + app;
+        + QLatin1Char('\n') + app
+        + QLatin1Char('\n') + parallelShelfDetectCoreBinaryPath();
 }
 
 // App folders = canonicalized parallelShelfCacheDir() and parallelShelfWorkDir(),
@@ -536,6 +684,218 @@ inline bool parallelShelfIsRegularFile(const QString &resolved)
 #endif
 }
 
+inline bool parallelShelfPathExistsOrSymlink(const QString &resolved)
+{
+    if (resolved.isEmpty() || !resolved.startsWith(QLatin1Char('/')))
+        return true;
+#if defined(Q_OS_UNIX)
+    struct stat st;
+    if (::lstat(QFile::encodeName(resolved).constData(), &st) == 0)
+        return true;
+#endif
+    const QFileInfo fi(resolved);
+    return fi.exists() || fi.isSymLink();
+}
+
+// View install directory (<root>/plugins/parallel_shelf[/qml]) derived from
+// the core module's own location, never from a caller-passed path.
+inline QString parallelShelfViewDirFromRoot(const QString &root)
+{
+    if (root.isEmpty() || !root.startsWith(QLatin1Char('/')))
+        return QString();
+    const QString pluginRaw = QDir(root).filePath(QStringLiteral("plugins/parallel_shelf"));
+    const QFileInfo pfi(pluginRaw);
+    if (!pfi.exists() || !pfi.isDir() || pfi.isSymLink())
+        return QString();
+    const QString pluginCanon = pfi.canonicalFilePath();
+    if (pluginCanon.isEmpty() || pluginCanon == QLatin1String("/"))
+        return QString();
+
+    const QString qmlRaw = QDir(pluginCanon).filePath(QStringLiteral("qml"));
+    const QFileInfo qfi(qmlRaw);
+    if (qfi.exists() && qfi.isDir() && !qfi.isSymLink()) {
+        const QString qmlCanon = qfi.canonicalFilePath();
+        if (!qmlCanon.isEmpty()
+                && (QFileInfo(QDir(qmlCanon).filePath(QStringLiteral("Main.qml"))).isFile()
+                    || QFileInfo(QDir(qmlCanon).filePath(QStringLiteral("PdfPages.qml"))).isFile()))
+            return qmlCanon;
+    }
+    if (QFileInfo(QDir(pluginCanon).filePath(QStringLiteral("Main.qml"))).isFile()
+            || QFileInfo(QDir(pluginCanon).filePath(QStringLiteral("PdfPages.qml"))).isFile())
+        return pluginCanon;
+    if (qfi.exists() && qfi.isDir() && !qfi.isSymLink()) {
+        const QString qmlCanon = qfi.canonicalFilePath();
+        if (!qmlCanon.isEmpty())
+            return qmlCanon;
+    }
+    return pluginCanon;
+}
+
+inline QString parallelShelfViewDir()
+{
+    {
+        QMutexLocker lock(&parallelShelfGuardTestMutex());
+        const QString overrideDir = parallelShelfViewDirOverrideRef();
+        if (!overrideDir.isEmpty()) {
+            const QFileInfo fi(overrideDir);
+            if (fi.exists() && fi.isDir() && !fi.isSymLink()) {
+                const QString canon = fi.canonicalFilePath();
+                if (!canon.isEmpty() && canon != QLatin1String("/"))
+                    return canon;
+            }
+            return QString();
+        }
+    }
+    return parallelShelfViewDirFromRoot(parallelShelfBasecampRoot());
+}
+
+// Generated page PNGs the view loads from its own install dir: page-<key>.png
+// (e.g. page-<cid>-0.png or page-1.png). Never .qml, .js, qmldir, or shipped assets.
+inline bool parallelShelfIsValidViewPngName(const QString &fileName)
+{
+    if (!fileName.startsWith(QLatin1String("page-"))
+            || !fileName.endsWith(QLatin1String(".png")))
+        return false;
+    // "page-" (5) + stem (1..220) + ".png" (4)
+    const int stemLen = fileName.size() - 9;
+    if (stemLen <= 0 || stemLen > 220)
+        return false;
+    for (int i = 5; i < fileName.size() - 4; ++i) {
+        const QChar c = fileName.at(i);
+        const bool ok = (c >= QLatin1Char('A') && c <= QLatin1Char('Z'))
+                || (c >= QLatin1Char('a') && c <= QLatin1Char('z'))
+                || (c >= QLatin1Char('0') && c <= QLatin1Char('9'))
+                || c == QLatin1Char('-')
+                || c == QLatin1Char('_');
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+inline bool parallelShelfIsViewPngPath(const QString &raw)
+{
+    const QString viewDir = parallelShelfViewDir();
+    if (viewDir.isEmpty())
+        return false;
+    const QString resolved = parallelShelfResolvePath(raw);
+    if (resolved.isEmpty())
+        return false;
+    const QFileInfo fi(resolved);
+    if (fi.absolutePath() != viewDir)
+        return false;
+    return parallelShelfIsValidViewPngName(fi.fileName());
+}
+
+// Narrow write rule for rendered pages: only new page-*.png directly inside
+// the core-derived view dir. Never writes .qml, .js, qmldir, subdirectories,
+// caller-chosen dirs, or overwrites any existing/shipped file.
+inline bool parallelShelfAllowViewPngWrite(const QString &raw)
+{
+    if (!parallelShelfIsViewPngPath(raw))
+        return false;
+    const QString resolved = parallelShelfResolvePath(raw);
+    if (resolved.isEmpty())
+        return false;
+    if (parallelShelfPathExistsOrSymlink(resolved))
+        return false;
+    return true;
+}
+
+// Dedicated user download folder: ~/Downloads/Parallel Shelf (never symlinks,
+// never elsewhere in Downloads).
+inline QString parallelShelfDownloadsDir()
+{
+    const QString home = parallelShelfGuardHome();
+    if (home.isEmpty() || !home.startsWith(QLatin1Char('/'))
+            || home == QLatin1String("/"))
+        return QString();
+    const QString dlParent = home + QStringLiteral("/Downloads");
+    if (QFileInfo(dlParent).isSymLink())
+        return QString();
+    if (QFileInfo::exists(dlParent) && !QFileInfo(dlParent).isDir())
+        return QString();
+    const QString dlDir = dlParent + QStringLiteral("/Parallel Shelf");
+    if (QFileInfo(dlDir).isSymLink())
+        return QString();
+    if (QFileInfo::exists(dlDir) && !QFileInfo(dlDir).isDir())
+        return QString();
+    const QString resolved = parallelShelfResolvePath(dlDir);
+    if (resolved != dlDir)
+        return QString();
+    return dlDir;
+}
+
+// Narrow write rule for user Downloads: only new files with shareable
+// extensions directly inside ~/Downloads/Parallel Shelf/. Never overwrites
+// an existing file, never writes anywhere else in ~/Downloads.
+inline bool parallelShelfAllowDownloadWrite(const QString &raw)
+{
+    const QString dlDir = parallelShelfDownloadsDir();
+    if (dlDir.isEmpty())
+        return false;
+    const QString resolved = parallelShelfResolvePath(raw);
+    if (resolved.isEmpty())
+        return false;
+    const QFileInfo fi(resolved);
+    if (fi.absolutePath() != dlDir)
+        return false;
+    const QString name = fi.fileName();
+    if (name.isEmpty() || name.startsWith(QLatin1Char('.')))
+        return false;
+    if (!parallelShelfIsShareableExt(name))
+        return false;
+    if (parallelShelfPathExistsOrSymlink(resolved))
+        return false;
+    return true;
+}
+
+// Create ~/Downloads/Parallel Shelf/ and pick a non-existing path for a
+// shareable filename, appending " (2)", " (3)", ... to avoid overwriting.
+inline QString parallelShelfUniqueDownloadPath(const QString &rawFilename)
+{
+    if (rawFilename.contains(QChar(0)))
+        return QString();
+    QString name = rawFilename.trimmed();
+    name.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    const int slash = name.lastIndexOf(QLatin1Char('/'));
+    if (slash >= 0)
+        name = name.mid(slash + 1);
+    name = name.trimmed();
+    if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")
+            || name.startsWith(QLatin1Char('.'))
+            || name.contains(QLatin1Char('/'))
+            || name.contains(QLatin1Char(':')))
+        return QString();
+    if (!parallelShelfIsShareableExt(name))
+        return QString();
+
+    const QString dlDir = parallelShelfDownloadsDir();
+    if (dlDir.isEmpty())
+        return QString();
+    QDir().mkpath(dlDir);
+    if (!QFileInfo(dlDir).isDir() || QFileInfo(dlDir).isSymLink())
+        return QString();
+
+    const int dot = name.lastIndexOf(QLatin1Char('.'));
+    if (dot <= 0 || dot + 1 >= name.size())
+        return QString();
+    const QString stem = name.left(dot);
+    const QString ext = name.mid(dot + 1);
+
+    const QString first = QDir(dlDir).filePath(stem + QLatin1Char('.') + ext);
+    if (parallelShelfAllowDownloadWrite(first))
+        return parallelShelfResolvePath(first);
+
+    for (int n = 2; n < 10000; ++n) {
+        const QString cand = QDir(dlDir).filePath(
+            QStringLiteral("%1 (%2).%3").arg(stem, QString::number(n), ext));
+        if (parallelShelfAllowDownloadWrite(cand))
+            return parallelShelfResolvePath(cand);
+    }
+    return QString();
+}
+
 inline bool parallelShelfAllowDiskRead(const QString &raw)
 {
     const QString resolved = parallelShelfResolvePath(raw);
@@ -543,6 +903,9 @@ inline bool parallelShelfAllowDiskRead(const QString &raw)
         return false;
 
     if (parallelShelfIsInsideAppFolder(resolved))
+        return true;
+
+    if (parallelShelfIsViewPngPath(resolved) && parallelShelfIsRegularFile(resolved))
         return true;
 
     if (!parallelShelfIsRegularFile(resolved))
@@ -615,5 +978,10 @@ inline bool parallelShelfAllowMkdir(const QString &raw)
     const QString resolved = parallelShelfResolvePath(raw);
     if (resolved.isEmpty())
         return false;
-    return parallelShelfIsAppFolderOrInside(resolved);
+    if (parallelShelfIsAppFolderOrInside(resolved))
+        return true;
+    const QString dlDir = parallelShelfDownloadsDir();
+    if (!dlDir.isEmpty() && resolved == dlDir)
+        return true;
+    return false;
 }

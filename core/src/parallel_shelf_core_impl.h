@@ -12,6 +12,7 @@ public:
     std::string writePiece(const std::string& path, int64_t offset, const std::string& piece);
     std::string mkdir(const std::string& path);
     std::string fetchDest(const std::string& id, const std::string& ext);
+    std::string downloadDest(const std::string& filename);
     std::string holdFile(const std::string& cid);
     std::string writeHold(const std::string& cid, const std::string& path);
     std::string readHold(const std::string& cid);

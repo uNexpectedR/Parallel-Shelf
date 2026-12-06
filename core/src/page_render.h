@@ -14,6 +14,7 @@
 #include <QStandardPaths>
 #include <QStringList>
 
+#include <atomic>
 #include <cstring>
 
 #if defined(Q_OS_UNIX)
@@ -32,14 +33,7 @@
 // variants/<plat>/bin so
 // logoscore does not dlopen libpoppler beside the plugin.
 
-// Lives in this core dylib's data, not logoscore. Taking the address of an
-// inline empty function was inlined away on Mac 0.44.0, so dladdr pointed at
-// the host and bin/pdftoppm next to the plugin was never searched.
-inline const void *parallelShelfPluginAnchor()
-{
-    static volatile int k = 45;
-    return const_cast<int *>(&k);
-}
+// parallelShelfPluginAnchor() is defined in path_guard.h.
 
 inline void parallelShelfAddPpm(QStringList *bins, const QString &path)
 {
@@ -96,31 +90,6 @@ inline QString parallelShelfPdfForCid(const QString &cid)
             && parallelShelfFileSize(file) > 4)
         return parallelShelfResolvePath(file);
     return QString();
-}
-
-inline bool parallelShelfIsViewPngDest(const QString &raw)
-{
-    if (!parallelShelfAllowDiskWrite(raw))
-        return false;
-    const QString path = parallelShelfResolvePath(raw);
-    if (path.isEmpty() || path.at(0) != QLatin1Char('/'))
-        return false;
-    if (!path.endsWith(QLatin1String(".png")))
-        return false;
-    if (path.contains(QLatin1String(".."))
-            || path.contains(QLatin1String("/Downloads/"))
-            || parallelShelfIsGlobalTmp(path))
-        return false;
-    const QString name = QFileInfo(path).fileName();
-    if (!name.startsWith(QLatin1String("page-"))
-            || !name.endsWith(QLatin1String(".png")))
-        return false;
-    if (name.contains(QLatin1Char('/')) || name.contains(QLatin1Char(':')))
-        return false;
-    const QString dir = QFileInfo(path).absolutePath();
-    if (dir.isEmpty() || dir.contains(QLatin1String(".qml")))
-        return false;
-    return QFileInfo(dir).isDir();
 }
 
 inline QString parallelShelfPagePngPath(const QString &cid, int page)
@@ -336,21 +305,15 @@ inline void parallelShelfKillProc(QProcess *proc)
     proc->waitForFinished(1000);
 }
 
-inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, int page, int width,
-                                     const QString &destHint)
+inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, int page, int width)
 {
+    Q_UNUSED(width);
     if (!parallelShelfAllowDiskRead(pdf))
         return QString();
     const QString resolvedPdf = parallelShelfResolvePath(pdf);
     if (resolvedPdf.isEmpty())
         return QString();
-    if (!destHint.trimmed().isEmpty() && !parallelShelfAllowDiskWrite(destHint))
-        return QString();
-    QString dest;
-    if (!destHint.trimmed().isEmpty() && parallelShelfIsViewPngDest(destHint))
-        dest = parallelShelfResolvePath(destHint);
-    else
-        dest = parallelShelfPagePngPath(cid, page);
+    const QString dest = parallelShelfPagePngPath(cid, page);
     if (dest.isEmpty() || !parallelShelfAllowDiskWrite(dest))
         return QString();
     if (parallelShelfPngReady(dest))
@@ -368,7 +331,14 @@ inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, in
     const QString dir = QFileInfo(dest).absolutePath();
     if (!parallelShelfAllowMkdir(dir))
         return QString();
-    const QString prefix = QDir(dir).filePath(QStringLiteral("ppm-%1").arg(page));
+    static std::atomic<int> renderSeq{0};
+    const int seq = ++renderSeq;
+    const QString key = parallelShelfHoldName(cid).left(24);
+    const QString prefix = QDir(dir).filePath(
+        QStringLiteral("ppm-%1-%2-%3")
+            .arg(key.isEmpty() ? QStringLiteral("page") : key,
+                 QString::number(qMax(0, page)),
+                 QString::number(seq)));
     const int dpi = 72;
     auto run = [&](const QString &rawBin, bool single) -> bool {
         const QString bin = parallelShelfPreparePdftoppm(rawBin);
@@ -449,28 +419,56 @@ inline QString parallelShelfRenderPage(const QString &rawCid, int page, int widt
     const QString cid = rawCid.trimmed();
     if (cid.isEmpty() || page < 0)
         return QString();
-    if (!destHint.trimmed().isEmpty() && !parallelShelfAllowDiskWrite(destHint))
-        return QString();
-    const QString cached = parallelShelfPagePngPath(cid, page);
-    QString viewDest;
-    if (!destHint.trimmed().isEmpty() && parallelShelfIsViewPngDest(destHint))
-        viewDest = parallelShelfResolvePath(destHint);
-    if (!viewDest.isEmpty()) {
-        if (!parallelShelfAllowDiskWrite(viewDest))
+
+    const QString trimmedDest = destHint.trimmed();
+    QString targetDest;
+    bool targetIsView = false;
+    if (!trimmedDest.isEmpty()) {
+        if (parallelShelfAllowDiskWrite(trimmedDest)) {
+            targetDest = parallelShelfResolvePath(trimmedDest);
+        } else if (parallelShelfIsViewPngPath(trimmedDest)) {
+            targetDest = parallelShelfResolvePath(trimmedDest);
+            targetIsView = true;
+            // If this page PNG already exists and is a valid PNG in the view dir,
+            // return it without overwriting.
+            if (parallelShelfPngReady(targetDest))
+                return targetDest;
+            // Never overwrite an existing/shipped file in the view dir.
+            if (!parallelShelfAllowViewPngWrite(trimmedDest))
+                return QString();
+        } else {
             return QString();
-        if (parallelShelfPngReady(cached)
-                && parallelShelfCopyFile(cached, viewDest)
-                && parallelShelfPngReady(viewDest))
-            return viewDest;
+        }
+        if (targetDest.isEmpty())
+            return QString();
+    }
+
+    const QString cached = parallelShelfPagePngPath(cid, page);
+    if (cached.isEmpty())
+        return QString();
+
+    QString readyCache;
+    if (parallelShelfPngReady(cached)) {
+        readyCache = cached;
+    } else {
         const QString pdf = parallelShelfPdfForCid(cid);
         if (pdf.isEmpty())
             return QString();
-        return parallelShelfRasterPng(cid, pdf, page, qBound(400, width, 800), viewDest);
+        readyCache = parallelShelfRasterPng(cid, pdf, page, qBound(400, width, 800));
+        if (readyCache.isEmpty() || !parallelShelfPngReady(readyCache))
+            return QString();
     }
-    if (!cached.isEmpty() && parallelShelfPngReady(cached))
-        return cached;
-    const QString pdf = parallelShelfPdfForCid(cid);
-    if (pdf.isEmpty())
+
+    if (targetDest.isEmpty() || targetDest == readyCache)
+        return readyCache;
+
+    if (targetIsView) {
+        if (!parallelShelfCopyNewFile(readyCache, targetDest))
+            return QString();
+        return parallelShelfPngReady(targetDest) ? targetDest : QString();
+    }
+
+    if (!parallelShelfCopyFile(readyCache, targetDest))
         return QString();
-    return parallelShelfRasterPng(cid, pdf, page, qBound(400, width, 800), QString());
+    return parallelShelfPngReady(targetDest) ? targetDest : QString();
 }

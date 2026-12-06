@@ -32,6 +32,11 @@ QString FileBytes::fetchDest(const QString &id, const QString &ext) const
     return parallelShelfFetchDest(id, ext);
 }
 
+QString FileBytes::downloadDest(const QString &filename) const
+{
+    return parallelShelfUniqueDownloadPath(filename);
+}
+
 QString FileBytes::holdFile(const QString &cid) const
 {
     return parallelShelfHoldFile(cid);
@@ -82,7 +87,7 @@ bool FileBytes::copyFile(const QString &src, const QString &dest) const
     return parallelShelfCopyFile(src, dest);
 }
 
-QString FileBytes::renderPage(const QString &cid, int page, int width) const
+QString FileBytes::renderPage(const QString &cid, int page, int width, const QString &dest) const
 {
-    return parallelShelfRenderPage(cid, page, width);
+    return parallelShelfRenderPage(cid, page, width, dest);
 }

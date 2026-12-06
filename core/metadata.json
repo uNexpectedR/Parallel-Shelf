@@ -18,7 +18,7 @@
     "external_libraries": [],
     "cmake": {
       "find_packages": [],
-      "extra_sources": ["src/page_render.h"],
+      "extra_sources": ["src/path_guard.h", "src/page_render.h"],
       "extra_include_dirs": [],
       "extra_link_libraries": []
     }

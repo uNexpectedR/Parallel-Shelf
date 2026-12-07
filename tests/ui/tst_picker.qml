@@ -241,7 +241,7 @@ Item {
             tryVerify(function () {
                 return picker.rows.length === 5 && picker.listView.itemAtIndex(0) !== null
             }, 5000)
-            mouseDoubleClick(picker.listView.itemAtIndex(0))
+            mouseDoubleClickSequence(picker.listView.itemAtIndex(0))
             tryVerify(function () { return !picker.picking }, 2000, "double-click picks file")
             compare(panel.pathInput.text, pickerDir + "/zebra-new.pdf")
 
@@ -342,7 +342,7 @@ Item {
                 { name: "zebra.pdf", path: "/dated/zebra.pdf", dir: false, size: 200, modified: 1700005000000 }
             ])
             tryVerify(function () { return p.listView.itemAtIndex(1) !== null }, 2000)
-            mouseDoubleClick(p.listView.itemAtIndex(1))
+            mouseDoubleClickSequence(p.listView.itemAtIndex(1))
             compare(p.picking, false)
             compare(pickedPath, "/dated/alpha.txt")
 

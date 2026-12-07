@@ -103,10 +103,10 @@ Item {
             waitForRendering(up.fetchChainButton)
             mouseClick(up.fetchChainButton)
 
-            // Immediate feedback while fetching from LEZ.
+            // Immediate feedback, then the LEZ fetch once the LNS Browser answers.
             compare(up.fetchingChain, true)
-            compare(up.noteLabel.text, "Fetching from LEZ… (verified piece by piece)")
             compare(up.fetchChainButton.enabled, false)
+            tryVerify(function () { return up.noteLabel.text === "Fetching from LEZ… (verified piece by piece)" }, 3000)
 
             ana.basecamp.flushChainCalls()
             tryVerify(function () {
@@ -215,6 +215,23 @@ Item {
             compare(work.name, "pride-and-prejudice-epub")
             compare(work.title, "Pride and Prejudice")
             compare(work.author, "Jane Austen")
+        }
+
+        function test_browser_not_open_says_so_within_seconds() {
+            var ana = install({ lnsBrowserCoreNotStarted: true })
+            running(ana)
+            openAddDialog(ana)
+            var up = ana.shelf.uploadPanel
+            up.chainInput.text = ana.basecamp.defaultPdfChainCid
+            waitForRendering(up.fetchChainButton)
+            mouseClick(up.fetchChainButton)
+            compare(up.fetchingChain, true)
+            compare(up.noteLabel.text, "Checking the LNS Browser…")
+            tryVerify(function () { return !up.fetchingChain }, 10000, "gives up within the probe wait, not the long fetch wait")
+            compare(up.noteLabel.text, "Reading from LEZ goes through the LNS Browser. Open the LNS Browser app once in Basecamp, then press Fetch again.")
+            compare(up.fetchChainButton.enabled, true)
+            var fetches = ana.basecamp.calls.filter(function (c) { return c.method === "fetch_cid_blob" })
+            compare(fetches.length, 0, "no long fetch is started")
         }
 
         function test_add_by_name_errors_for_missing_cid_unregistered_and_lapsed() {

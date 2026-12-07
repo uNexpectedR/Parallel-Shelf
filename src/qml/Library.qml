@@ -3554,7 +3554,33 @@ Item {
         })
     }
 
+    // Basecamp starts lns_browser_core only with the LNS Browser app; a call to it before then never
+    // answers. A quick config_get tells us within a few seconds instead of after the long fetch wait.
+    property int chainProbeTimeoutMs: 6000
+    function probeBrowserCore(done) {
+        call("lns_browser_core", "config_get", [], function (r) {
+            var err = r && !r.ok ? String(r.error || "") : ""
+            if (Catalog.isNoAnswerError(err)) done(Catalog.BROWSER_NOT_OPEN)
+            else if (Catalog.isModuleMissingError(err)) done(Catalog.CHAIN_MODULES_MISSING)
+            else done("")
+        }, chainProbeTimeoutMs)
+    }
+
     function fetchLezForAdd(gen, lezCid, lnsName) {
+        if (gen !== chainFetchGen || !fetchingChain) return
+        chainFetchStatus = "Checking the LNS Browser…"
+        chainFetchProgress = 0.1
+        probeBrowserCore(function (problem) {
+            if (gen !== chainFetchGen || !fetchingChain) return
+            if (problem) {
+                failAddFetch(problem)
+                return
+            }
+            fetchLezForAddNow(gen, lezCid, lnsName)
+        })
+    }
+
+    function fetchLezForAddNow(gen, lezCid, lnsName) {
         if (gen !== chainFetchGen || !fetchingChain) return
         chainFetchStatus = "Fetching from LEZ… (verified piece by piece)"
         chainFetchProgress = 0.2
@@ -3653,7 +3679,7 @@ Item {
                 return
             }
             fetchStorageForAdd(gen, resolved.cid, parsed.name)
-        }, 30000)
+        }, 15000)
     }
 
     // ---- Adding a work ----------------------------------------------------

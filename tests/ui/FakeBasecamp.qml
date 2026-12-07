@@ -23,6 +23,7 @@ Item {
     property var lezBlobs: ({})                     // optional test map: cid -> { path?, base64?, sha256?, content_type, filename, source? }
     property bool hangDownloadToUrl: false          // downloadToUrl returns ok but never sends progress/done
     property bool holdChainCalls: false             // hold names.resolve / fetch_cid_blob until flushChainCalls()
+    property bool lnsBrowserCoreNotStarted: false   // installed but its app not opened: calls never answer (as in Basecamp)
     property var heldChainSteps: []
     readonly property string defaultPdfChainCid: "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
     readonly property string defaultEpubChainCid: Catalog.cidFromLezChunkHash("cb0d439ee71c4a14f18249759ad5bf1f753b201a298ccb0b10b53536bf5818b6")
@@ -187,7 +188,16 @@ Item {
 
     function callModuleAsync(module, method, args, callback, timeoutMs) {
         calls = calls.concat([{ module: module, method: method, args: args }])
-        if ((module === "names" || module === "lns_browser_core") && fake.holdChainCalls) {
+        if (module === "lns_browser_core" && fake.lnsBrowserCoreNotStarted) {
+            // Basecamp answers a call to a module that never started with "timeout" once the wait runs out.
+            var t = Qt.createQmlObject("import QtQuick; Timer { repeat: false }", fake)
+            t.interval = timeoutMs > 0 ? timeoutMs : 30000
+            t.triggered.connect(function () { callback(JSON.stringify(failed("timeout"))); t.destroy() })
+            t.start()
+            return
+        }
+        if ((module === "names" || module === "lns_browser_core") && fake.holdChainCalls
+                && !(module === "lns_browser_core" && method === "config_get")) {
             heldChainSteps = heldChainSteps.concat([function () {
                 var ans
                 if (module === "names" && namesInstalled) ans = namesModule(method, args)
@@ -967,6 +977,10 @@ Item {
     }
 
     function lnsBrowserCore(method, args) {
+        if (method === "config_get") {
+            if (wrong(method, args, [])) return failed("bad arguments")
+            return ok(JSON.stringify({ storage_backend: "http" }))
+        }
         if (method === "fetch_cid_blob") {
             if (wrong(method, args, ["string", "string", "string", "string"])) return failed("bad arguments")
             var cid = String(args[0] || "")

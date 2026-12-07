@@ -193,25 +193,27 @@
                 fi
                 echo "core-extract plugin=$plugin" >&2
                 plugdir=$(dirname "$plugin")
-                find "$work/extracted" \( -name pdftoppm -o -name 'libpoppler*' \) >&2 || true
-                beside=$(find "$plugdir" -maxdepth 1 \( -name pdftoppm -o -name 'libpoppler*' \) -print)
+                find "$work/extracted" \( -name pdftoppm -o -name pdftotext -o -name 'libpoppler*' \) >&2 || true
+                beside=$(find "$plugdir" -maxdepth 1 \( -name pdftoppm -o -name pdftotext -o -name 'libpoppler*' \) -print)
                 if [ -n "$beside" ]; then
-                  echo "core-extract: pdftoppm/libpoppler must not sit beside the plugin in $plugdir" >&2
+                  echo "core-extract: pdftoppm/pdftotext/libpoppler must not sit beside the plugin in $plugdir" >&2
                   echo "$beside" >&2
                   ls -l "$plugdir" >&2 || true
                   exit 1
                 fi
-                ppm=$(find "$work/extracted" -path '*/bin/pdftoppm' -type f | head -n1)
-                if [ -z "$ppm" ]; then
-                  echo "core-extract: pdftoppm missing from bin/ after lgx extract --variant $variant" >&2
-                  find "$work/extracted" >&2 || true
-                  exit 1
-                fi
-                if head -c 2 "$ppm" | grep -q '^#!'; then
-                  echo "core-extract: pdftoppm is still a wrapProgram script: $ppm" >&2
-                  exit 1
-                fi
-                echo "core-extract pdftoppm=$ppm" >&2
+                for tool in pdftoppm pdftotext; do
+                  bin=$(find "$work/extracted" -path "*/bin/$tool" -type f | head -n1)
+                  if [ -z "$bin" ]; then
+                    echo "core-extract: $tool missing from bin/ after lgx extract --variant $variant" >&2
+                    find "$work/extracted" >&2 || true
+                    exit 1
+                  fi
+                  if head -c 2 "$bin" | grep -q '^#!'; then
+                    echo "core-extract: $tool is still a wrapProgram script: $bin" >&2
+                    exit 1
+                  fi
+                  echo "core-extract $tool=$bin" >&2
+                done
                 rm -rf "$work"
                 cp "$lgxsrc" "$out/$(basename "$lgxsrc")"
               done

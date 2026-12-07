@@ -1,9 +1,13 @@
 #include "filebytes.h"
+#include "epub.h"
 #include "file_read.h"
 #include "page_render.h"
+#include "pdf_text.h"
 
 #include <QByteArray>
 #include <QHash>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMutex>
 #include <QMutexLocker>
 #include <atomic>
@@ -122,6 +126,42 @@ QString FileBytes::renderPageDataUrl(const QString &cid, int page, int width) co
 int FileBytes::pdfPageCount(const QString &cid, const QString &path) const
 {
     return parallelShelfPdfPageCount(cid, path);
+}
+
+static QString fileBytesCoreReply(bool ok, const QJsonValue &value, const QString &error)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("success"), ok);
+    o.insert(QStringLiteral("value"), value);
+    o.insert(QStringLiteral("error"), error);
+    return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
+}
+
+QString FileBytes::epubInfo(const QString &cid) const
+{
+    QString err;
+    const QJsonObject info = parallelShelfEpubInfo(cid, &err);
+    if (info.isEmpty())
+        return fileBytesCoreReply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not read EPUB.") : err);
+    return fileBytesCoreReply(true, QJsonValue(info), QString());
+}
+
+QString FileBytes::epubChapter(const QString &cid, int index) const
+{
+    QString err;
+    const QJsonObject ch = parallelShelfEpubChapter(cid, index, &err);
+    if (ch.isEmpty())
+        return fileBytesCoreReply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not read chapter.") : err);
+    return fileBytesCoreReply(true, QJsonValue(ch), QString());
+}
+
+QString FileBytes::pdfText(const QString &cid) const
+{
+    QString err;
+    const QJsonObject text = parallelShelfPdfText(cid, &err);
+    if (text.isEmpty())
+        return fileBytesCoreReply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not extract PDF text.") : err);
+    return fileBytesCoreReply(true, QJsonValue(text), QString());
 }
 
 void FileBytes::setLegacyViewWrite(bool enabled) const

@@ -66,6 +66,12 @@ function pageCacheKey(cid, page, width) {
     return cleanCid + ":" + n + ":" + w
 }
 
+function epubCoverCacheKey(cid) {
+    var cleanCid = String(cid || "").replace(/^\s+|\s+$/g, "")
+    if (!cleanCid) return ""
+    return "epub-cover:" + cleanCid
+}
+
 function resolveSandboxDataUrl(dataUrl, sourceForFn) {
     var raw = typeof dataUrl === "string" ? dataUrl : ""
     var isPng = raw.indexOf("data:image/png;base64,") === 0

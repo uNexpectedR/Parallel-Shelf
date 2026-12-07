@@ -235,7 +235,7 @@ Rectangle {
         Text {
             color: panel.pal.mute
             font.pixelSize: 11
-            text: "Books: txt, md, pdf. Audiobooks: mp3, m4a, ogg."
+            text: "Books: txt, md, pdf, epub. Audiobooks: mp3, m4a, ogg."
         }
 
         Rectangle {

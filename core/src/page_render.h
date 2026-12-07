@@ -43,25 +43,35 @@ inline void parallelShelfAddPpm(QStringList *bins, const QString &path)
 }
 
 // Relatives at every parent of the plugin / unpack root. Never a sibling
-// named pdftoppm in the plugin directory (0.43.0 crash-opened).
-inline QStringList parallelShelfPdftoppmRelatives()
+// named pdftoppm/pdftotext in the plugin directory (0.43.0 crash-opened).
+inline QStringList parallelShelfPopplerRelatives(const QString &toolName)
 {
     return QStringList()
-            << QStringLiteral("bin/pdftoppm")
-            << QStringLiteral("lib/bin/pdftoppm")
-            << QStringLiteral("Contents/MacOS/bin/pdftoppm")
-            << QStringLiteral("darwin-arm64/bin/pdftoppm")
-            << QStringLiteral("darwin-arm64-dev/bin/pdftoppm")
-            << QStringLiteral("linux-amd64/bin/pdftoppm")
-            << QStringLiteral("linux-amd64-dev/bin/pdftoppm")
-            << QStringLiteral("variants/darwin-arm64/bin/pdftoppm")
-            << QStringLiteral("variants/darwin-arm64-dev/bin/pdftoppm")
-            << QStringLiteral("variants/linux-amd64/bin/pdftoppm")
-            << QStringLiteral("variants/linux-amd64-dev/bin/pdftoppm")
-            << QStringLiteral("parallel_shelf_core/variants/darwin-arm64/bin/pdftoppm")
-            << QStringLiteral("parallel_shelf_core/variants/darwin-arm64-dev/bin/pdftoppm")
-            << QStringLiteral("parallel_shelf_core/variants/linux-amd64/bin/pdftoppm")
-            << QStringLiteral("parallel_shelf_core/variants/linux-amd64-dev/bin/pdftoppm");
+            << (QStringLiteral("bin/") + toolName)
+            << (QStringLiteral("lib/bin/") + toolName)
+            << (QStringLiteral("Contents/MacOS/bin/") + toolName)
+            << (QStringLiteral("darwin-arm64/bin/") + toolName)
+            << (QStringLiteral("darwin-arm64-dev/bin/") + toolName)
+            << (QStringLiteral("linux-amd64/bin/") + toolName)
+            << (QStringLiteral("linux-amd64-dev/bin/") + toolName)
+            << (QStringLiteral("variants/darwin-arm64/bin/") + toolName)
+            << (QStringLiteral("variants/darwin-arm64-dev/bin/") + toolName)
+            << (QStringLiteral("variants/linux-amd64/bin/") + toolName)
+            << (QStringLiteral("variants/linux-amd64-dev/bin/") + toolName)
+            << (QStringLiteral("parallel_shelf_core/variants/darwin-arm64/bin/") + toolName)
+            << (QStringLiteral("parallel_shelf_core/variants/darwin-arm64-dev/bin/") + toolName)
+            << (QStringLiteral("parallel_shelf_core/variants/linux-amd64/bin/") + toolName)
+            << (QStringLiteral("parallel_shelf_core/variants/linux-amd64-dev/bin/") + toolName);
+}
+
+inline QStringList parallelShelfPdftoppmRelatives()
+{
+    return parallelShelfPopplerRelatives(QStringLiteral("pdftoppm"));
+}
+
+inline QStringList parallelShelfPdftotextRelatives()
+{
+    return parallelShelfPopplerRelatives(QStringLiteral("pdftotext"));
 }
 
 inline bool parallelShelfSkipPaintPath(const QString &path)
@@ -90,6 +100,11 @@ inline QString parallelShelfPdfForCid(const QString &cid)
             && parallelShelfFileSize(file) > 4)
         return parallelShelfResolvePath(file);
     return QString();
+}
+
+inline QString parallelShelfFileForCid(const QString &cid)
+{
+    return parallelShelfPdfForCid(cid);
 }
 
 inline QString parallelShelfPagePngPath(const QString &cid, int page)
@@ -128,12 +143,12 @@ inline bool parallelShelfPngReady(const QString &path)
     return head.startsWith("\x89PNG");
 }
 
-inline void parallelShelfCollectPdftoppm(QStringList *bins, const QDir &start)
+inline void parallelShelfCollectPoppler(QStringList *bins, const QDir &start, const QString &toolName)
 {
     if (!bins)
         return;
     QDir dir = start;
-    const QStringList rel = parallelShelfPdftoppmRelatives();
+    const QStringList rel = parallelShelfPopplerRelatives(toolName);
     for (int i = 0; i < 16; ++i) {
         for (const QString &r : rel)
             parallelShelfAddPpm(bins, dir.filePath(r));
@@ -142,7 +157,14 @@ inline void parallelShelfCollectPdftoppm(QStringList *bins, const QDir &start)
     }
 }
 
-inline void parallelShelfCollectFromPluginFile(QStringList *bins, const QString &pluginPath)
+inline void parallelShelfCollectPdftoppm(QStringList *bins, const QDir &start)
+{
+    parallelShelfCollectPoppler(bins, start, QStringLiteral("pdftoppm"));
+}
+
+inline void parallelShelfCollectPopplerFromPluginFile(QStringList *bins,
+                                                      const QString &pluginPath,
+                                                      const QString &toolName)
 {
     if (!bins || pluginPath.isEmpty())
         return;
@@ -157,7 +179,12 @@ inline void parallelShelfCollectFromPluginFile(QStringList *bins, const QString 
     }
     if (!plug.exists() && QFileInfo::exists(path))
         plug = QFileInfo(path);
-    parallelShelfCollectPdftoppm(bins, plug.absoluteDir());
+    parallelShelfCollectPoppler(bins, plug.absoluteDir(), toolName);
+}
+
+inline void parallelShelfCollectFromPluginFile(QStringList *bins, const QString &pluginPath)
+{
+    parallelShelfCollectPopplerFromPluginFile(bins, pluginPath, QStringLiteral("pdftoppm"));
 }
 
 inline bool parallelShelfPpmLooksPresent(const QString &path)
@@ -172,18 +199,22 @@ inline bool parallelShelfPpmLooksPresent(const QString &path)
     return fi.exists() || QFile::exists(path);
 }
 
-inline QStringList parallelShelfPdftoppmCandidates()
+inline QStringList parallelShelfPopplerCandidates(const QString &toolName,
+                                                  const char *envOverride,
+                                                  const char *disableEnv)
 {
     QStringList bins;
-    if (!qgetenv("PARALLEL_SHELF_NO_PDFTOPPM").isEmpty())
+    if (disableEnv && !qgetenv(disableEnv).isEmpty())
         return bins;
 
-    const QByteArray env = qgetenv("PARALLEL_SHELF_PDFTOPPM");
-    if (!env.isEmpty())
-        parallelShelfAddPpm(&bins, QString::fromLocal8Bit(env));
+    if (envOverride) {
+        const QByteArray env = qgetenv(envOverride);
+        if (!env.isEmpty())
+            parallelShelfAddPpm(&bins, QString::fromLocal8Bit(env));
+    }
 
     // Prefer the binary shipped in this lgx under variants/<plat>/bin,
-    // never a sibling of the plugin. Mac logoscore PATH has no pdftoppm.
+    // never a sibling of the plugin. Mac logoscore PATH has no poppler tools.
 #if defined(Q_OS_UNIX)
     Dl_info info;
     info.dli_fname = nullptr;
@@ -192,7 +223,7 @@ inline QStringList parallelShelfPdftoppmCandidates()
     info.dli_saddr = nullptr;
     if (dladdr(parallelShelfPluginAnchor(), &info)
             && info.dli_fname && info.dli_fname[0])
-        parallelShelfCollectFromPluginFile(&bins, QString::fromLocal8Bit(info.dli_fname));
+        parallelShelfCollectPopplerFromPluginFile(&bins, QString::fromLocal8Bit(info.dli_fname), toolName);
 #endif
 #if defined(Q_OS_MACOS)
     const uint32_t nimg = _dyld_image_count();
@@ -202,13 +233,13 @@ inline QStringList parallelShelfPdftoppmCandidates()
             continue;
         if (!std::strstr(name, "parallel_shelf_core_plugin"))
             continue;
-        parallelShelfCollectFromPluginFile(&bins, QString::fromLocal8Bit(name));
+        parallelShelfCollectPopplerFromPluginFile(&bins, QString::fromLocal8Bit(name), toolName);
     }
 #endif
 
     const QString app = QCoreApplication::applicationDirPath();
     if (!app.isEmpty())
-        parallelShelfCollectPdftoppm(&bins, QDir(app));
+        parallelShelfCollectPoppler(&bins, QDir(app), toolName);
 
     const QList<QStandardPaths::StandardLocation> locs = {
         QStandardPaths::AppDataLocation,
@@ -222,22 +253,43 @@ inline QStringList parallelShelfPdftoppmCandidates()
         for (const QString &root : roots) {
             if (root.isEmpty())
                 continue;
-            parallelShelfCollectPdftoppm(&bins, QDir(root));
-            parallelShelfCollectPdftoppm(&bins, QDir(root + QStringLiteral("/modules")));
-            parallelShelfCollectPdftoppm(&bins, QDir(root + QStringLiteral("/Logos")));
-            parallelShelfCollectPdftoppm(&bins, QDir(root + QStringLiteral("/logoscore")));
-            parallelShelfCollectPdftoppm(&bins, QDir(root + QStringLiteral("/Basecamp")));
+            parallelShelfCollectPoppler(&bins, QDir(root), toolName);
+            parallelShelfCollectPoppler(&bins, QDir(root + QStringLiteral("/modules")), toolName);
+            parallelShelfCollectPoppler(&bins, QDir(root + QStringLiteral("/Logos")), toolName);
+            parallelShelfCollectPoppler(&bins, QDir(root + QStringLiteral("/logoscore")), toolName);
+            parallelShelfCollectPoppler(&bins, QDir(root + QStringLiteral("/Basecamp")), toolName);
         }
     }
 
-    const QString found = QStandardPaths::findExecutable(QStringLiteral("pdftoppm"));
+    const QString found = QStandardPaths::findExecutable(toolName);
     if (!found.isEmpty())
         parallelShelfAddPpm(&bins, found);
 
-    parallelShelfAddPpm(&bins, QStringLiteral("/usr/bin/pdftoppm"));
-    parallelShelfAddPpm(&bins, QStringLiteral("/opt/homebrew/bin/pdftoppm"));
-    parallelShelfAddPpm(&bins, QStringLiteral("/usr/local/bin/pdftoppm"));
-    parallelShelfAddPpm(&bins, QStringLiteral("/opt/local/bin/pdftoppm"));
+    parallelShelfAddPpm(&bins, QStringLiteral("/usr/bin/") + toolName);
+    parallelShelfAddPpm(&bins, QStringLiteral("/opt/homebrew/bin/") + toolName);
+    parallelShelfAddPpm(&bins, QStringLiteral("/usr/local/bin/") + toolName);
+    parallelShelfAddPpm(&bins, QStringLiteral("/opt/local/bin/") + toolName);
+    return bins;
+}
+
+inline QStringList parallelShelfPdftoppmCandidates()
+{
+    return parallelShelfPopplerCandidates(
+        QStringLiteral("pdftoppm"), "PARALLEL_SHELF_PDFTOPPM", "PARALLEL_SHELF_NO_PDFTOPPM");
+}
+
+inline QStringList parallelShelfPdftotextCandidates()
+{
+    QStringList bins = parallelShelfPopplerCandidates(
+        QStringLiteral("pdftotext"), "PARALLEL_SHELF_PDFTOTEXT", "PARALLEL_SHELF_NO_PDFTOTEXT");
+    if (qgetenv("PARALLEL_SHELF_NO_PDFTOTEXT").isEmpty()) {
+        const QByteArray ppmEnv = qgetenv("PARALLEL_SHELF_PDFTOPPM");
+        if (!ppmEnv.isEmpty()) {
+            const QString sibling = QFileInfo(QString::fromLocal8Bit(ppmEnv))
+                .absoluteDir().filePath(QStringLiteral("pdftotext"));
+            parallelShelfAddPpm(&bins, sibling);
+        }
+    }
     return bins;
 }
 
@@ -251,10 +303,20 @@ inline QString parallelShelfPdftoppmBin()
     return QString();
 }
 
+inline QString parallelShelfPdftotextBin()
+{
+    const QStringList bins = parallelShelfPdftotextCandidates();
+    for (const QString &b : bins) {
+        if (parallelShelfPpmLooksPresent(b))
+            return QFileInfo(b).absoluteFilePath();
+    }
+    return QString();
+}
+
 // Do not chmod the bundled Mach-O (breaks codesign). Copy to AppData and
 // chmod the copy when the extract has no +x. Dylibs stay next to that copy,
 // never beside the plugin.
-inline QString parallelShelfPreparePdftoppm(const QString &bin)
+inline QString parallelShelfPreparePopplerBin(const QString &bin, const QString &toolName)
 {
     QFileInfo fi(bin);
     if (!parallelShelfPpmLooksPresent(bin))
@@ -268,7 +330,7 @@ inline QString parallelShelfPreparePdftoppm(const QString &bin)
     dir += QStringLiteral("/pdftoppm-bin");
     if (!parallelShelfAllowMkdir(dir))
         return src;
-    const QString dest = QDir(dir).filePath(QStringLiteral("pdftoppm"));
+    const QString dest = QDir(dir).filePath(toolName);
     if (!parallelShelfAllowDiskWrite(dest))
         return src;
     QDir().mkpath(dir);
@@ -278,7 +340,7 @@ inline QString parallelShelfPreparePdftoppm(const QString &bin)
     const QDir srcDir = fi.absoluteDir();
     const QStringList names = srcDir.entryList(QDir::Files);
     for (const QString &name : names) {
-        if (name == QLatin1String("pdftoppm"))
+        if (name == toolName)
             continue;
         if (!name.contains(QLatin1String("poppler"))
                 && !name.endsWith(QLatin1String(".dylib"))
@@ -295,6 +357,16 @@ inline QString parallelShelfPreparePdftoppm(const QString &bin)
             | QFileDevice::ExeOwner | QFileDevice::ExeUser
             | QFileDevice::ReadUser);
     return dest;
+}
+
+inline QString parallelShelfPreparePdftoppm(const QString &bin)
+{
+    return parallelShelfPreparePopplerBin(bin, QStringLiteral("pdftoppm"));
+}
+
+inline QString parallelShelfPreparePdftotext(const QString &bin)
+{
+    return parallelShelfPreparePopplerBin(bin, QStringLiteral("pdftotext"));
 }
 
 inline void parallelShelfKillProc(QProcess *proc)

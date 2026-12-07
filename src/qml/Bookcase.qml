@@ -286,6 +286,8 @@ Item {
                                     return ""
                                 return "page-" + key + "-0.png"
                             }
+                            property string coverCidKey: card.modelData
+                                ? (String(card.modelData.cid || "") + ":" + String(card.modelData.filename || "")) : ""
                             property string coverSrc: ""
                             property string coverSandboxUrl: ""
                             property int coverGen: 0
@@ -307,32 +309,37 @@ Item {
                                 var gen = ++coverArt.coverGen
                                 if (coverArt.useSandboxImages) {
                                     var scid = card.modelData ? Catalog.cleanText(card.modelData.cid, 200) : ""
+                                    var ext = card.modelData ? Catalog.extensionOf(card.modelData.filename) : ""
                                     var isPdf = !!(scid && card.modelData && card.modelData.kind !== "audiobook"
-                                                   && Catalog.extensionOf(card.modelData.filename) === "pdf")
-                                    if (!isPdf) {
+                                                   && ext === "pdf")
+                                    var isEpub = !!(scid && card.modelData && card.modelData.kind !== "audiobook"
+                                                    && ext === "epub")
+                                    if (!isPdf && !isEpub) {
                                         coverArt.releaseCoverSandbox()
                                         coverArt.coverSrc = ""
                                         return
                                     }
-                                    if (bay.app && typeof bay.app.requestSandboxPage === "function") {
-                                        bay.app.requestSandboxPage(scid, 0, 640, function (res) {
-                                            var gotUrl = (res && res.ok && res.source) ? String(res.source) : ""
-                                            if (coverArt.coverDestroyed || gen !== coverArt.coverGen) {
-                                                if (gotUrl && bay.app && typeof bay.app.releaseSandboxImageUrl === "function")
-                                                    bay.app.releaseSandboxImageUrl(gotUrl)
-                                                return
-                                            }
-                                            if (gotUrl) {
-                                                var prev = coverArt.coverSandboxUrl
-                                                coverArt.coverSandboxUrl = gotUrl
-                                                coverArt.coverSrc = gotUrl
-                                                if (prev && bay.app && typeof bay.app.releaseSandboxImageUrl === "function")
-                                                    bay.app.releaseSandboxImageUrl(prev)
-                                                return
-                                            }
-                                            coverArt.releaseCoverSandbox()
-                                        })
+                                    var onCoverDone = function (res) {
+                                        var gotUrl = (res && res.ok && res.source) ? String(res.source) : ""
+                                        if (coverArt.coverDestroyed || gen !== coverArt.coverGen) {
+                                            if (gotUrl && bay.app && typeof bay.app.releaseSandboxImageUrl === "function")
+                                                bay.app.releaseSandboxImageUrl(gotUrl)
+                                            return
+                                        }
+                                        if (gotUrl) {
+                                            var prev = coverArt.coverSandboxUrl
+                                            coverArt.coverSandboxUrl = gotUrl
+                                            coverArt.coverSrc = gotUrl
+                                            if (prev && bay.app && typeof bay.app.releaseSandboxImageUrl === "function")
+                                                bay.app.releaseSandboxImageUrl(prev)
+                                            return
+                                        }
+                                        coverArt.releaseCoverSandbox()
                                     }
+                                    if (isPdf && bay.app && typeof bay.app.requestSandboxPage === "function")
+                                        bay.app.requestSandboxPage(scid, 0, 640, onCoverDone)
+                                    else if (isEpub && bay.app && typeof bay.app.requestSandboxEpubCover === "function")
+                                        bay.app.requestSandboxEpubCover(scid, onCoverDone)
                                     return
                                 }
                                 coverArt.releaseCoverSandbox()
@@ -352,6 +359,7 @@ Item {
                                 coverArt.releaseCoverSandbox()
                             }
                             onCoverRelChanged: armCover()
+                            onCoverCidKeyChanged: armCover()
                             onUseSandboxImagesChanged: armCover()
                             onStatusChanged: {
                                 var name = String(coverSrc || (coverArt.useSandboxImages ? "" : coverRel) || "")

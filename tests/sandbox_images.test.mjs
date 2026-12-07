@@ -38,6 +38,8 @@ test("pageCacheKey normalizes cid, page and width bounds", () => {
   assert.equal(s.pageCacheKey("zDvCid", -3, 100), "zDvCid:0:400")
   assert.equal(s.pageCacheKey("zDvCid", 11.9, 2000), "zDvCid:11:800")
   assert.equal(s.pageCacheKey("", 0, 640), "")
+  assert.equal(s.epubCoverCacheKey(" zDvEpub "), "epub-cover:zDvEpub")
+  assert.equal(s.epubCoverCacheKey(""), "")
 })
 
 test("estimateDataUrlBytes and isPngDataUrl enforce the 6 MB cap", () => {

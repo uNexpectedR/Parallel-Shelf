@@ -12,6 +12,8 @@ endif()
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/metadata.json" METADATA_JSON)
 string(JSON MODULE_NAME GET ${METADATA_JSON} name)
 
+find_package(ZLIB REQUIRED)
+
 logos_module(
     NAME ${MODULE_NAME}
     SOURCES
@@ -20,8 +22,16 @@ logos_module(
         src/path_guard.h
         src/file_read.h
         src/page_render.h
+        src/epub.h
+        src/pdf_text.h
     INCLUDE_DIRS src
 )
 
+if(TARGET ${MODULE_NAME}_plugin)
+    target_link_libraries(${MODULE_NAME}_plugin PRIVATE ZLIB::ZLIB)
+elseif(TARGET ${MODULE_NAME})
+    target_link_libraries(${MODULE_NAME} PRIVATE ZLIB::ZLIB)
+endif()
+
 # Do not find_package Qt6 Pdf or WebEngine. Linking those into this
-# dylib crash-loads logoscore on Mac Basecamp. pdftoppm is a runtime binary.
+# dylib crash-loads logoscore on Mac Basecamp. pdftoppm and pdftotext are runtime binaries.

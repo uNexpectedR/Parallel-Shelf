@@ -225,8 +225,9 @@ inline QString parallelShelfSafeExt(const QString &raw)
         ext = ext.mid(slash + 1);
     static const QStringList ok = {
         QStringLiteral("txt"), QStringLiteral("md"),
-        QStringLiteral("pdf"), QStringLiteral("mp3"),
-        QStringLiteral("m4a"), QStringLiteral("ogg")
+        QStringLiteral("pdf"), QStringLiteral("epub"),
+        QStringLiteral("mp3"), QStringLiteral("m4a"),
+        QStringLiteral("ogg")
     };
     if (!ok.contains(ext))
         return QString();

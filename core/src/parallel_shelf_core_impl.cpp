@@ -1,7 +1,9 @@
 #include "parallel_shelf_core_impl.h"
+#include "epub.h"
 #include "file_read.h"
 #include "page_render.h"
 #include "path_guard.h"
+#include "pdf_text.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -282,6 +284,33 @@ std::string ParallelShelfCoreImpl::pdfPageCount(const std::string& cid, const st
     if (n < 1)
         return reply(false, QJsonValue(0), QStringLiteral("Could not count pages."));
     return reply(true, QJsonValue(n), QString());
+}
+
+std::string ParallelShelfCoreImpl::epubInfo(const std::string& cid)
+{
+    QString err;
+    const QJsonObject info = parallelShelfEpubInfo(QString::fromStdString(cid), &err);
+    if (info.isEmpty())
+        return reply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not read EPUB.") : err);
+    return reply(true, QJsonValue(info), QString());
+}
+
+std::string ParallelShelfCoreImpl::epubChapter(const std::string& cid, int64_t index)
+{
+    QString err;
+    const QJsonObject ch = parallelShelfEpubChapter(QString::fromStdString(cid), int(index), &err);
+    if (ch.isEmpty())
+        return reply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not read chapter.") : err);
+    return reply(true, QJsonValue(ch), QString());
+}
+
+std::string ParallelShelfCoreImpl::pdfText(const std::string& cid)
+{
+    QString err;
+    const QJsonObject text = parallelShelfPdfText(QString::fromStdString(cid), &err);
+    if (text.isEmpty())
+        return reply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not extract PDF text.") : err);
+    return reply(true, QJsonValue(text), QString());
 }
 
 std::string ParallelShelfCoreImpl::setLegacyViewWrite(bool enabled)

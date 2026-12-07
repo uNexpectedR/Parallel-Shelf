@@ -76,6 +76,7 @@ int main(int argc, char **argv)
     const QString audioM4a = home + QStringLiteral("/Music/track.m4a");
     const QString audioOgg = home + QStringLiteral("/Music/track.ogg");
     const QString plainTxt = home + QStringLiteral("/Desktop/readme.txt");
+    const QString bookEpub = home + QStringLiteral("/Downloads/novel.epub");
     const QString notesJson = home + QStringLiteral("/Downloads/notes.json");
     const QString sshKey = home + QStringLiteral("/.ssh/id_ed25519");
     const QString sshPdf = home + QStringLiteral("/.ssh/x.pdf");
@@ -95,6 +96,7 @@ int main(int argc, char **argv)
     check(writeRawFile(audioM4a, QByteArray("m4adata")), "create ~/Music/track.m4a");
     check(writeRawFile(audioOgg, QByteArray("OggS")), "create ~/Music/track.ogg");
     check(writeRawFile(plainTxt, QByteArray("hello")), "create ~/Desktop/readme.txt");
+    check(writeRawFile(bookEpub, QByteArray("PK\x03\x04epub", 8)), "create ~/Downloads/novel.epub");
     check(writeRawFile(notesJson, QByteArray("{\"secret\":1}")), "create ~/Downloads/notes.json");
     check(writeRawFile(sshKey, QByteArray("PRIVATE-KEY")), "create ~/.ssh/id_ed25519");
     check(writeRawFile(sshPdf, QByteArray("%PDF-secret")), "create ~/.ssh/x.pdf");
@@ -137,6 +139,7 @@ int main(int argc, char **argv)
     check(parallelShelfAllowRead(audioM4a), "~/Music/track.m4a allowRead");
     check(parallelShelfAllowRead(audioOgg), "~/Music/track.ogg allowRead");
     check(parallelShelfAllowRead(plainTxt), "~/Desktop/readme.txt allowRead");
+    check(parallelShelfAllowRead(bookEpub), "~/Downloads/novel.epub allowRead");
 
     // 2. Refused reads: wrong extension, dotfiles, excluded folders, traversal.
     check(!parallelShelfAllowRead(notesJson), "~/Downloads/notes.json refused");
@@ -465,10 +468,13 @@ int main(int argc, char **argv)
         check(!parallelShelfCopyFile(src1, dlJson), "copyFile to notes.json refused");
         check(!QFileInfo::exists(dlJson), "Downloads/Parallel Shelf/notes.json not created");
 
-        // Allowed: shareable audiobook extension (track.mp3)
+        // Allowed: shareable audiobook extension (track.mp3) and epub (novel.epub)
         const QString dlMp3 = parallelShelfUniqueDownloadPath(QStringLiteral("track.mp3"));
         check(dlMp3 == dlDir + QStringLiteral("/track.mp3"), "uniqueDownloadPath allows track.mp3");
         check(parallelShelfAllowDownloadWrite(dlMp3), "Downloads/Parallel Shelf/track.mp3 allowed");
+        const QString dlEpub = parallelShelfUniqueDownloadPath(QStringLiteral("novel.epub"));
+        check(dlEpub == dlDir + QStringLiteral("/novel.epub"), "uniqueDownloadPath allows novel.epub");
+        check(parallelShelfAllowDownloadWrite(dlEpub), "Downloads/Parallel Shelf/novel.epub allowed");
     }
 
     // Clean up temporary files created inside cacheDir / workDir.

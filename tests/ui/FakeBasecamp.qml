@@ -391,6 +391,18 @@ Item {
                 return failed("Could not count pages.")
             return ok(pages)
         }
+        if (method === "epubInfo") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            return JSON.parse(TestFileBytes.epubInfo(args[0]))
+        }
+        if (method === "epubChapter") {
+            if (wrong(method, args, ["string", "number"])) return failed("bad arguments")
+            return JSON.parse(TestFileBytes.epubChapter(args[0], args[1]))
+        }
+        if (method === "pdfText") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            return JSON.parse(TestFileBytes.pdfText(args[0]))
+        }
         if (method === "setLegacyViewWrite") {
             if (wrong(method, args, ["boolean"])) return failed("bad arguments")
             fake.legacyViewWrite = args[0]

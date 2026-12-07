@@ -148,6 +148,45 @@ int main(int argc, char **argv)
         }
         std::printf("FIND_OK plugin-dir bin/pdftoppm (not sibling) relatives=%d\n",
                     int(rel.size()));
+
+        const QString txtBin = root + QStringLiteral("/variants/darwin-arm64/bin/pdftotext");
+        QFile tb(txtBin);
+        if (!tb.open(QIODevice::WriteOnly) || tb.write("txt") < 1) {
+            std::fprintf(stderr, "FIND_FAIL write bin/pdftotext\n");
+            return 1;
+        }
+        tb.close();
+        QFile txtSib(root + QStringLiteral("/variants/darwin-arm64/pdftotext"));
+        if (!txtSib.open(QIODevice::WriteOnly) || txtSib.write("sibling") < 1) {
+            std::fprintf(stderr, "FIND_FAIL write sibling pdftotext\n");
+            return 1;
+        }
+        txtSib.close();
+        QStringList txtBins;
+        parallelShelfCollectPopplerFromPluginFile(&txtBins,
+                root + QStringLiteral("/variants/darwin-arm64/parallel_shelf_core_plugin.dylib"),
+                QStringLiteral("pdftotext"));
+        bool txtHit = false;
+        bool txtBad = false;
+        const QString txtWant = QFileInfo(txtBin).absoluteFilePath();
+        const QString txtSibPath = QFileInfo(txtSib).absoluteFilePath();
+        for (const QString &p : txtBins) {
+            if (QFileInfo(p).absoluteFilePath() == txtWant)
+                txtHit = true;
+            if (QFileInfo(p).absoluteFilePath() == txtSibPath)
+                txtBad = true;
+        }
+        if (!txtHit || txtBad || !parallelShelfPpmLooksPresent(txtBin)) {
+            std::fprintf(stderr, "FIND_FAIL pdftotext hit=%d sibling=%d\n",
+                         int(txtHit), int(txtBad));
+            return 1;
+        }
+        qputenv("PARALLEL_SHELF_NO_PDFTOTEXT", "1");
+        if (!parallelShelfPdftotextBin().isEmpty()) {
+            std::fprintf(stderr, "FIND_FAIL pdftotext bin still found when disabled\n");
+            return 1;
+        }
+        qunsetenv("PARALLEL_SHELF_NO_PDFTOTEXT");
     }
 
     qputenv("PARALLEL_SHELF_NO_PDFTOPPM", "1");

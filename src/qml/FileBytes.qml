@@ -671,6 +671,55 @@ Item {
             files.putFile(path, String(n + 1), function () {})
     }
 
+    function epubInfo(cid, done) {
+        if (typeof done !== "function") return
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid || typeof files.caller !== "function") {
+            done(null, "Could not read EPUB.")
+            return
+        }
+        files.caller("parallel_shelf_core", "epubInfo", [cid], function (r) {
+            if (r && r.ok && r.value && typeof r.value === "object") {
+                done(r.value, "")
+                return
+            }
+            done(null, (r && r.error) ? String(r.error) : "Could not read EPUB.")
+        }, 30000)
+    }
+
+    function epubChapter(cid, index, done) {
+        if (typeof done !== "function") return
+        cid = Catalog.cleanText(cid, 200)
+        var idx = Math.max(0, Math.floor(Number(index) || 0))
+        if (!cid || typeof files.caller !== "function") {
+            done(null, "Could not read chapter.")
+            return
+        }
+        files.caller("parallel_shelf_core", "epubChapter", [cid, idx], function (r) {
+            if (r && r.ok && r.value && typeof r.value === "object") {
+                done(r.value, "")
+                return
+            }
+            done(null, (r && r.error) ? String(r.error) : "Could not read chapter.")
+        }, 30000)
+    }
+
+    function pdfText(cid, done) {
+        if (typeof done !== "function") return
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid || typeof files.caller !== "function") {
+            done(null, "Could not extract PDF text.")
+            return
+        }
+        files.caller("parallel_shelf_core", "pdfText", [cid], function (r) {
+            if (r && r.ok && r.value && typeof r.value === "object") {
+                done(r.value, "")
+                return
+            }
+            done(null, (r && r.error) ? String(r.error) : "Could not extract PDF text.")
+        }, 30000)
+    }
+
     function renderPageDataUrl(cid, page, width, done) {
         function fail(err) {
             if (typeof done === "function") done("", err || "")

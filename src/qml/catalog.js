@@ -10,8 +10,12 @@ var QUEUE_MAX = 20
 var PAGE_CHARS = 5000
 var DELIVERY_WORKS_MAX = 50
 var DELIVERY_BYTES_MAX = 32768
-var BOOK_EXT = ["txt", "md", "pdf"]
+var BOOK_EXT = ["txt", "md", "pdf", "epub"]
 var AUDIO_EXT = ["mp3", "m4a", "ogg"]
+var TEXT_FONT_MIN = 12
+var TEXT_FONT_MAX = 28
+var TEXT_FONT_DEFAULT = 17
+var POSITIONS_MAX = 500
 
 function cleanText(raw, max) {
     if (raw === null || raw === undefined) return ""
@@ -111,6 +115,17 @@ function isGlobalTmp(path) {
 
 function isPdf(bytes) {
     return String(bytes || "").indexOf("%PDF-") === 0
+}
+
+function isEpub(filename) {
+    return extensionOf(filename) === "epub"
+}
+
+function isEpubBytes(bytes) {
+    var s = String(bytes || "")
+    return s.length >= 22
+        && s.charCodeAt(0) === 0x50 && s.charCodeAt(1) === 0x4b
+        && s.charCodeAt(2) === 0x03 && s.charCodeAt(3) === 0x04
 }
 
 // The page-count placeholder Library builds to open a book from disk:
@@ -440,8 +455,14 @@ function adoptStoredCid(work, found) {
 function shareHit(bytes, want, filename) {
     var s = String(bytes || "")
     if (!s.length) return false
-    if (extensionOf(filename) === "pdf") {
+    var ext = extensionOf(filename)
+    if (ext === "pdf") {
         if (!isPdf(s)) return false
+        if (want > 0 && s.length < want) return false
+        return true
+    }
+    if (ext === "epub") {
+        if (!isEpubBytes(s)) return false
         if (want > 0 && s.length < want) return false
         return true
     }
@@ -1202,4 +1223,78 @@ function nextSelectableRow(rows, current, delta) {
     if (current >= 0 && current < n && list[current] && list[current].rowType !== "heading")
         return current
     return -1
+}
+
+function clampFontSize(px) {
+    var n = Math.round(Number(px))
+    if (n !== n || n <= 0) return TEXT_FONT_DEFAULT
+    if (n < TEXT_FONT_MIN) return TEXT_FONT_MIN
+    if (n > TEXT_FONT_MAX) return TEXT_FONT_MAX
+    return n
+}
+
+function readPositions(raw) {
+    var obj = readJson(String(raw || ""))
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {}
+    var out = {}
+    var keys = Object.keys(obj)
+    var i
+    for (i = 0; i < keys.length; i++) {
+        var cid = cleanText(keys[i], 200)
+        var rec = obj[keys[i]]
+        if (!cid || !rec || typeof rec !== "object") continue
+        var ch = Math.max(0, Math.floor(Number(rec.chapter) || 0))
+        var blk = Math.max(0, Math.floor(Number(rec.block) || 0))
+        var at = Math.max(0, Math.floor(Number(rec.updatedAt) || 0))
+        out[cid] = { chapter: ch, block: blk, updatedAt: at }
+    }
+    return out
+}
+
+function positionFor(raw, cid) {
+    var key = cleanText(cid, 200)
+    if (!key) return null
+    var map = readPositions(raw)
+    if (!Object.prototype.hasOwnProperty.call(map, key)) return null
+    return { chapter: map[key].chapter, block: map[key].block }
+}
+
+function savePosition(raw, cid, chapter, block, nowMs) {
+    var key = cleanText(cid, 200)
+    var map = readPositions(raw)
+    if (!key) return JSON.stringify(map)
+    var ch = Math.max(0, Math.floor(Number(chapter) || 0))
+    var blk = Math.max(0, Math.floor(Number(block) || 0))
+    var ts = (nowMs !== undefined && nowMs !== null) ? Math.floor(Number(nowMs) || 0) : Date.now()
+    map[key] = { chapter: ch, block: blk, updatedAt: ts }
+    var keys = Object.keys(map)
+    if (keys.length > POSITIONS_MAX) {
+        keys.sort(function (a, b) {
+            return (map[a].updatedAt || 0) - (map[b].updatedAt || 0)
+        })
+        var drop = keys.length - POSITIONS_MAX
+        var i
+        for (i = 0; i < drop; i++) delete map[keys[i]]
+    }
+    return JSON.stringify(map)
+}
+
+// Map a PDF page index (0-based) to the corresponding block index in pageBlocks.
+function pdfPageToBlock(pageBlocks, page) {
+    if (!pageBlocks || !pageBlocks.length) return 0
+    var p = Math.max(0, Math.min(pageBlocks.length - 1, Math.floor(Number(page) || 0)))
+    return Math.max(0, Math.floor(Number(pageBlocks[p]) || 0))
+}
+
+// Map a block index back to the PDF page index (0-based) whose range contains it.
+function blockToPdfPage(pageBlocks, blockIndex) {
+    if (!pageBlocks || !pageBlocks.length) return 0
+    var b = Math.max(0, Math.floor(Number(blockIndex) || 0))
+    var page = 0
+    var i
+    for (i = 0; i < pageBlocks.length; i++) {
+        if (Number(pageBlocks[i]) <= b) page = i
+        else break
+    }
+    return page
 }

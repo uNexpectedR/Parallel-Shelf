@@ -67,6 +67,7 @@ Item {
     signal textReady(var work, string text)
     signal fileReady(var work, string path)
     signal bytesReady(var work, string bytes)
+    signal epubReady(var work, string path)
     signal fetchFailed(var work, string why)
     signal fileChosen(string path)
     signal saveReady(var work, string path)
@@ -188,6 +189,24 @@ Item {
         property string holds: ""
         property string epoch: ""
         property string downloaded: ""
+        property int textFontSize: 17
+        property string readingPositions: ""
+    }
+
+    function savedTextFontSize() {
+        return Catalog.clampFontSize(saved.textFontSize)
+    }
+
+    function setSavedTextFontSize(px) {
+        saved.textFontSize = Catalog.clampFontSize(px)
+    }
+
+    function savedReadingPosition(cid) {
+        return Catalog.positionFor(saved.readingPositions, cid)
+    }
+
+    function saveReadingPosition(cid, chapter, block) {
+        saved.readingPositions = Catalog.savePosition(saved.readingPositions, cid, chapter, block)
     }
 
     onHostChanged: if (lib.host && !lib.bridge) lib.findBridge()
@@ -279,7 +298,10 @@ Item {
             return
         if (s.indexOf("parallel_shelf_core.renderPage") === 0
                 || s.indexOf("parallel_shelf_core.pdfPageCount") === 0
-                || s.indexOf("parallel_shelf_core.setLegacyViewWrite") === 0)
+                || s.indexOf("parallel_shelf_core.setLegacyViewWrite") === 0
+                || s.indexOf("parallel_shelf_core.epubInfo") === 0
+                || s.indexOf("parallel_shelf_core.epubChapter") === 0
+                || s.indexOf("parallel_shelf_core.pdfText") === 0)
             return
         lastCallError = msg
     }
@@ -845,12 +867,26 @@ Item {
         return n > 1000
     }
 
+    function destEpubReady(n) {
+        n = Number(n) || 0
+        if (n < 22) return false
+        if (!job || job.kind !== "file" || !job.path) return false
+        if (!(job.work && Catalog.isEpub(job.work.filename)))
+            return false
+        var want = jobWant || (job.work.size > 0 ? job.work.size : 0)
+        if (want > 0) return n >= want
+        return n >= 22
+    }
+
     function fetchedEnough() {
-        if (destPdfReady(jobSeen)) return true
+        if (destPdfReady(jobSeen) || destEpubReady(jobSeen)) return true
         if (!job || !jobBytes.length) return false
         if (job.kind === "catalog") return false
         if (job.kind === "file" && job.work && Catalog.extensionOf(job.work.filename) === "pdf"
                 && !Catalog.isPdf(jobBytes))
+            return false
+        if (job.kind === "file" && job.work && Catalog.isEpub(job.work.filename)
+                && !Catalog.isEpubBytes(jobBytes))
             return false
         if (!job.streamDone && jobWant > 0 && jobBytes.length < jobWant) return false
         return true
@@ -1653,6 +1689,27 @@ Item {
         return list
     }
 
+    function openEpubFromDisk(work, path, origin) {
+        holdLoading = false
+        openWatch.stop()
+        openingWork = null
+        lastFetchFrom = origin || "hold"
+        fetchProgress = 1
+        dropJob()
+        function ready(resolvedPath) {
+            epubReady(work, resolvedPath || path || "")
+            if (resolvedPath || path)
+                fileReady(work, resolvedPath || path)
+            next()
+        }
+        var usable = paintPathOf(path)
+        if (usable && files && typeof files.rememberSource === "function") {
+            files.rememberSource(work.cid, usable, function () { ready(usable) })
+            return
+        }
+        ready(path)
+    }
+
     function openFromHold(work, bytes) {
         openWatch.stop()
         openingWork = null
@@ -1660,6 +1717,27 @@ Item {
         log("open bytes cid=" + work.cid + " bytes=" + bytes.length)
         if (Catalog.isText(work.filename)) {
             textReady(work, Catalog.utf8decode(bytes))
+            return
+        }
+        if (Catalog.isEpub(work.filename)) {
+            var staged = paintPathOf(lastShareFile && lastShareFile[work.cid])
+                || paintPathOf(cardHold(work))
+            if (staged) {
+                openEpubFromDisk(work, staged, lastFetchFrom || "lastShare")
+                return
+            }
+            if (files && typeof files.persistHold === "function") {
+                files.persistHold(work.cid, bytes, function (ok, holdPath) {
+                    if (ok && holdPath) {
+                        rememberHold(work.cid, holdPath)
+                        openEpubFromDisk(work, holdPath, lastFetchFrom || "hold")
+                    } else {
+                        epubReady(work, "")
+                    }
+                }, cardSource(work))
+                return
+            }
+            epubReady(work, "")
             return
         }
         if (work.kind === "audiobook") {
@@ -1898,6 +1976,15 @@ Item {
                     onMiss()
                     return
                 }
+                if (Catalog.isEpub(work.filename)) {
+                    if (n >= 22) {
+                        openEpubFromDisk(work, path, origin)
+                        return
+                    }
+                    log("open miss local cid=" + work.cid + " path=" + path + " n=" + n)
+                    onMiss()
+                    return
+                }
                 if (n > 1000)
                     beginDisk(path, origin)
                 else {
@@ -1968,8 +2055,19 @@ Item {
         // wait on Storage's jobWatch instead.
         if (isMine(work) && dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)) {
             log("open timeout dest try cid=" + work.cid)
-            openFromDest(work, dest)
-            return
+            if (Catalog.isEpub(work.filename)) {
+                if (files && typeof files.probe === "function") {
+                    files.probe(dest, function (n) {
+                        if (!openingWork || openingWork.cid !== work.cid) return
+                        if (n >= 22) openEpubFromDisk(work, dest, "downloadToUrl")
+                        else fetchFailed(work, Catalog.CHOOSE_AGAIN)
+                    })
+                    return
+                }
+            } else {
+                openFromDest(work, dest)
+                return
+            }
         }
         if (holdLoading) return
         if (!isMine(work)) scheduleRetryWork(work)
@@ -2320,6 +2418,11 @@ Item {
                 if (!openingWork || openingWork.cid !== work.cid) return
                 // Others always downloadToUrl the CID. Mine opens a dest
                 // already cached on this machine when present.
+                if (isMine(work) && Catalog.isEpub(work.filename) && n >= 22) {
+                    log("open dest already cid=" + work.cid + " n=" + n)
+                    openEpubFromDisk(work, dest, "downloadToUrl")
+                    return
+                }
                 if (isMine(work) && n > 1000) {
                     log("open dest already cid=" + work.cid + " n=" + n)
                     openFromDest(work, dest)
@@ -2395,7 +2498,7 @@ Item {
             if (job !== started) return
             var want = jobWant || (started.work && started.work.size > 0 ? started.work.size : 0)
             if (n > 0 && (started.streamDone || want <= 0 || n >= want)) {
-                if (destPdfReady(n)) {
+                if (destPdfReady(n) || destEpubReady(n)) {
                     finishJob(true, "")
                     return
                 }
@@ -2693,7 +2796,7 @@ Item {
                     finishJob(true, "")
                     return
                 }
-                if (destPdfReady(n)) {
+                if (destPdfReady(n) || destEpubReady(n)) {
                     finishJob(true, "")
                     return
                 }
@@ -2786,7 +2889,7 @@ Item {
                         finishJob(true, "")
                         return
                     }
-                    if (destPdfReady(n)) {
+                    if (destPdfReady(n) || destEpubReady(n)) {
                         finishJob(true, "")
                         return
                     }
@@ -2872,6 +2975,11 @@ Item {
             rememberDownloaded(done.cid)
             openFromDest(done.work, done.path)
             next()
+            return
+        } else if (ok && done.path && done.work && Catalog.isEpub(done.work.filename)) {
+            clearRetryWork(done.cid)
+            rememberDownloaded(done.cid)
+            openEpubFromDisk(done.work, done.path, "downloadToUrl")
             return
         } else if (!ok) {
             var failWhy = (done.work && isMine(done.work))
@@ -3025,7 +3133,7 @@ Item {
         if (!Catalog.cleanText(title, Catalog.TITLE_MAX)) problem = "Give it a title."
         else if (!path) problem = "Choose a file."
         else if (path.charAt(0) !== "/") problem = "Use the full path to the file, starting with /."
-        else if (!Catalog.kindOf(filename)) problem = "That file type is not supported. Use txt, md, pdf, mp3, m4a or ogg."
+        else if (!Catalog.kindOf(filename)) problem = "That file type is not supported. Use txt, md, pdf, epub, mp3, m4a or ogg."
         else if (works.length >= Catalog.WORKS_MAX) problem = "The shelf is full."
         else if (storageState === "starting") problem = "Logos Storage is still starting. Try again in a moment."
         else if (storageState !== "running") problem = "Logos Storage is not running, so nothing can be added."

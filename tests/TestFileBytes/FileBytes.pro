@@ -5,5 +5,6 @@ QT -= widgets
 TARGET = filebytesplugin
 DESTDIR = $$PWD
 INCLUDEPATH += ../../src ../../core/src
+LIBS += -lz
 HEADERS += ../../src/filebytes.h
 SOURCES += ../../src/filebytes.cpp plugin.cpp

@@ -33,11 +33,17 @@ test("text is trimmed, flattened to one line and capped", () => {
 test("the file extension decides book or audiobook", () => {
   assert.equal(c.kindOf("notes.MD"), "book")
   assert.equal(c.kindOf("scan.pdf"), "book")
+  assert.equal(c.kindOf("novel.epub"), "book")
+  assert.equal(c.kindOf("NOVEL.EPUB"), "book")
   assert.equal(c.kindOf("talk.mp3"), "audiobook")
   assert.equal(c.kindOf("setup.exe"), "")
   assert.equal(c.kindOf("no-extension"), "")
   assert.equal(c.isText("a.txt"), true)
   assert.equal(c.isText("a.pdf"), false)
+  assert.equal(c.isText("a.epub"), false)
+  assert.equal(c.isEpub("novel.epub"), true)
+  assert.equal(c.isEpub("NOVEL.EPUB"), true)
+  assert.equal(c.isEpub("scan.pdf"), false)
 })
 
 test("a file address becomes an absolute path", () => {
@@ -747,4 +753,68 @@ test("nextSelectableRow skips Folders heading and respects boundaries", () => {
   assert.equal(c.nextSelectableRow(rows, 0, -1), 0)
   assert.equal(c.nextSelectableRow(rows, -1, -1), 3)
   assert.equal(c.nextSelectableRow([], -1, 1), -1)
+})
+
+test("epub works are accepted, checked by shareHit, and ignored cleanly by old clients", () => {
+  assert.equal(c.kindLabel("pride.epub"), "Book")
+  assert.equal(c.destFileName({ id: "ep1", filename: "pride.epub" }), "ep1.epub")
+  const zipStub = "PK\x03\x04" + "x".repeat(30)
+  assert.equal(c.isEpubBytes(zipStub), true)
+  assert.equal(c.isEpubBytes("%PDF-1.4"), false)
+  assert.equal(c.shareHit(zipStub, 34, "pride.epub"), true)
+  assert.equal(c.shareHit(zipStub, 40, "pride.epub"), false)
+  assert.equal(c.shareHit("not-a-zip-at-all-really", 10, "pride.epub"), false)
+
+  const epubWork = { id: "e1", title: "Pride and Prejudice", author: "Jane Austen",
+                     filename: "pride.epub", cid: "zDvPride", size: 600000, addedAt: 3 }
+  const doc = c.catalogDocument([river, epubWork, night])
+  const parsed = c.readCatalog(doc)
+  assert.equal(parsed.length, 3)
+  assert.equal(parsed[2].kind, "book")
+  assert.equal(parsed[2].filename, "pride.epub")
+
+  // Simulate an older client whose BOOK_EXT does not include "epub"
+  const oldSandbox = {}
+  vm.runInNewContext(source, oldSandbox)
+  oldSandbox.BOOK_EXT = ["txt", "md", "pdf"]
+  const oldParsed = oldSandbox.readCatalog(doc)
+  assert.equal(oldParsed.length, 2)
+  same(oldParsed.map((w) => w.id), ["a1", "b2"])
+
+  const ann = c.catalogPointer("zDvCatWithEpub", [river, epubWork])
+  const oldAnn = oldSandbox.readAnnouncement(ann)
+  assert.equal(oldAnn.cid, "zDvCatWithEpub")
+  assert.equal(oldAnn.works.length, 1)
+  assert.equal(oldAnn.works[0].id, "a1")
+
+  // Announcement containing only an epub still returns the catalog CID without breaking
+  const epubOnlyAnn = c.catalogPointer("zDvEpubOnlyCat", [epubWork])
+  const oldEpubOnly = oldSandbox.readAnnouncement(epubOnlyAnn)
+  assert.equal(oldEpubOnly.cid, "zDvEpubOnlyCat")
+  same(oldEpubOnly.works, [])
+})
+
+test("font size clamping, reading position persistence, and PDF page/block mapping", () => {
+  assert.equal(c.clampFontSize(17), 17)
+  assert.equal(c.clampFontSize(6), c.TEXT_FONT_MIN)
+  assert.equal(c.clampFontSize(99), c.TEXT_FONT_MAX)
+  assert.equal(c.clampFontSize("bad"), c.TEXT_FONT_DEFAULT)
+
+  let raw = ""
+  assert.equal(c.positionFor(raw, "zDvBook"), null)
+  raw = c.savePosition(raw, "zDvBook", 3, 14, 1000)
+  same(c.positionFor(raw, "zDvBook"), { chapter: 3, block: 14 })
+  raw = c.savePosition(raw, "zDvBook", 5, 2, 2000)
+  same(c.positionFor(raw, "zDvBook"), { chapter: 5, block: 2 })
+  assert.equal(c.positionFor("not-json", "zDvBook"), null)
+
+  const pageBlocks = [0, 4, 9, 15]
+  assert.equal(c.pdfPageToBlock(pageBlocks, 0), 0)
+  assert.equal(c.pdfPageToBlock(pageBlocks, 2), 9)
+  assert.equal(c.pdfPageToBlock(pageBlocks, 99), 15)
+  assert.equal(c.blockToPdfPage(pageBlocks, 0), 0)
+  assert.equal(c.blockToPdfPage(pageBlocks, 3), 0)
+  assert.equal(c.blockToPdfPage(pageBlocks, 4), 1)
+  assert.equal(c.blockToPdfPage(pageBlocks, 11), 2)
+  assert.equal(c.blockToPdfPage(pageBlocks, 20), 3)
 })

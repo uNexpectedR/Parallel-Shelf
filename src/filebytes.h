@@ -32,6 +32,9 @@ public:
                                    const QString &dest = QString()) const;
     Q_INVOKABLE QString renderPageDataUrl(const QString &cid, int page, int width) const;
     Q_INVOKABLE int pdfPageCount(const QString &cid, const QString &path = QString()) const;
+    Q_INVOKABLE QString epubInfo(const QString &cid) const;
+    Q_INVOKABLE QString epubChapter(const QString &cid, int index) const;
+    Q_INVOKABLE QString pdfText(const QString &cid) const;
     Q_INVOKABLE void setLegacyViewWrite(bool enabled) const;
     Q_INVOKABLE bool legacyViewWrite() const;
     Q_INVOKABLE QString sandboxSourceFor(const QString &dataUrl) const;

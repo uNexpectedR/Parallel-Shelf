@@ -26,6 +26,9 @@ public:
                            const std::string& dest);
     std::string renderPageDataUrl(const std::string& cid, int64_t page, int64_t width);
     std::string pdfPageCount(const std::string& cid, const std::string& path);
+    std::string epubInfo(const std::string& cid);
+    std::string epubChapter(const std::string& cid, int64_t index);
+    std::string pdfText(const std::string& cid);
     std::string setLegacyViewWrite(bool enabled);
 
 protected:

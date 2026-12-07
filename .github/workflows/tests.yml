@@ -19,7 +19,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config poppler-utils \
+            build-essential pkg-config poppler-utils zlib1g-dev \
             libgl1 libegl1 libxkbcommon0 libfontconfig1 libdbus-1-3
       - name: Install Qt 6.8
         # ubuntu-24.04 apt ships Qt 6.4, which lacks QML QtCore Settings/StandardPaths (added in Qt 6.5).

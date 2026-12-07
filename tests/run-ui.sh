@@ -77,6 +77,24 @@ cp "$book" "$work/farewell-to-westphalia-foss-edition.pdf"
 cp "$work/farewell-to-westphalia-foss-edition.pdf" \
    "$work/Users/unexpectedr/Downloads/farewell-to-westphalia-foss-edition.pdf"
 
+# Real public-domain EPUB fixture: Pride and Prejudice (Project Gutenberg #1342, noimages).
+epub_url="https://www.gutenberg.org/ebooks/1342.epub.noimages"
+epub_sha256="cb0d439ee71c4a14f18249759ad5bf1f753b201a298ccb0b10b53536bf5818b6"
+epub_book="$book_cache/pride-and-prejudice-pg1342-noimages.epub"
+if [ ! -f "$epub_book" ] || [ "$(sha256_of "$epub_book")" != "$epub_sha256" ]; then
+  mkdir -p "$book_cache"
+  curl -fsSL --retry 3 -o "$epub_book.part" "$epub_url"
+  if [ "$(sha256_of "$epub_book.part")" != "$epub_sha256" ]; then
+    echo "run-ui: $epub_url does not match the pinned checksum" >&2
+    rm -f "$epub_book.part"
+    exit 1
+  fi
+  mv "$epub_book.part" "$epub_book"
+fi
+cp "$epub_book" "$work/pride-and-prejudice-pg1342-noimages.epub"
+cp "$work/pride-and-prejudice-pg1342-noimages.epub" \
+   "$work/Users/unexpectedr/Downloads/pride-and-prejudice-pg1342-noimages.epub"
+
 # shellcheck disable=SC2086
 g++ -std=c++17 -fPIC -o "$work/path_guard" \
   -I"$repo/core/src" \
@@ -118,6 +136,13 @@ g++ -std=c++17 -fPIC -o "$work/render_page" \
   "$here/render_page.cpp" \
   $qt_core_gui_flags
 "$work/render_page"
+
+# shellcheck disable=SC2086
+g++ -std=c++17 -fPIC -o "$work/epub" \
+  -I"$repo/core/src" \
+  "$here/epub.cpp" \
+  $qt_core_flags -lz
+"$work/epub" "$work/pride-and-prejudice-pg1342-noimages.epub"
 
 export QML2_IMPORT_PATH="$repo/src/qml:$repo/tests${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
 export QML_IMPORT_PATH="$QML2_IMPORT_PATH"

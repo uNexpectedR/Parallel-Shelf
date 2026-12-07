@@ -42,6 +42,15 @@ Item {
     property string readingPdf: ""
     property string readingPdfUrl: ""
     property string readingPath: ""
+    property bool readingEpub: false
+    property var readingEpubInfo: null
+    property int readingChapter: 0
+    property var readingChapterCache: ({})
+    property int epubLoadGen: 0
+    property bool readingTextMode: false
+    property var pdfTextCache: ({})
+    property int pdfTextGen: 0
+    property int textFontSize: 17
     property var listening: null
     property string listeningNote: ""
     property string listeningPath: ""
@@ -233,10 +242,88 @@ Item {
         })
     }
 
+    function requestSandboxEpubCover(cid, onDone) {
+        cid = Catalog.cleanText(cid, 200)
+        var api = root.sandboxImagesApi()
+        if (!cid || !api) {
+            if (typeof onDone === "function")
+                onDone({ ok: false, source: "", code: "error", reason: "cover unavailable" })
+            return
+        }
+        var reg = root.ensureSandboxRegistry()
+        var key = SandboxImg.epubCoverCacheKey(cid)
+        var cached = SandboxImg.lookupCachedSandboxImage(reg, key)
+        if (cached) {
+            root.retainSandboxImageUrl(cached)
+            if (typeof onDone === "function")
+                onDone({ ok: true, source: cached, code: "ok", reason: "" })
+            return
+        }
+        var existing = SandboxImg.safeMapGet(root.sandboxImageInFlight, key)
+        if (existing) {
+            if (typeof onDone === "function")
+                existing.push(onDone)
+            return
+        }
+        var waiters = typeof onDone === "function" ? [onDone] : []
+        SandboxImg.safeMapSet(root.sandboxImageInFlight, key, waiters)
+
+        function deliver(resolved) {
+            var list = SandboxImg.safeMapGet(root.sandboxImageInFlight, key) || waiters
+            SandboxImg.safeMapDelete(root.sandboxImageInFlight, key)
+            if (!list.length) return
+            if (resolved && resolved.ok && resolved.source) {
+                var r
+                for (r = 0; r < list.length; r++)
+                    root.retainSandboxImageUrl(resolved.source)
+            }
+            var i
+            for (i = 0; i < list.length; i++) {
+                try {
+                    list[i](resolved)
+                } catch (e) {
+                    if (resolved && resolved.ok && resolved.source)
+                        root.releaseSandboxImageUrl(resolved.source)
+                }
+            }
+        }
+
+        disk.epubInfo(cid, function (info, err) {
+            var liveApi = root.sandboxImagesApi()
+            if (!liveApi) {
+                deliver({ ok: false, source: "", code: "error", reason: "cover unavailable" })
+                return
+            }
+            var hit = SandboxImg.lookupCachedSandboxImage(reg, key)
+            if (hit) {
+                deliver({ ok: true, source: hit, code: "ok", reason: "" })
+                return
+            }
+            var dataUrl = (info && typeof info.coverDataUrl === "string") ? info.coverDataUrl : ""
+            if (!dataUrl) {
+                deliver({ ok: false, source: "", code: "not_found", reason: String(err || "") })
+                return
+            }
+            var curList = SandboxImg.safeMapGet(root.sandboxImageInFlight, key) || waiters
+            if (!curList.length) {
+                SandboxImg.safeMapDelete(root.sandboxImageInFlight, key)
+                return
+            }
+            var res = SandboxImg.resolveSandboxDataUrl(dataUrl, function (u) {
+                return liveApi.sourceFor(u)
+            })
+            if (res.ok && res.source)
+                SandboxImg.registerSandboxImage(reg, key, res.source)
+            deliver(res)
+        })
+    }
+
     Component.onCompleted: {
         if (!root.logosHost) {
             try { root.logosHost = logos } catch (e) {}
         }
+        if (library && typeof library.savedTextFontSize === "function")
+            root.textFontSize = library.savedTextFontSize()
     }
 
     Component.onDestruction: {
@@ -246,7 +333,10 @@ Item {
 
     Keys.onEscapePressed: {
         if (reading) {
-            if (reader.fullScreen) {
+            if (reader.chaptersOpen) {
+                reader.chaptersOpen = false
+                reader.focusReader()
+            } else if (reader.fullScreen) {
                 reader.fullScreen = false
                 reader.focusReader()
             } else {
@@ -313,7 +403,9 @@ Item {
         var i
         for (i = 0; i < library.works.length; i++) {
             var w = library.works[i]
-            if (w && w.cid && Catalog.extensionOf(w.filename) === "pdf")
+            if (!w || !w.cid) continue
+            var ext = Catalog.extensionOf(w.filename)
+            if (ext === "pdf" || (ext === "epub" && root.hasSandboxImagesApi()))
                 root.paintCover(w.cid)
         }
     }
@@ -554,6 +646,101 @@ Item {
         paintWait.start()
     }
 
+    function loadEpubBook(work) {
+        if (!work || !root.isOpen(root.reading, work)) return
+        var gen = ++root.epubLoadGen
+        root.readingNote = "Opening…"
+        disk.epubInfo(work.cid, function (info, err) {
+            if (gen !== root.epubLoadGen || !root.isOpen(root.reading, work))
+                return
+            if (!info || !info.chapters || !info.chapters.length) {
+                root.readingNote = err || "Could not open this EPUB."
+                return
+            }
+            root.readingEpubInfo = info
+            if (info.coverDataUrl && root.hasSandboxImagesApi())
+                root.paintCover(work.cid)
+            var savedPos = library.savedReadingPosition(work.cid)
+            var startChapter = savedPos
+                ? Math.max(0, Math.min(info.chapters.length - 1, savedPos.chapter))
+                : 0
+            var startBlock = savedPos ? Math.max(0, savedPos.block) : 0
+            root.loadEpubChapter(work, startChapter, startBlock, false)
+        })
+    }
+
+    function loadEpubChapter(work, chapterIdx, targetBlock, goToEnd) {
+        if (!work || !root.isOpen(root.reading, work) || !root.readingEpubInfo) return
+        var chapters = root.readingEpubInfo.chapters || []
+        if (chapterIdx < 0 || chapterIdx >= chapters.length) return
+        var gen = ++root.epubLoadGen
+        root.readingChapter = chapterIdx
+        var cached = root.readingChapterCache[chapterIdx]
+        if (cached && cached.length) {
+            root.readingNote = ""
+            reader.setTextBlocks(cached, targetBlock || 0, !!goToEnd)
+            return
+        }
+        root.readingNote = "Loading chapter…"
+        disk.epubChapter(work.cid, chapterIdx, function (ch, err) {
+            if (gen !== root.epubLoadGen || !root.isOpen(root.reading, work))
+                return
+            if (!ch || !ch.blocks || !ch.blocks.length) {
+                root.readingNote = err || "Could not load this chapter."
+                return
+            }
+            var nextCache = root.readingChapterCache || ({})
+            nextCache[chapterIdx] = ch.blocks
+            root.readingChapterCache = nextCache
+            root.readingNote = ""
+            reader.setTextBlocks(ch.blocks, targetBlock || 0, !!goToEnd)
+        })
+    }
+
+    function togglePdfTextMode(enabled) {
+        var work = root.reading
+        if (!work || !Catalog.isPdf(root.readingPdf)) return
+        if (!enabled) {
+            var cachedBack = root.pdfTextCache && root.pdfTextCache[work.cid]
+            if (cachedBack && cachedBack.pageBlocks && cachedBack.pageBlocks.length) {
+                var mapped = Catalog.blockToPdfPage(cachedBack.pageBlocks, reader.currentTextBlock())
+                mapped = Math.max(0, Math.min(root.readingPages.length - 1, mapped))
+                if (reader.page !== mapped)
+                    reader.page = mapped
+            }
+            root.readingTextMode = false
+            root.readingNote = ""
+            root.paintCorePage(work, reader.page)
+            return
+        }
+        root.readingTextMode = true
+        var pdfPage = reader.page
+        var cached = root.pdfTextCache && root.pdfTextCache[work.cid]
+        if (cached && cached.blocks && cached.blocks.length) {
+            var targetBlock = Catalog.pdfPageToBlock(cached.pageBlocks, pdfPage)
+            root.readingNote = ""
+            reader.setTextBlocks(cached.blocks, targetBlock, false)
+            return
+        }
+        var gen = ++root.pdfTextGen
+        reader.setTextBlocks([], 0, false)
+        root.readingNote = "Loading text…"
+        disk.pdfText(work.cid, function (data, err) {
+            if (gen !== root.pdfTextGen || !root.isOpen(root.reading, work) || !root.readingTextMode)
+                return
+            if (!data || !data.blocks || !data.blocks.length) {
+                root.readingNote = err || "Could not extract text from this PDF."
+                return
+            }
+            var nextCache = root.pdfTextCache || ({})
+            nextCache[work.cid] = data
+            root.pdfTextCache = nextCache
+            root.readingNote = ""
+            var target = Catalog.pdfPageToBlock(data.pageBlocks, reader.page)
+            reader.setTextBlocks(data.blocks, target, false)
+        })
+    }
+
     function open(work) {
         root.notice = ""
         if (library && typeof library.filledWork === "function")
@@ -568,12 +755,26 @@ Item {
             paintWait.stop()
             paintGen++
             paintFailed = false
+            epubLoadGen++
+            pdfTextGen++
             reading = work
             readingPages = []
             readingNote = "Opening…"
             readingPdf = ""
             root.clearReaderPdfUrl()
             readingPath = ""
+            readingEpub = Catalog.isEpub(work.filename)
+            readingEpubInfo = null
+            readingChapter = 0
+            readingChapterCache = ({})
+            readingTextMode = false
+            pdfTextCache = ({})
+            if (library && typeof library.savedTextFontSize === "function")
+                root.textFontSize = library.savedTextFontSize()
+            if (reader) {
+                reader.chaptersOpen = false
+                reader.setTextBlocks([], 0, false)
+            }
         }
         library.fetch(work)
     }
@@ -585,17 +786,29 @@ Item {
     }
 
     function closeReader() {
+        if (reading && reading.cid && readingEpub && reader && reader.textReader.screenCount > 0)
+            library.saveReadingPosition(reading.cid, readingChapter, reader.currentTextBlock())
         paintWatch.stop()
         paintWait.stop()
         paintGen++
         paintFailed = false
+        epubLoadGen++
+        pdfTextGen++
         reader.fullScreen = false
+        reader.chaptersOpen = false
+        reader.setTextBlocks([], 0, false)
         reading = null
         readingPages = []
         readingPdf = ""
         root.clearReaderPdfUrl()
         readingPath = ""
         readingNote = ""
+        readingEpub = false
+        readingEpubInfo = null
+        readingChapter = 0
+        readingChapterCache = ({})
+        readingTextMode = false
+        pdfTextCache = ({})
         root.forceActiveFocus()
     }
 
@@ -704,6 +917,13 @@ Item {
                 root.paintCover(work.cid)
         }
 
+        onEpubReady: function (work, path) {
+            if (!root.isOpen(root.reading, work)) return
+            root.readingPath = path || ""
+            root.readingEpub = true
+            root.loadEpubBook(work)
+        }
+
         onFileReady: function (work, path) {
             if (root.isOpen(root.listening, work)) {
                 root.listeningPath = path
@@ -715,6 +935,7 @@ Item {
                 }
             } else if (root.isOpen(root.reading, work)) {
                 root.readingPath = path
+                if (root.readingEpub) return
                 if (root.readingPages.length) return
                 if (String(root.readingPdf).indexOf("%PDF-") === 0) {
                     root.readingPages = Catalog.pdfPages(root.readingPdf)
@@ -744,7 +965,7 @@ Item {
 
         onWorkAvailable: function (work) {
             if (!work) return
-            if (root.isOpen(root.reading, work) && root.readingPages.length === 0) {
+            if (root.isOpen(root.reading, work) && !(reader && reader.hasActiveContent)) {
                 root.open(work)
                 return
             }
@@ -1164,6 +1385,11 @@ Item {
         pdfBytes: root.readingPdf
         progress: library.fetchProgress
         pdfUrl: root.readingPdfUrl
+        showingEpub: root.readingEpub
+        textMode: root.readingTextMode
+        textChapters: (root.readingEpubInfo && root.readingEpubInfo.chapters) ? root.readingEpubInfo.chapters : []
+        textChapter: root.readingChapter
+        textFontSize: root.textFontSize
         onClosed: root.closeReader()
         onPdfPageReady: {
             paintWatch.stop()
@@ -1172,8 +1398,23 @@ Item {
                 root.readingNote = ""
         }
         onPageChanged: {
-            if (root.reading && Catalog.isPdf(root.readingPdf))
+            if (root.reading && Catalog.isPdf(root.readingPdf) && !root.readingTextMode)
                 root.paintCorePage(root.reading, reader.page)
+        }
+        onTextModeToggled: function (enabled) {
+            root.togglePdfTextMode(enabled)
+        }
+        onFontSizeChangeRequested: function (newSize) {
+            root.textFontSize = Catalog.clampFontSize(newSize)
+            library.setSavedTextFontSize(root.textFontSize)
+        }
+        onChapterRequested: function (chapterIndex, goToEnd) {
+            if (root.reading && root.readingEpub)
+                root.loadEpubChapter(root.reading, chapterIndex, 0, goToEnd)
+        }
+        onTextPositionChanged: function (chapterIndex, blockIndex) {
+            if (root.reading && root.reading.cid && root.readingEpub)
+                library.saveReadingPosition(root.reading.cid, chapterIndex, blockIndex)
         }
     }
 

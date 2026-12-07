@@ -1,0 +1,592 @@
+import QtQuick 2.15
+
+// Paginated reflowed text reader for EPUB books and PDF Text mode.
+// Never scrolls: lays blocks out into exact page-sized screens and preserves
+// the first visible block across font-size changes and window resizes.
+Item {
+    id: reader
+    objectName: "textReader"
+    clip: true
+
+    property var pal: ({ paper: "#f3eee4", white: "#fffcf7", line: "#d5cec0", ink: "#1c2321",
+                         mute: "#5c675f", teal: "#6a838b", tealDeep: "#4f686f", paperDeep: "#e7dfd0" })
+    property var blocks: []
+    property int fontSize: 17
+    property bool hasPrevChapter: false
+    property bool hasNextChapter: false
+
+    property var screens: []
+    property int screenIndex: 0
+    readonly property int screenCount: screens.length
+    readonly property var currentScreen: (screenIndex >= 0 && screenIndex < screens.length)
+                                         ? screens[screenIndex] : null
+    readonly property var currentItems: currentScreen ? currentScreen.items : []
+    readonly property int currentBlockIndex: currentScreen ? currentScreen.firstBlock : _pendingBlock
+
+    readonly property int horizontalPad: Math.max(24, Math.min(56, Math.round(width * 0.06)))
+    readonly property int verticalPad: 18
+    // Comfortable ~65-75 character line length centered inside generous margins.
+    readonly property int columnWidth: Math.max(200, Math.min(Math.max(200, width - horizontalPad * 2),
+                                                              Math.round(fontSize * 34)))
+    readonly property int pageHeight: Math.max(80, height - verticalPad * 2)
+
+    property int _pendingBlock: 0
+    property bool _pendingEnd: false
+    property bool _suppressPositionEmit: false
+    property bool _layoutReady: false
+
+    signal positionChanged(int blockIndex, int screenIndex, int screenCount)
+    signal requestNextChapter()
+    signal requestPrevChapter()
+
+    function styleFor(kind) {
+        var fs = Math.max(12, Math.min(28, Number(reader.fontSize) || 17))
+        if (kind === "h1") {
+            return {
+                pixelSize: Math.round(fs * 1.55),
+                bold: true,
+                italic: false,
+                lineHeight: 1.25,
+                topMargin: Math.round(fs * 0.65),
+                bottomMargin: Math.round(fs * 0.85),
+                leftIndent: 0,
+                isQuote: false,
+                isList: false,
+                isHr: false
+            }
+        }
+        if (kind === "h2") {
+            return {
+                pixelSize: Math.round(fs * 1.32),
+                bold: true,
+                italic: false,
+                lineHeight: 1.28,
+                topMargin: Math.round(fs * 0.55),
+                bottomMargin: Math.round(fs * 0.72),
+                leftIndent: 0,
+                isQuote: false,
+                isList: false,
+                isHr: false
+            }
+        }
+        if (kind === "h3") {
+            return {
+                pixelSize: Math.round(fs * 1.15),
+                bold: true,
+                italic: false,
+                lineHeight: 1.32,
+                topMargin: Math.round(fs * 0.45),
+                bottomMargin: Math.round(fs * 0.58),
+                leftIndent: 0,
+                isQuote: false,
+                isList: false,
+                isHr: false
+            }
+        }
+        if (kind === "quote") {
+            return {
+                pixelSize: Math.max(12, fs - 1),
+                bold: false,
+                italic: true,
+                lineHeight: 1.48,
+                topMargin: Math.round(fs * 0.25),
+                bottomMargin: Math.round(fs * 0.75),
+                leftIndent: 20,
+                isQuote: true,
+                isList: false,
+                isHr: false
+            }
+        }
+        if (kind === "li") {
+            return {
+                pixelSize: fs,
+                bold: false,
+                italic: false,
+                lineHeight: 1.48,
+                topMargin: 0,
+                bottomMargin: Math.round(fs * 0.45),
+                leftIndent: 20,
+                isQuote: false,
+                isList: true,
+                isHr: false
+            }
+        }
+        if (kind === "hr") {
+            return {
+                pixelSize: fs,
+                bold: false,
+                italic: false,
+                lineHeight: 1.0,
+                topMargin: Math.round(fs * 0.5),
+                bottomMargin: Math.round(fs * 0.5),
+                leftIndent: 0,
+                isQuote: false,
+                isList: false,
+                isHr: true
+            }
+        }
+        return {
+            pixelSize: fs,
+            bold: false,
+            italic: false,
+            lineHeight: 1.52,
+            topMargin: 0,
+            bottomMargin: Math.round(fs * 0.72),
+            leftIndent: 0,
+            isQuote: false,
+            isList: false,
+            isHr: false
+        }
+    }
+
+    function measureTextHeight(styledText, st) {
+        if (st.isHr) return 12
+        var w = Math.max(120, reader.columnWidth - st.leftIndent)
+        measurer.width = w
+        measurer.font.pixelSize = st.pixelSize
+        measurer.font.bold = st.bold
+        measurer.font.italic = st.italic
+        measurer.lineHeight = st.lineHeight
+        measurer.text = String(styledText || "")
+        return Math.max(st.pixelSize, Math.ceil(measurer.contentHeight))
+    }
+
+    // Collect safe break offsets (spaces outside <...> tags) along with active <b>/<i> state.
+    function breakPointsOf(styled) {
+        var s = String(styled || "")
+        var pts = []
+        var stack = []
+        var i = 0
+        var n = s.length
+        while (i < n) {
+            var ch = s.charAt(i)
+            if (ch === "<") {
+                var gt = s.indexOf(">", i + 1)
+                if (gt > i) {
+                    var tag = s.substring(i + 1, gt).toLowerCase()
+                    if (tag === "b") stack.push("b")
+                    else if (tag === "i") stack.push("i")
+                    else if (tag === "/b" || tag === "/i") {
+                        var want = tag.charAt(1)
+                        var k
+                        for (k = stack.length - 1; k >= 0; k--) {
+                            if (stack[k] === want) {
+                                stack.splice(k, 1)
+                                break
+                            }
+                        }
+                    }
+                    i = gt + 1
+                    continue
+                }
+            }
+            if (ch === " ") {
+                pts.push({ pos: i, stack: stack.slice(0) })
+            }
+            i++
+        }
+        return pts
+    }
+
+    function closeTags(stack) {
+        var out = ""
+        var i
+        for (i = stack.length - 1; i >= 0; i--) out += "</" + stack[i] + ">"
+        return out
+    }
+
+    function openTags(stack) {
+        var out = ""
+        var i
+        for (i = 0; i < stack.length; i++) out += "<" + stack[i] + ">"
+        return out
+    }
+
+    // Split a single tall styled block into slices that each fit within maxHeight.
+    function splitBlockToFit(blockIndex, kind, styledText, st, maxHeight) {
+        var out = []
+        var rest = String(styledText || "")
+        var first = true
+        var guard = 0
+        while (rest.length > 0 && guard++ < 200) {
+            var h = measureTextHeight(rest, st)
+            if (h <= maxHeight) {
+                out.push({
+                    blockIndex: blockIndex,
+                    kind: kind,
+                    text: rest,
+                    height: h,
+                    isContinuation: !first
+                })
+                break
+            }
+            var pts = breakPointsOf(rest)
+            if (!pts.length) {
+                out.push({
+                    blockIndex: blockIndex,
+                    kind: kind,
+                    text: rest,
+                    height: h,
+                    isContinuation: !first
+                })
+                break
+            }
+            var lo = 0
+            var hi = pts.length - 1
+            var best = -1
+            var bestH = h
+            while (lo <= hi) {
+                var mid = Math.floor((lo + hi) / 2)
+                var cand = rest.substring(0, pts[mid].pos) + closeTags(pts[mid].stack)
+                var ch = measureTextHeight(cand, st)
+                if (ch <= maxHeight) {
+                    best = mid
+                    bestH = ch
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
+                }
+            }
+            if (best < 0) {
+                best = 0
+                var forced = rest.substring(0, pts[0].pos) + closeTags(pts[0].stack)
+                bestH = measureTextHeight(forced, st)
+            }
+            var cut = pts[best]
+            var head = rest.substring(0, cut.pos) + closeTags(cut.stack)
+            out.push({
+                blockIndex: blockIndex,
+                kind: kind,
+                text: head,
+                height: bestH,
+                isContinuation: !first
+            })
+            var tailStart = cut.pos + 1
+            while (tailStart < rest.length && rest.charAt(tailStart) === " ")
+                tailStart++
+            rest = openTags(cut.stack) + rest.substring(tailStart)
+            first = false
+        }
+        return out
+    }
+
+    function screenForBlock(list, blockIdx) {
+        if (!list || !list.length) return 0
+        var target = Math.max(0, Math.floor(Number(blockIdx) || 0))
+        var best = 0
+        var i
+        for (i = 0; i < list.length; i++) {
+            if (list[i].firstBlock <= target && target <= list[i].lastBlock)
+                return i
+            if (list[i].firstBlock <= target)
+                best = i
+        }
+        return best
+    }
+
+    function repaginate(keepBlock, goToEnd) {
+        var list = reader.blocks || []
+        if (!list.length) {
+            reader._suppressPositionEmit = true
+            reader.screens = []
+            reader.screenIndex = 0
+            reader._suppressPositionEmit = false
+            return
+        }
+        if (reader.width < 40 || reader.height < 40) {
+            if (keepBlock !== undefined && keepBlock !== null)
+                reader._pendingBlock = Math.max(0, Math.floor(Number(keepBlock) || 0))
+            if (goToEnd !== undefined)
+                reader._pendingEnd = !!goToEnd
+            return
+        }
+
+        var anchor = (keepBlock !== undefined && keepBlock !== null)
+                     ? Math.max(0, Math.floor(Number(keepBlock) || 0))
+                     : reader.currentBlockIndex
+        var wantEnd = goToEnd !== undefined ? !!goToEnd : reader._pendingEnd
+        reader._pendingEnd = false
+        reader._pendingBlock = anchor
+
+        var maxH = reader.pageHeight
+        var built = []
+        var curItems = []
+        var curH = 0
+
+        function pushScreen() {
+            if (!curItems.length) return
+            built.push({
+                items: curItems,
+                firstBlock: curItems[0].blockIndex,
+                lastBlock: curItems[curItems.length - 1].blockIndex
+            })
+            curItems = []
+            curH = 0
+        }
+
+        var i
+        for (i = 0; i < list.length; i++) {
+            var b = list[i]
+            if (!b) continue
+            var kind = String(b.kind || "p")
+            var text = String(b.text || "")
+            if (kind !== "hr" && !text.length) continue
+            var st = styleFor(kind)
+            var slices
+            if (st.isHr) {
+                slices = [{ blockIndex: i, kind: "hr", text: "", height: 12, isContinuation: false }]
+            } else {
+                var h = measureTextHeight(text, st)
+                if (h > maxH)
+                    slices = splitBlockToFit(i, kind, text, st, maxH)
+                else
+                    slices = [{ blockIndex: i, kind: kind, text: text, height: h, isContinuation: false }]
+            }
+            var j
+            for (j = 0; j < slices.length; j++) {
+                var sl = slices[j]
+                var topM = (curItems.length === 0 || sl.isContinuation) ? 0 : st.topMargin
+                var botM = st.bottomMargin
+                var need = topM + sl.height
+                if (curItems.length > 0 && curH + need > maxH) {
+                    pushScreen()
+                    topM = 0
+                    need = sl.height
+                }
+                curItems.push({
+                    blockIndex: sl.blockIndex,
+                    kind: sl.kind,
+                    text: sl.text,
+                    isContinuation: sl.isContinuation,
+                    topMargin: topM,
+                    bottomMargin: botM,
+                    pixelSize: st.pixelSize,
+                    bold: st.bold,
+                    italic: st.italic,
+                    lineHeight: st.lineHeight,
+                    leftIndent: st.leftIndent,
+                    isQuote: st.isQuote,
+                    isList: st.isList,
+                    isHr: st.isHr
+                })
+                curH += need + botM
+            }
+        }
+        pushScreen()
+
+        var nextIdx = wantEnd
+            ? Math.max(0, built.length - 1)
+            : screenForBlock(built, anchor)
+
+        reader._layoutReady = true
+        reader._suppressPositionEmit = true
+        reader.screens = built
+        reader.screenIndex = nextIdx
+        reader._suppressPositionEmit = false
+        reader._pendingBlock = reader.currentBlockIndex
+        if (built.length > 0)
+            reader.positionChanged(reader.currentBlockIndex, reader.screenIndex, built.length)
+    }
+
+    function setBlocks(newBlocks, targetBlock, goToEnd) {
+        reader._pendingBlock = Math.max(0, Math.floor(Number(targetBlock) || 0))
+        reader._pendingEnd = !!goToEnd
+        reader.blocks = newBlocks || []
+        reader.repaginate(reader._pendingBlock, reader._pendingEnd)
+    }
+
+    function goToScreen(index) {
+        if (!reader.screens.length) return false
+        var target = Math.max(0, Math.min(reader.screens.length - 1, Math.floor(Number(index) || 0)))
+        if (target === reader.screenIndex) return false
+        reader.screenIndex = target
+        return true
+    }
+
+    function goToBlock(blockIdx) {
+        reader._pendingBlock = Math.max(0, Math.floor(Number(blockIdx) || 0))
+        reader._pendingEnd = false
+        if (!reader.screens.length) return false
+        var target = screenForBlock(reader.screens, reader._pendingBlock)
+        reader.screenIndex = target
+        return true
+    }
+
+    function canPrev() {
+        return reader.screenIndex > 0 || reader.hasPrevChapter
+    }
+
+    function canNext() {
+        return (reader.screens.length > 0 && reader.screenIndex < reader.screens.length - 1)
+               || reader.hasNextChapter
+    }
+
+    function nextScreen() {
+        if (!reader.screens.length) return false
+        if (reader.screenIndex < reader.screens.length - 1) {
+            reader.screenIndex = reader.screenIndex + 1
+            return true
+        }
+        if (reader.hasNextChapter) {
+            reader.requestNextChapter()
+            return true
+        }
+        return false
+    }
+
+    function prevScreen() {
+        if (!reader.screens.length) return false
+        if (reader.screenIndex > 0) {
+            reader.screenIndex = reader.screenIndex - 1
+            return true
+        }
+        if (reader.hasPrevChapter) {
+            reader.requestPrevChapter()
+            return true
+        }
+        return false
+    }
+
+    function firstScreen() {
+        if (!reader.screens.length) return false
+        if (reader.screenIndex === 0) return false
+        reader.screenIndex = 0
+        return true
+    }
+
+    function lastScreen() {
+        if (!reader.screens.length) return false
+        var last = reader.screens.length - 1
+        if (reader.screenIndex === last) return false
+        reader.screenIndex = last
+        return true
+    }
+
+    onScreenIndexChanged: {
+        if (!reader._suppressPositionEmit && reader.screens.length > 0) {
+            reader._pendingBlock = reader.currentBlockIndex
+            reader.positionChanged(reader.currentBlockIndex, reader.screenIndex, reader.screens.length)
+        }
+    }
+
+    onFontSizeChanged: {
+        if (reader.blocks && reader.blocks.length)
+            reader.repaginate(reader.currentBlockIndex, false)
+    }
+
+    onWidthChanged: {
+        if (reader.blocks && reader.blocks.length)
+            reader.repaginate(reader.currentBlockIndex, reader._pendingEnd)
+    }
+
+    onHeightChanged: {
+        if (reader.blocks && reader.blocks.length)
+            reader.repaginate(reader.currentBlockIndex, reader._pendingEnd)
+    }
+
+    // Hidden measurement probe using the exact StyledText layout engine.
+    Text {
+        id: measurer
+        visible: false
+        width: reader.columnWidth
+        wrapMode: Text.WordWrap
+        textFormat: Text.StyledText
+        font.family: "Georgia"
+        font.pixelSize: reader.fontSize
+        lineHeight: 1.52
+        lineHeightMode: Text.ProportionalHeight
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: reader.pal ? reader.pal.white : "#fffcf7"
+    }
+
+    Item {
+        id: pageFrame
+        objectName: "textPageFrame"
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.topMargin: reader.verticalPad
+        anchors.bottomMargin: reader.verticalPad
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: reader.columnWidth
+        clip: true
+
+        Column {
+            id: pageColumn
+            objectName: "textPageColumn"
+            width: parent.width
+            spacing: 0
+
+            Repeater {
+                id: blockRepeater
+                model: reader.currentItems
+
+                delegate: Item {
+                    id: blockWrap
+                    required property var modelData
+                    width: pageColumn.width
+                    height: (modelData.topMargin || 0)
+                            + (modelData.isHr ? 12 : blockText.implicitHeight)
+                            + (modelData.bottomMargin || 0)
+
+                    // Horizontal rule
+                    Rectangle {
+                        visible: !!blockWrap.modelData.isHr
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: (blockWrap.modelData.topMargin || 0) + 5
+                        width: Math.round(parent.width * 0.36)
+                        height: 1
+                        color: reader.pal ? reader.pal.line : "#d5cec0"
+                    }
+
+                    // Quote left bar
+                    Rectangle {
+                        visible: !!blockWrap.modelData.isQuote
+                        x: 6
+                        y: (blockWrap.modelData.topMargin || 0) + 2
+                        width: 3
+                        height: Math.max(0, blockText.implicitHeight - 4)
+                        radius: 1
+                        color: reader.pal ? reader.pal.line : "#d5cec0"
+                    }
+
+                    // List bullet
+                    Text {
+                        visible: !!blockWrap.modelData.isList && !blockWrap.modelData.isContinuation
+                        x: 4
+                        y: blockWrap.modelData.topMargin || 0
+                        text: "•"
+                        textFormat: Text.PlainText
+                        color: reader.pal ? reader.pal.mute : "#5c675f"
+                        font.family: "Georgia"
+                        font.pixelSize: blockWrap.modelData.pixelSize || reader.fontSize
+                    }
+
+                    // Block body (strictly Text.StyledText with core-sanitized <b>/<i> only)
+                    Text {
+                        id: blockText
+                        objectName: "textBlock"
+                        visible: !blockWrap.modelData.isHr
+                        x: blockWrap.modelData.leftIndent || 0
+                        y: blockWrap.modelData.topMargin || 0
+                        width: Math.max(40, parent.width - x)
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.StyledText
+                        color: blockWrap.modelData.isQuote
+                               ? (reader.pal ? reader.pal.mute : "#5c675f")
+                               : (reader.pal ? reader.pal.ink : "#1c2321")
+                        font.family: "Georgia"
+                        font.pixelSize: blockWrap.modelData.pixelSize || reader.fontSize
+                        font.bold: !!blockWrap.modelData.bold
+                        font.italic: !!blockWrap.modelData.italic
+                        lineHeight: blockWrap.modelData.lineHeight || 1.52
+                        lineHeightMode: Text.ProportionalHeight
+                        text: blockWrap.modelData.text || ""
+                    }
+                }
+            }
+        }
+    }
+}

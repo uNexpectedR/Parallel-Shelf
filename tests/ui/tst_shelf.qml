@@ -68,6 +68,8 @@ Item {
             memory.setValue("holds", "")
             memory.setValue("epoch", "")
             memory.setValue("downloaded", "")
+            memory.setValue("textFontSize", 17)
+            memory.setValue("readingPositions", "")
             memory.sync()
         }
 
@@ -1911,7 +1913,7 @@ Item {
                 "Give it a title.",
                 "Choose a file.",
                 "Use the full path to the file, starting with /.",
-                "That file type is not supported. Use txt, md, pdf, mp3, m4a or ogg."
+                "That file type is not supported. Use txt, md, pdf, epub, mp3, m4a or ogg."
             ])
             compare(ana.shelf.library.works.length, 0)
 

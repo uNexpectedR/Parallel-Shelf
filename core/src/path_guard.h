@@ -707,6 +707,7 @@ inline bool parallelShelfIsShareableExt(const QString &fileName)
     return ext == QLatin1String("txt")
         || ext == QLatin1String("md")
         || ext == QLatin1String("pdf")
+        || ext == QLatin1String("epub")
         || ext == QLatin1String("mp3")
         || ext == QLatin1String("m4a")
         || ext == QLatin1String("ogg");

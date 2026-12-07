@@ -154,6 +154,7 @@ Item {
             compare(reader.visible, true, "Escape closes chapter drawer without closing reader")
 
             // Page turning with keys (Right / Left / Space / Shift+Space)
+            waitForRendering(reader)
             reader.focusReader()
             compare(reader.textReader.screenIndex, 0)
             keyClick(Qt.Key_Right)

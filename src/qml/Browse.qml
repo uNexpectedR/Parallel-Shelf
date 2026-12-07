@@ -164,13 +164,31 @@ Item {
         return standardDir(StandardPaths.DownloadLocation) || standardDir(StandardPaths.HomeLocation)
     }
 
-    readonly property var shortcuts: [
-        { label: "Downloads", name: "downloads", kind: StandardPaths.DownloadLocation },
-        { label: "Documents", name: "documents", kind: StandardPaths.DocumentsLocation },
-        { label: "Desktop", name: "desktop", kind: StandardPaths.DesktopLocation },
-        { label: "Music", name: "music", kind: StandardPaths.MusicLocation },
-        { label: "Home", name: "home", kind: StandardPaths.HomeLocation }
-    ]
+    readonly property bool onMac: Qt.platform.os === "osx" || Qt.platform.os === "macos"
+    readonly property var shortcuts: {
+        var list = [
+            { label: "Downloads", name: "downloads", kind: StandardPaths.DownloadLocation },
+            { label: "Documents", name: "documents", kind: StandardPaths.DocumentsLocation },
+            { label: "Desktop", name: "desktop", kind: StandardPaths.DesktopLocation }
+        ]
+        // iCloud Drive and Apple Books' iCloud folder (each book is a *.epub folder).
+        if (onMac) {
+            list.push({ label: "iCloud", name: "icloud", kind: StandardPaths.HomeLocation,
+                        sub: "/Library/Mobile Documents/com~apple~CloudDocs" })
+            list.push({ label: "Books", name: "books", kind: StandardPaths.HomeLocation,
+                        sub: "/Library/Mobile Documents/iCloud~com~apple~iBooks/Documents" })
+        }
+        list.push({ label: "Music", name: "music", kind: StandardPaths.MusicLocation })
+        list.push({ label: "Home", name: "home", kind: StandardPaths.HomeLocation })
+        return list
+    }
+
+    function placeDir(item) {
+        if (!item) return ""
+        var base = standardDir(item.kind)
+        if (!base) return ""
+        return item.sub ? base + item.sub : base
+    }
 
     function rootForThisOs() {
         var os = Qt.platform.os
@@ -460,10 +478,10 @@ Item {
                         pal: box.pal
                         compact: true
                         active: !box.recentMode && box.here !== ""
-                                && box.here === box.standardDir(placeBtn.modelData.kind)
+                                && box.here === box.placeDir(placeBtn.modelData)
                         text: placeBtn.modelData.label
                         onClicked: {
-                            var d = box.standardDir(placeBtn.modelData.kind)
+                            var d = box.placeDir(placeBtn.modelData)
                             if (d) box.go(d)
                         }
                     }

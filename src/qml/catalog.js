@@ -1103,6 +1103,8 @@ function normalizePickerEntry(raw, nowMs) {
     var isDir = !!raw.dir
     var path = pathOf(raw.path || "")
     if (!path) return null
+    // Apple Books stores each EPUB as a folder named *.epub: list it as a book.
+    if (isDir && isEpub(name)) isDir = false
     if (isDir) {
         return {
             rowType: "folder",

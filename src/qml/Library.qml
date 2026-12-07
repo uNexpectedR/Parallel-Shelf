@@ -3127,8 +3127,10 @@ Item {
 
     function share(title, author, source) {
         if (sharing) return
-        var path = Catalog.pathOf(source)
-        var filename = Catalog.fileNameOf(source)
+        // Apple Books keeps an EPUB as a folder; a picked or pasted folder
+        // path may end in "/". The core packs such a folder into one .epub.
+        var path = Catalog.pathOf(source).replace(/\/+$/, "")
+        var filename = Catalog.fileNameOf(path)
         var problem = ""
         if (!Catalog.cleanText(title, Catalog.TITLE_MAX)) problem = "Give it a title."
         else if (!path) problem = "Choose a file."

@@ -184,7 +184,7 @@ std::string ParallelShelfCoreImpl::keepHold(const std::string& key, const std::s
 std::string ParallelShelfCoreImpl::stageShare(const std::string& path)
 {
     const QString qpath = QString::fromStdString(path);
-    if (!parallelShelfAllowDiskRead(qpath))
+    if (!parallelShelfAllowDiskRead(qpath) && !parallelShelfAllowEpubFolderRead(qpath))
         return reply(false, QJsonValue(), QStringLiteral("Could not copy the file."));
     const QString dest = parallelShelfStageShare(qpath);
     if (dest.isEmpty() || dest.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dest)

@@ -1,4 +1,5 @@
 #include "epub.h"
+#include "file_read.h"
 #include "pdf_text.h"
 
 #include <QByteArray>
@@ -407,6 +408,91 @@ static void testSyntheticEpub2And3()
     }
 }
 
+static void writeTestFile(const QString &path, const QByteArray &data)
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(data);
+        f.close();
+    }
+}
+
+static void makeTestEpubFolder(const QString &dir)
+{
+    writeTestFile(dir + "/mimetype", "application/epub+zip");
+    writeTestFile(dir + "/META-INF/container.xml",
+        "<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">"
+        "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles>"
+        "</container>");
+    writeTestFile(dir + "/OEBPS/content.opf",
+        "<?xml version=\"1.0\"?><package version=\"2.0\" xmlns=\"http://www.idpf.org/2007/opf\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+        "<metadata><dc:title>Folder Book</dc:title><dc:creator>Apple Books</dc:creator></metadata>"
+        "<manifest><item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>"
+        "<item id=\"c1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>"
+        "<item id=\"c2\" href=\"ch2.xhtml\" media-type=\"application/xhtml+xml\"/></manifest>"
+        "<spine toc=\"ncx\"><itemref idref=\"c1\"/><itemref idref=\"c2\"/></spine></package>");
+    writeTestFile(dir + "/OEBPS/toc.ncx",
+        "<?xml version=\"1.0\"?><ncx><navMap>"
+        "<navPoint id=\"n1\"><navLabel><text>One</text></navLabel><content src=\"ch1.xhtml\"/></navPoint>"
+        "<navPoint id=\"n2\"><navLabel><text>Two</text></navLabel><content src=\"ch2.xhtml\"/></navPoint>"
+        "</navMap></ncx>");
+    writeTestFile(dir + "/OEBPS/ch1.xhtml", "<html><body><h2>One</h2><p>First folder paragraph.</p></body></html>");
+    writeTestFile(dir + "/OEBPS/ch2.xhtml", "<html><body><h2>Two</h2><p>Second folder paragraph.</p></body></html>");
+    writeTestFile(dir + "/iTunesMetadata.plist", "<plist>purchase details</plist>");
+    writeTestFile(dir + "/.DS_Store", "junk");
+}
+
+// Apple Books keeps EPUBs as folders in its iCloud folder under ~/Library.
+static void testEpubFolderShare()
+{
+    const QString home = QString::fromLocal8Bit(qgetenv("HOME"));
+    const QString mobile = home + "/Library/Mobile Documents";
+    const QString book = mobile + "/iCloud~com~apple~iBooks/Documents/Folder Book.epub";
+    makeTestEpubFolder(book);
+
+    check(!parallelShelfAllowDiskRead(book), "EPUB folder is not a plain file read");
+    check(parallelShelfAllowEpubFolderRead(book), "Apple Books EPUB folder may be read");
+    check(parallelShelfAllowEpubFolderRead(book + "/"), "EPUB folder path with trailing slash");
+
+    const QString staged = parallelShelfStageShare(book + "/");
+    check(!staged.isEmpty() && staged.endsWith(QLatin1String(".epub")), "EPUB folder stages to a .epub file");
+    QFile f(staged);
+    QByteArray bytes;
+    if (f.open(QIODevice::ReadOnly)) {
+        bytes = f.readAll();
+        f.close();
+    }
+    check(bytes.startsWith("PK\x03\x04") && bytes.mid(30, 8) == QByteArray("mimetype")
+          && bytes.mid(38, 20) == QByteArray("application/epub+zip"), "packed EPUB starts with stored mimetype");
+    check(!bytes.contains("iTunesMetadata") && !bytes.contains(".DS_Store") && !bytes.contains("purchase details"),
+          "packed EPUB leaves out Apple metadata and dot files");
+    ParallelShelfEpubBook parsed;
+    QString err;
+    check(parallelShelfParseEpubBytes(bytes, &parsed, &err), "packed EPUB folder parses");
+    check(parsed.title == QLatin1String("Folder Book"), "packed EPUB title");
+    check(parsed.chapters.size() == 2, "packed EPUB has 2 chapters");
+
+    // Not a real EPUB folder: no mimetype.
+    const QString fake = mobile + "/iCloud~com~apple~iBooks/Documents/Fake.epub";
+    writeTestFile(fake + "/META-INF/container.xml", "<container/>");
+    check(!parallelShelfAllowEpubFolderRead(fake), "folder without mimetype is refused");
+    check(parallelShelfStageShare(fake).isEmpty(), "folder without mimetype does not stage");
+
+    // Other ~/Library places stay closed.
+    const QString prefs = home + "/Library/Preferences/Hidden.epub";
+    makeTestEpubFolder(prefs);
+    check(!parallelShelfAllowEpubFolderRead(prefs), "EPUB folder in ~/Library/Preferences is refused");
+    writeTestFile(mobile + "/com~apple~CloudDocs/Papers/a.pdf", "%PDF-1.4\n");
+    check(parallelShelfAllowDiskRead(mobile + "/com~apple~CloudDocs/Papers/a.pdf"), "iCloud Drive PDF may be read");
+    writeTestFile(mobile + "/com~apple~Other/a.pdf", "%PDF-1.4\n");
+    check(!parallelShelfAllowDiskRead(mobile + "/com~apple~Other/a.pdf"), "other app's iCloud folder is refused");
+    writeTestFile(mobile + "/iCloud~com~apple~iBooks/a.pdf", "%PDF-1.4\n");
+    check(!parallelShelfAllowDiskRead(mobile + "/iCloud~com~apple~iBooks/a.pdf"), "Apple Books folder outside Documents is refused");
+    writeTestFile(home + "/Library/Application Support/x.pdf", "%PDF-1.4\n");
+    check(!parallelShelfAllowDiskRead(home + "/Library/Application Support/x.pdf"), "~/Library/Application Support is refused");
+}
+
 static void testPdfTextPostProcessing()
 {
     const QString raw =
@@ -555,6 +641,7 @@ int main(int argc, char **argv)
     testZipLimits();
     testXhtmlBlocks();
     testSyntheticEpub2And3();
+    testEpubFolderShare();
     testPdfTextPostProcessing();
     if (argc > 1)
         testRealPrideAndPrejudice(QString::fromLocal8Bit(argv[1]));

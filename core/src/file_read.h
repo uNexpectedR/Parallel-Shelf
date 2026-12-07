@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
@@ -745,12 +746,162 @@ inline QString parallelShelfKeepHold(const QString &key, const QString &rawCid)
     return resolved;
 }
 
+inline quint32 parallelShelfCrc32(quint32 crc, const char *data, qint64 len)
+{
+    static quint32 table[256];
+    static bool ready = false;
+    if (!ready) {
+        for (quint32 i = 0; i < 256; ++i) {
+            quint32 c = i;
+            for (int k = 0; k < 8; ++k)
+                c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            table[i] = c;
+        }
+        ready = true;
+    }
+    crc = ~crc;
+    for (qint64 i = 0; i < len; ++i)
+        crc = table[(crc ^ quint8(data[i])) & 0xFFu] ^ (crc >> 8);
+    return ~crc;
+}
+
+inline void parallelShelfPutLe16(QByteArray *b, quint32 v)
+{
+    b->append(char(v & 0xFF));
+    b->append(char((v >> 8) & 0xFF));
+}
+
+inline void parallelShelfPutLe32(QByteArray *b, quint32 v)
+{
+    parallelShelfPutLe16(b, v & 0xFFFF);
+    parallelShelfPutLe16(b, (v >> 16) & 0xFFFF);
+}
+
+// Limits match the EPUB reader (epub.h), so a packed book always opens.
+constexpr int kParallelShelfPackMaxEntries = 2000;
+constexpr qint64 kParallelShelfPackMaxEntryBytes = 16ll * 1024 * 1024;
+constexpr qint64 kParallelShelfPackMaxTotalBytes = 64ll * 1024 * 1024;
+
+// Packs an Apple Books EPUB folder (parallelShelfIsEpubFolder) into a normal
+// .epub (stored ZIP, mimetype first) at dest. Skips symlinks, dot files and
+// Apple's iTunesMetadata*.plist. Returns false and removes dest on any error.
+inline bool parallelShelfPackEpubFolder(const QString &srcDir, const QString &dest)
+{
+    if (!parallelShelfIsEpubFolder(srcDir))
+        return false;
+    const QDir root(srcDir);
+    QStringList rels;
+    QDirIterator it(srcDir, QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot | QDir::System,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString full = it.next();
+        const QFileInfo fi(full);
+        const QString rel = root.relativeFilePath(full);
+        if (rel.isEmpty() || rel.startsWith(QLatin1String("..")) || rel.contains(QChar(0)))
+            return false;
+        bool skip = fi.isSymLink() || !parallelShelfIsRegularFile(full);
+        const QStringList parts = rel.split(QLatin1Char('/'));
+        for (const QString &part : parts) {
+            if (part.startsWith(QLatin1Char('.')))
+                skip = true;
+        }
+        if (parts.size() == 1 && parts.first().startsWith(QLatin1String("iTunesMetadata"))
+                && parts.first().endsWith(QLatin1String(".plist")))
+            skip = true;
+        if (skip || rel == QLatin1String("mimetype"))
+            continue;
+        rels << rel;
+        if (rels.size() >= kParallelShelfPackMaxEntries)
+            return false;
+    }
+    rels.sort();
+    rels.prepend(QStringLiteral("mimetype"));
+
+    QFile out(dest);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    QByteArray central;
+    qint64 total = 0;
+    quint32 offset = 0;
+    bool ok = true;
+    for (const QString &rel : rels) {
+        QFile in(root.filePath(rel));
+        if (!in.open(QIODevice::ReadOnly) || in.size() > kParallelShelfPackMaxEntryBytes) {
+            ok = false;
+            break;
+        }
+        const QByteArray data = in.readAll();
+        in.close();
+        total += data.size();
+        if (total > kParallelShelfPackMaxTotalBytes) {
+            ok = false;
+            break;
+        }
+        const QByteArray name = rel.toUtf8();
+        const quint32 crc = parallelShelfCrc32(0, data.constData(), data.size());
+        const quint32 flags = 0x0800; // names are UTF-8
+        QByteArray local;
+        parallelShelfPutLe32(&local, 0x04034b50);
+        parallelShelfPutLe16(&local, 10);
+        parallelShelfPutLe16(&local, flags);
+        parallelShelfPutLe16(&local, 0); // stored
+        parallelShelfPutLe16(&local, 0);
+        parallelShelfPutLe16(&local, 0x21); // 1980-01-01
+        parallelShelfPutLe32(&local, crc);
+        parallelShelfPutLe32(&local, quint32(data.size()));
+        parallelShelfPutLe32(&local, quint32(data.size()));
+        parallelShelfPutLe16(&local, quint32(name.size()));
+        parallelShelfPutLe16(&local, 0);
+        local.append(name);
+        if (out.write(local) != local.size() || out.write(data) != data.size()) {
+            ok = false;
+            break;
+        }
+        parallelShelfPutLe32(&central, 0x02014b50);
+        parallelShelfPutLe16(&central, 20);
+        parallelShelfPutLe16(&central, 10);
+        parallelShelfPutLe16(&central, flags);
+        parallelShelfPutLe16(&central, 0);
+        parallelShelfPutLe16(&central, 0);
+        parallelShelfPutLe16(&central, 0x21);
+        parallelShelfPutLe32(&central, crc);
+        parallelShelfPutLe32(&central, quint32(data.size()));
+        parallelShelfPutLe32(&central, quint32(data.size()));
+        parallelShelfPutLe16(&central, quint32(name.size()));
+        parallelShelfPutLe16(&central, 0);
+        parallelShelfPutLe16(&central, 0);
+        parallelShelfPutLe16(&central, 0);
+        parallelShelfPutLe16(&central, 0);
+        parallelShelfPutLe32(&central, 0);
+        parallelShelfPutLe32(&central, offset);
+        central.append(name);
+        offset += quint32(local.size() + data.size());
+    }
+    if (ok) {
+        QByteArray end;
+        parallelShelfPutLe32(&end, 0x06054b50);
+        parallelShelfPutLe16(&end, 0);
+        parallelShelfPutLe16(&end, 0);
+        parallelShelfPutLe16(&end, quint32(rels.size()));
+        parallelShelfPutLe16(&end, quint32(rels.size()));
+        parallelShelfPutLe32(&end, quint32(central.size()));
+        parallelShelfPutLe32(&end, offset);
+        parallelShelfPutLe16(&end, 0);
+        ok = out.write(central) == central.size() && out.write(end) == end.size();
+    }
+    out.close();
+    if (!ok)
+        QFile::remove(dest);
+    return ok;
+}
+
 // Muster sealFile: 64 KiB read of src into the work dir, then uploadUrl that
 // dest. Never write dest under ~/Downloads or global /tmp: Storage cannot
 // QFile-open those.
 inline QString parallelShelfStageShare(const QString &raw)
 {
-    if (!parallelShelfAllowDiskRead(raw))
+    const bool epubFolder = !parallelShelfAllowDiskRead(raw) && parallelShelfAllowEpubFolderRead(raw);
+    if (!epubFolder && !parallelShelfAllowDiskRead(raw))
         return QString();
     const QString src = parallelShelfResolvePath(raw);
     if (src.isEmpty() || src.at(0) != QLatin1Char('/'))
@@ -778,6 +929,8 @@ inline QString parallelShelfStageShare(const QString &raw)
     QDir().mkpath(QFileInfo(dest).absolutePath());
     if (QFile::exists(dest))
         QFile::remove(dest);
+    if (epubFolder)
+        return parallelShelfPackEpubFolder(src, dest) ? dest : QString();
     QFile in(src);
     if (!in.open(QIODevice::ReadOnly))
         return QString();

@@ -818,3 +818,15 @@ test("font size clamping, reading position persistence, and PDF page/block mappi
   assert.equal(c.blockToPdfPage(pageBlocks, 11), 2)
   assert.equal(c.blockToPdfPage(pageBlocks, 20), 3)
 })
+
+test("picker lists an Apple Books .epub folder as a book", () => {
+  const rows = c.pickerRows([
+    { name: "Stillness.epub", path: "/Users/a/Library/Mobile Documents/iCloud~com~apple~iBooks/Documents/Stillness.epub", dir: true },
+    { name: "Notes", path: "/Users/a/Notes", dir: true }
+  ], "", 0)
+  const book = rows.find(r => r.name === "Stillness.epub")
+  assert.equal(book.rowType, "file")
+  assert.equal(book.dir, false)
+  assert.equal(book.kind, "Book")
+  assert.equal(rows.find(r => r.name === "Notes").rowType, "folder")
+})

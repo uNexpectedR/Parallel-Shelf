@@ -980,6 +980,9 @@ inline QString parallelShelfUniqueDownloadPath(const QString &rawFilename)
     return QString();
 }
 
+inline bool parallelShelfIsICloudRel(const QStringList &parts);
+inline bool parallelShelfAllowHomePath(const QString &resolved);
+
 inline bool parallelShelfAllowDiskRead(const QString &raw)
 {
     const QString resolved = parallelShelfResolvePath(raw);
@@ -996,7 +999,27 @@ inline bool parallelShelfAllowDiskRead(const QString &raw)
         return false;
     if (!parallelShelfIsShareableExt(QFileInfo(resolved).fileName()))
         return false;
+    return parallelShelfAllowHomePath(resolved);
+}
 
+// iCloud Drive and the Apple Books iCloud folder are the only places under
+// ~/Library a book may be read from. rel is the path below $HOME.
+inline bool parallelShelfIsICloudRel(const QStringList &parts)
+{
+    if (parts.size() < 4)
+        return false;
+    if (parts.at(0) != QLatin1String("Library") || parts.at(1) != QLatin1String("Mobile Documents"))
+        return false;
+    if (parts.at(2) == QLatin1String("com~apple~CloudDocs"))
+        return true;
+    return parts.at(2) == QLatin1String("iCloud~com~apple~iBooks")
+            && parts.at(3) == QLatin1String("Documents") && parts.size() >= 5;
+}
+
+// Home-relative rules shared by file reads and EPUB-folder reads: under
+// $HOME, no dot parts, and not inside app data (~/Library except iCloud).
+inline bool parallelShelfAllowHomePath(const QString &resolved)
+{
     const QString home = parallelShelfGuardHome();
     if (home.isEmpty() || !home.startsWith(QLatin1Char('/'))
             || home == QLatin1String("/"))
@@ -1016,8 +1039,9 @@ inline bool parallelShelfAllowDiskRead(const QString &raw)
     }
 
     const QString top = parts.first();
-    if (top.compare(QLatin1String("Library"), Qt::CaseInsensitive) == 0
-            || top.compare(QLatin1String("AppData"), Qt::CaseInsensitive) == 0
+    if (top.compare(QLatin1String("Library"), Qt::CaseInsensitive) == 0)
+        return parallelShelfIsICloudRel(parts);
+    if (top.compare(QLatin1String("AppData"), Qt::CaseInsensitive) == 0
             || top.compare(QLatin1String("snap"), Qt::CaseInsensitive) == 0
             || top == QLatin1String(".local")
             || top == QLatin1String(".config")
@@ -1035,6 +1059,43 @@ inline bool parallelShelfAllowRead(const QString &raw)
     if (parallelShelfIsMemory(stripped))
         return true;
     return parallelShelfAllowDiskRead(raw);
+}
+
+// Apple Books keeps an EPUB as an unpacked folder named *.epub (Finder shows
+// it as one item). True for such a folder: real directory, not a symlink,
+// a mimetype file saying application/epub+zip and META-INF/container.xml.
+inline bool parallelShelfIsEpubFolder(const QString &resolved)
+{
+    if (resolved.isEmpty() || !resolved.startsWith(QLatin1Char('/')))
+        return false;
+    const QFileInfo fi(resolved);
+    if (!fi.isDir() || fi.isSymLink())
+        return false;
+    if (!fi.fileName().endsWith(QLatin1String(".epub"), Qt::CaseInsensitive))
+        return false;
+    const QString mt = resolved + QLatin1String("/mimetype");
+    if (!parallelShelfIsRegularFile(mt) || QFileInfo(mt).size() > 64)
+        return false;
+    QFile f(mt);
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray kind = f.readAll().trimmed();
+    f.close();
+    if (kind != QByteArray("application/epub+zip"))
+        return false;
+    return parallelShelfIsRegularFile(resolved + QLatin1String("/META-INF/container.xml"));
+}
+
+inline bool parallelShelfAllowEpubFolderRead(const QString &raw)
+{
+    if (raw.contains(QChar(0)))
+        return false;
+    const QString resolved = parallelShelfResolvePath(raw);
+    if (resolved.isEmpty() || !parallelShelfIsEpubFolder(resolved))
+        return false;
+    if (parallelShelfIsInsideInstallDir(resolved))
+        return false;
+    return parallelShelfAllowHomePath(resolved);
 }
 
 inline bool parallelShelfAllowDiskWrite(const QString &raw)

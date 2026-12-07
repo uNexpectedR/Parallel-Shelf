@@ -990,3 +990,216 @@ function clock(ms) {
     var mm = h && m < 10 ? "0" + m : String(m)
     return (h ? h + ":" : "") + mm + ":" + (s < 10 ? "0" + s : s)
 }
+
+var RECENT_MAX = 30
+var SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+function kindLabel(filename) {
+    var k = kindOf(filename)
+    if (k === "audiobook") return "Audiobook"
+    if (k === "book") return "Book"
+    return ""
+}
+
+function modifiedMs(value) {
+    if (value === null || value === undefined || value === "") return 0
+    if (typeof value === "number") {
+        if (value !== value || value <= 0) return 0
+        return value < 1e11 ? Math.floor(value * 1000) : Math.floor(value)
+    }
+    if (typeof value === "object" && typeof value.getTime === "function") {
+        var t = value.getTime()
+        return (t !== t || t <= 0) ? 0 : Math.floor(t)
+    }
+    var parsed = Date.parse(String(value))
+    if (parsed !== parsed || parsed <= 0) return 0
+    return Math.floor(parsed)
+}
+
+function pad2(n) {
+    return n < 10 ? "0" + n : String(n)
+}
+
+function formatFileDate(value, nowMs) {
+    var ms = modifiedMs(value)
+    if (!ms) return ""
+    var d = new Date(ms)
+    if (d.getTime() !== d.getTime()) return ""
+    var now = (nowMs !== undefined && nowMs !== null) ? new Date(nowMs) : new Date()
+    var y = d.getFullYear()
+    var m = d.getMonth()
+    var day = d.getDate()
+    if (y === now.getFullYear() && m === now.getMonth() && day === now.getDate()) {
+        var h24 = d.getHours()
+        var ampm = h24 >= 12 ? "PM" : "AM"
+        var h12 = h24 % 12
+        if (h12 === 0) h12 = 12
+        return "Today " + h12 + ":" + pad2(d.getMinutes()) + " " + ampm
+    }
+    if (y === now.getFullYear()) {
+        return SHORT_MONTHS[m] + " " + day
+    }
+    return y + "-" + pad2(m + 1) + "-" + pad2(day)
+}
+
+function compareNames(a, b) {
+    var an = String(a || "").toLowerCase()
+    var bn = String(b || "").toLowerCase()
+    if (an < bn) return -1
+    if (an > bn) return 1
+    var ar = String(a || "")
+    var br = String(b || "")
+    if (ar < br) return -1
+    if (ar > br) return 1
+    return 0
+}
+
+function comparePickerFiles(a, b) {
+    var am = a.modifiedMs || 0
+    var bm = b.modifiedMs || 0
+    if (am > 0 && bm > 0 && am !== bm) return bm - am
+    if (am > 0 && !bm) return -1
+    if (!am && bm > 0) return 1
+    return compareNames(a.name, b.name)
+}
+
+function pickerSearchTerm(query) {
+    return String(query === null || query === undefined ? "" : query).replace(/^\s+|\s+$/g, "")
+}
+
+function pickerEmptyText(query, waiting) {
+    if (waiting) return "Looking for files\u2026"
+    var q = pickerSearchTerm(query)
+    if (q) return "Nothing here matches \u201c" + q + "\u201d"
+    return "Nothing to choose here."
+}
+
+function normalizePickerEntry(raw, nowMs) {
+    if (!raw || typeof raw !== "object") return null
+    var name = String(raw.name || "")
+    if (!name) return null
+    var isDir = !!raw.dir
+    var path = pathOf(raw.path || "")
+    if (!path) return null
+    if (isDir) {
+        return {
+            rowType: "folder",
+            name: name,
+            path: path,
+            dir: true,
+            size: 0,
+            modifiedMs: 0,
+            kind: "",
+            sizeText: "",
+            dateText: "",
+            folderLabel: ""
+        }
+    }
+    var kind = kindLabel(name)
+    if (!kind) return null
+    var size = (typeof raw.size === "number" && raw.size === raw.size && raw.size > 0) ? raw.size : 0
+    var modRaw = raw.modified !== undefined ? raw.modified : (raw.mtime !== undefined ? raw.mtime : raw.modifiedMs)
+    var mod = modifiedMs(modRaw)
+    var folderLabel = String(raw.folderLabel || "")
+    return {
+        rowType: "file",
+        name: name,
+        path: path,
+        dir: false,
+        size: size,
+        modifiedMs: mod,
+        kind: kind,
+        sizeText: sizeLabel(size),
+        dateText: formatFileDate(mod, nowMs),
+        folderLabel: folderLabel
+    }
+}
+
+// Picker rows for a single folder: supported files first (newest first, or A-Z
+// when dates are absent), then a quiet "Folders" heading and folders A-Z.
+// Unsupported file types stay hidden.
+function pickerRows(entries, query, nowMs) {
+    var q = pickerSearchTerm(query).toLowerCase()
+    var files = []
+    var folders = []
+    var i
+    for (i = 0; i < (entries || []).length; i++) {
+        var row = normalizePickerEntry(entries[i], nowMs)
+        if (!row) continue
+        if (q && row.name.toLowerCase().indexOf(q) < 0) continue
+        if (row.rowType === "folder") folders.push(row)
+        else files.push(row)
+    }
+    files.sort(comparePickerFiles)
+    folders.sort(function (a, b) { return compareNames(a.name, b.name) })
+    var out = files.slice(0)
+    if (folders.length > 0) {
+        out.push({
+            rowType: "heading",
+            name: "Folders",
+            path: "",
+            dir: false,
+            size: 0,
+            modifiedMs: 0,
+            kind: "",
+            sizeText: "",
+            dateText: "",
+            folderLabel: ""
+        })
+        for (i = 0; i < folders.length; i++) out.push(folders[i])
+    }
+    return out
+}
+
+// Picker rows for Recent books: up to `limit` (default 30) newest supported
+// files across Downloads, Desktop and Documents, deduped by path.
+function recentPickerRows(entries, query, limit, nowMs) {
+    var cap = (typeof limit === "number" && limit > 0) ? Math.floor(limit) : RECENT_MAX
+    var q = pickerSearchTerm(query).toLowerCase()
+    var seen = {}
+    var files = []
+    var i
+    for (i = 0; i < (entries || []).length; i++) {
+        var row = normalizePickerEntry(entries[i], nowMs)
+        if (!row || row.rowType !== "file") continue
+        if (seen[row.path]) continue
+        seen[row.path] = true
+        if (!row.folderLabel) {
+            var slash = row.path.lastIndexOf("/")
+            var parentDir = slash > 0 ? row.path.substring(0, slash) : ""
+            row.folderLabel = parentDir ? fileNameOf(parentDir) : ""
+        }
+        files.push(row)
+    }
+    files.sort(comparePickerFiles)
+    if (files.length > cap) files = files.slice(0, cap)
+    if (!q) return files
+    var filtered = []
+    for (i = 0; i < files.length; i++) {
+        if (files[i].name.toLowerCase().indexOf(q) >= 0)
+            filtered.push(files[i])
+    }
+    return filtered
+}
+
+// Moves selection index by +1 or -1, skipping non-selectable heading rows.
+function nextSelectableRow(rows, current, delta) {
+    var list = rows || []
+    var n = list.length
+    if (!n) return -1
+    var step = delta < 0 ? -1 : 1
+    var i
+    if (current < 0 || current >= n) {
+        i = step > 0 ? 0 : n - 1
+    } else {
+        i = current + step
+    }
+    while (i >= 0 && i < n) {
+        if (list[i] && list[i].rowType !== "heading") return i
+        i += step
+    }
+    if (current >= 0 && current < n && list[current] && list[current].rowType !== "heading")
+        return current
+    return -1
+}

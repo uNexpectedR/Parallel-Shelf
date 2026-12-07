@@ -605,3 +605,146 @@ test("isPageStub spots the page-count placeholder and nothing else", () => {
   assert.equal(c.isPageStub(""), false)
   assert.equal(c.isPageStub("hello"), false)
 })
+
+test("picker kindLabel maps supported extensions to Book or Audiobook", () => {
+  assert.equal(c.kindLabel("book.pdf"), "Book")
+  assert.equal(c.kindLabel("notes.MD"), "Book")
+  assert.equal(c.kindLabel("story.txt"), "Book")
+  assert.equal(c.kindLabel("chapter.mp3"), "Audiobook")
+  assert.equal(c.kindLabel("talk.m4a"), "Audiobook")
+  assert.equal(c.kindLabel("radio.ogg"), "Audiobook")
+  assert.equal(c.kindLabel("archive.zip"), "")
+  assert.equal(c.kindLabel("photo.png"), "")
+})
+
+test("formatFileDate formats today, same year, and older years", () => {
+  const now = new Date(2026, 11, 6, 18, 0, 0).getTime() // Dec 6, 2026 6:00 PM local
+  const todayPm = new Date(2026, 11, 6, 16, 51, 0).getTime()
+  const todayMidnight = new Date(2026, 11, 6, 0, 5, 0).getTime()
+  const todayNoon = new Date(2026, 11, 6, 12, 0, 0).getTime()
+  const sameYear = new Date(2026, 11, 3, 9, 30, 0).getTime()
+  const olderYear = new Date(2025, 6, 14, 10, 0, 0).getTime()
+
+  assert.equal(c.formatFileDate(todayPm, now), "Today 4:51 PM")
+  assert.equal(c.formatFileDate(todayMidnight, now), "Today 12:05 AM")
+  assert.equal(c.formatFileDate(todayNoon, now), "Today 12:00 PM")
+  assert.equal(c.formatFileDate(sameYear, now), "Dec 3")
+  assert.equal(c.formatFileDate(olderYear, now), "2025-07-14")
+  assert.equal(c.formatFileDate(new Date(olderYear), now), "2025-07-14")
+  assert.equal(c.formatFileDate(0, now), "")
+  assert.equal(c.formatFileDate(null, now), "")
+})
+
+test("pickerRows puts supported files first newest-first, hides others, folders A-Z below", () => {
+  const now = new Date(2026, 11, 6, 18, 0, 0).getTime()
+  const entries = [
+    { name: "Zeta", path: "/d/Zeta", dir: true },
+    { name: "Alpha", path: "/d/Alpha", dir: true },
+    { name: "alpha-old.txt", path: "/d/alpha-old.txt", dir: false, size: 1200,
+      modified: new Date(2025, 6, 14, 10, 0, 0).getTime() },
+    { name: "zebra-new.pdf", path: "/d/zebra-new.pdf", dir: false, size: 2400000,
+      modified: new Date(2026, 11, 6, 16, 51, 0).getTime() },
+    { name: "mid.mp3", path: "/d/mid.mp3", dir: false, size: 500000,
+      modified: new Date(2026, 11, 3, 9, 0, 0).getTime() },
+    { name: "ignore.exe", path: "/d/ignore.exe", dir: false, size: 999, modified: now },
+    { name: "photo.jpg", path: "/d/photo.jpg", dir: false, size: 999, modified: now },
+  ]
+  const rows = c.pickerRows(entries, "", now)
+  same(rows.map((r) => r.rowType + ":" + r.name), [
+    "file:zebra-new.pdf",
+    "file:mid.mp3",
+    "file:alpha-old.txt",
+    "heading:Folders",
+    "folder:Alpha",
+    "folder:Zeta",
+  ])
+  assert.equal(rows[0].kind, "Book")
+  assert.equal(rows[0].sizeText, "2.4 MB")
+  assert.equal(rows[0].dateText, "Today 4:51 PM")
+  assert.equal(rows[1].kind, "Audiobook")
+  assert.equal(rows[1].dateText, "Dec 3")
+  assert.equal(rows[2].dateText, "2025-07-14")
+})
+
+test("pickerRows sorts files A-Z when dates are absent and omits Folders heading when none", () => {
+  const entries = [
+    { name: "zebra.pdf", path: "/d/zebra.pdf", dir: false, size: 100 },
+    { name: "Alpha.txt", path: "/d/Alpha.txt", dir: false, size: 50 },
+    { name: "mid.ogg", path: "/d/mid.ogg", dir: false, size: 75 },
+  ]
+  const rows = c.pickerRows(entries, "")
+  same(rows.map((r) => r.name), ["Alpha.txt", "mid.ogg", "zebra.pdf"])
+  assert.equal(rows.some((r) => r.rowType === "heading"), false)
+  assert.equal(rows[0].dateText, "")
+})
+
+test("pickerRows filters by case-insensitive substring and pickerEmptyText formats empty state", () => {
+  const entries = [
+    { name: "Farewell.pdf", path: "/d/Farewell.pdf", dir: false, size: 10, modified: 1000 },
+    { name: "Notes.md", path: "/d/Notes.md", dir: false, size: 10, modified: 2000 },
+    { name: "WestBooks", path: "/d/WestBooks", dir: true },
+  ]
+  same(c.pickerRows(entries, "WELL").map((r) => r.name), ["Farewell.pdf"])
+  same(c.pickerRows(entries, "west").map((r) => r.rowType + ":" + r.name), [
+    "heading:Folders",
+    "folder:WestBooks",
+  ])
+  same(c.pickerRows(entries, "nothing"), [])
+  assert.equal(c.pickerEmptyText("xyz", false), "Nothing here matches \u201cxyz\u201d")
+  assert.equal(c.pickerEmptyText("  ", false), "Nothing to choose here.")
+  assert.equal(c.pickerEmptyText("xyz", true), "Looking for files\u2026")
+})
+
+test("recentPickerRows merges folders, dedupes, caps at 30 newest, and keeps folderLabel", () => {
+  const now = new Date(2026, 11, 6, 18, 0, 0).getTime()
+  const entries = []
+  for (let i = 1; i <= 35; i++) {
+    entries.push({
+      name: "book-" + i + ".pdf",
+      path: "/u/Downloads/book-" + i + ".pdf",
+      dir: false,
+      size: 1000 * i,
+      modified: now - (36 - i) * 60000,
+      folderLabel: "Downloads",
+    })
+  }
+  // Duplicate path and a directory and an unsupported file
+  entries.push({ ...entries[34] })
+  entries.push({ name: "Subdir", path: "/u/Downloads/Subdir", dir: true })
+  entries.push({ name: "script.sh", path: "/u/Desktop/script.sh", dir: false, modified: now })
+  // One newest file on Desktop without explicit folderLabel
+  entries.push({
+    name: "fresh.md",
+    path: "/u/Desktop/fresh.md",
+    dir: false,
+    size: 500,
+    modified: now,
+  })
+  const recent = c.recentPickerRows(entries, "", 30, now)
+  assert.equal(recent.length, 30)
+  assert.equal(recent[0].name, "fresh.md")
+  assert.equal(recent[0].folderLabel, "Desktop")
+  assert.equal(recent[1].name, "book-35.pdf")
+  assert.equal(recent[1].folderLabel, "Downloads")
+  assert.equal(recent[29].name, "book-7.pdf")
+  // Search inside recent
+  const found = c.recentPickerRows(entries, "FRESH", 30, now)
+  same(found.map((r) => r.name), ["fresh.md"])
+})
+
+test("nextSelectableRow skips Folders heading and respects boundaries", () => {
+  const rows = [
+    { rowType: "file", name: "a.pdf" },
+    { rowType: "file", name: "b.pdf" },
+    { rowType: "heading", name: "Folders" },
+    { rowType: "folder", name: "Docs" },
+  ]
+  assert.equal(c.nextSelectableRow(rows, -1, 1), 0)
+  assert.equal(c.nextSelectableRow(rows, 0, 1), 1)
+  assert.equal(c.nextSelectableRow(rows, 1, 1), 3)
+  assert.equal(c.nextSelectableRow(rows, 3, 1), 3)
+  assert.equal(c.nextSelectableRow(rows, 3, -1), 1)
+  assert.equal(c.nextSelectableRow(rows, 0, -1), 0)
+  assert.equal(c.nextSelectableRow(rows, -1, -1), 3)
+  assert.equal(c.nextSelectableRow([], -1, 1), -1)
+})

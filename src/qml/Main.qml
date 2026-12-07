@@ -255,6 +255,8 @@ Item {
         } else if (saveBrowse.picking) {
             saveBrowse.close()
             saving = null
+        } else if (adding && upload.picking) {
+            if (upload.picker) upload.picker.close()
         } else if (adding && !library.sharing) adding = false
     }
 

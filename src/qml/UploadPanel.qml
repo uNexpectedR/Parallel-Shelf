@@ -33,11 +33,17 @@ Rectangle {
     readonly property string pickerHere: dialog.item ? dialog.item.here : ""
 
     function reset() {
+        if (dialog.item && dialog.item.picking) dialog.item.close()
         titleField.text = ""
         authorField.text = ""
         pathField.text = ""
         chosen = ""
         note = ""
+    }
+
+    onVisibleChanged: {
+        if (!visible && dialog.item && dialog.item.picking)
+            dialog.item.close()
     }
 
     function setSource(url) {
@@ -68,6 +74,17 @@ Rectangle {
     function openPicker() {
         if (!dialog.item) return
         if (dialog.item.pal !== panel.pal) dialog.item.pal = panel.pal
+        var existing = Catalog.folderOf(pathField.text ? pathField.text : panel.chosen)
+        if (existing) {
+            dialog.item.openAt(existing)
+            if (!panel.listsInView && panel.listFolder)
+                panel.listFolder(existing, panel.fillList)
+            return
+        }
+        if (typeof dialog.item.openRecent === "function") {
+            dialog.item.openRecent()
+            return
+        }
         var start = panel.startDir()
         dialog.item.openAt(start)
         if (!panel.listsInView && panel.listFolder)
@@ -82,8 +99,10 @@ Rectangle {
         panel.pickRequested()
     }
 
-    width: Math.min(parent.width - 32, 460)
-    height: picking ? Math.min(parent.height, 520) : form.height + 44
+    width: picking ? Math.min((parent ? parent.width : 592) - 32, 560)
+                   : Math.min((parent ? parent.width : 492) - 32, 460)
+    height: picking ? Math.max(240, (parent ? parent.height : 552) - 32)
+                    : form.height + 44
     radius: 10
     color: pal.white
     border.color: pal.line

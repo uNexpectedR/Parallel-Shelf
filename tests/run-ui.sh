@@ -47,7 +47,10 @@ plugin_dir="$repo/tests/TestFileBytes"
 
 work=/tmp/parallel-shelf-tests
 rm -rf "$work"
-mkdir -p "$work/config" "$work/Downloads" "$work/Users/unexpectedr/Downloads"
+mkdir -p "$work/config" "$work/Downloads" "$work/Desktop" "$work/Documents" \
+  "$work/picker-dir/ZetaFolder" "$work/picker-dir/AlphaFolder" \
+  "$work/picker-recent/Downloads/Nested" "$work/picker-recent/Desktop" "$work/picker-recent/Documents" \
+  "$work/Users/unexpectedr/Downloads"
 
 # The real proof book: Farewell to Westphalia, FOSS edition (Creative Commons,
 # published by Logos). 2276462 bytes, 381 pages, a NUL at byte 819. Cached

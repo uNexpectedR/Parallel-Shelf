@@ -55,6 +55,9 @@ Rectangle {
             font.pixelSize: 13
             text: "Stop sharing “" + (panel.work ? (panel.work.title || "") : "")
                   + "”? It leaves your shelf and this computer stops serving the file. People who already downloaded it keep their copy, and apps that already listed it may still show it."
+                  + ((panel.work && panel.work.chain)
+                     ? " The copy on LEZ is permanent and cannot be removed; this only stops your computer serving it."
+                     : "")
         }
 
         Text {

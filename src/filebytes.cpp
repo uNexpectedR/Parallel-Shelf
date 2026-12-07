@@ -99,6 +99,37 @@ QString FileBytes::stageShare(const QString &path) const
     return parallelShelfStageShare(path);
 }
 
+QString FileBytes::stageDest(const QString &filename) const
+{
+    return parallelShelfStageDest(filename);
+}
+
+qint64 FileBytes::writeBase64Piece(const QString &path, int offset, const QString &b64Piece) const
+{
+    qint64 newEnd = offset;
+    if (!parallelShelfWriteBase64Piece(path, offset, b64Piece, &newEnd))
+        return -1;
+    return newEnd;
+}
+
+QString FileBytes::sha256File(const QString &path) const
+{
+    return parallelShelfSha256File(path);
+}
+
+QString FileBytes::readBase64(const QString &path) const
+{
+    if (!parallelShelfAllowDiskRead(path))
+        return QString();
+    const QString resolved = parallelShelfResolvePath(path);
+    if (resolved.isEmpty() || !parallelShelfIsRegularFile(resolved))
+        return QString();
+    QFile f(resolved);
+    if (!f.open(QIODevice::ReadOnly))
+        return QString();
+    return QString::fromLatin1(f.readAll().toBase64());
+}
+
 bool FileBytes::rememberSource(const QString &cid, const QString &path) const
 {
     return parallelShelfRememberSource(cid, path);
@@ -180,6 +211,17 @@ QString FileBytes::forgetHold(const QString &cid) const
     if (res.isEmpty())
         return fileBytesCoreReply(false, QJsonValue(), QStringLiteral("Missing book CID."));
     return fileBytesCoreReply(true, QJsonValue(res), QString());
+}
+
+QString FileBytes::commitVerifiedFile(const QString &src, const QString &dest,
+                                      const QString &expectedSha256) const
+{
+    QString err;
+    const QString committed = parallelShelfCommitVerifiedFile(src, dest, expectedSha256, &err);
+    if (committed.isEmpty())
+        return fileBytesCoreReply(false, QJsonValue(),
+                                  err.isEmpty() ? QStringLiteral("This file failed its SHA-256 check.") : err);
+    return fileBytesCoreReply(true, QJsonValue(committed), QString());
 }
 
 void FileBytes::setLegacyViewWrite(bool enabled) const

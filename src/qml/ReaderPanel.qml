@@ -618,6 +618,31 @@ Rectangle {
             visible: panel.work !== null
             topPadding: 4
 
+            Rectangle {
+                id: readerLezMark
+                objectName: "readerLezMark"
+                visible: !!(panel.work && panel.work.chain)
+                anchors.verticalCenter: readerEditBtn.verticalCenter
+                width: readerLezText.implicitWidth + 12
+                height: 22
+                radius: 4
+                color: panel.pal.paperDeep
+                border.width: 1
+                border.color: panel.pal.teal
+
+                Text {
+                    id: readerLezText
+                    objectName: "readerLezMarkText"
+                    anchors.centerIn: parent
+                    text: "on LEZ"
+                    textFormat: Text.PlainText
+                    color: panel.pal.tealDeep
+                    font.pixelSize: 11
+                    font.family: "Avenir Next"
+                    font.bold: true
+                }
+            }
+
             ShelfButton {
                 id: readerEditBtn
                 objectName: "readerEditButton"

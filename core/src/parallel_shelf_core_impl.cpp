@@ -194,6 +194,53 @@ std::string ParallelShelfCoreImpl::stageShare(const std::string& path)
     return reply(true, QJsonValue(dest), QString());
 }
 
+std::string ParallelShelfCoreImpl::stageDest(const std::string& filename)
+{
+    const QString dest = parallelShelfStageDest(QString::fromStdString(filename));
+    if (dest.isEmpty() || dest.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dest)
+            || dest.contains(QLatin1String("/Downloads/")) || !parallelShelfAllowDiskWrite(dest))
+        return reply(false, QJsonValue(), QStringLiteral("Could not prepare a staging file."));
+    return reply(true, QJsonValue(dest), QString());
+}
+
+std::string ParallelShelfCoreImpl::writeBase64Piece(const std::string& path, int64_t offset,
+                                                    const std::string& b64Piece)
+{
+    const QString qpath = QString::fromStdString(path);
+    if (!parallelShelfAllowDiskWrite(qpath))
+        return reply(false, QJsonValue(), QStringLiteral("Could not write the file."));
+    qint64 newEnd = offset;
+    if (!parallelShelfWriteBase64Piece(qpath, offset, QString::fromStdString(b64Piece), &newEnd))
+        return reply(false, QJsonValue(), QStringLiteral("Could not write the file."));
+    return reply(true, QJsonValue(static_cast<double>(newEnd)), QString());
+}
+
+std::string ParallelShelfCoreImpl::sha256File(const std::string& path)
+{
+    const QString qpath = QString::fromStdString(path);
+    if (!parallelShelfAllowDiskRead(qpath))
+        return reply(false, QJsonValue(), QStringLiteral("File not found."));
+    const QString hex = parallelShelfSha256File(qpath);
+    if (hex.isEmpty())
+        return reply(false, QJsonValue(), QStringLiteral("Could not read the file."));
+    return reply(true, QJsonValue(hex), QString());
+}
+
+std::string ParallelShelfCoreImpl::commitVerifiedFile(const std::string& src,
+                                                      const std::string& dest,
+                                                      const std::string& expectedSha256)
+{
+    QString err;
+    const QString committed = parallelShelfCommitVerifiedFile(
+        QString::fromStdString(src),
+        QString::fromStdString(dest),
+        QString::fromStdString(expectedSha256),
+        &err);
+    if (committed.isEmpty())
+        return reply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("This file failed its SHA-256 check.") : err);
+    return reply(true, QJsonValue(committed), QString());
+}
+
 std::string ParallelShelfCoreImpl::rememberSource(const std::string& cid, const std::string& path)
 {
     const QString qcid = QString::fromStdString(cid);

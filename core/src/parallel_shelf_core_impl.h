@@ -19,6 +19,11 @@ public:
     std::string holdRead(const std::string& path, int64_t offset, int64_t size, const std::string& key);
     std::string keepHold(const std::string& key, const std::string& cid);
     std::string stageShare(const std::string& path);
+    std::string stageDest(const std::string& filename);
+    std::string writeBase64Piece(const std::string& path, int64_t offset, const std::string& b64Piece);
+    std::string sha256File(const std::string& path);
+    std::string commitVerifiedFile(const std::string& src, const std::string& dest,
+                                   const std::string& expectedSha256);
     std::string rememberSource(const std::string& cid, const std::string& path);
     std::string readSource(const std::string& cid);
     std::string copyFile(const std::string& src, const std::string& dest);

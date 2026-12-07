@@ -156,6 +156,7 @@ Item {
             // Page turning with keys (Right / Left / Space / Shift+Space)
             waitForRendering(reader)
             reader.focusReader()
+            wait(300) // focus moves on the next event-loop turn; a key sent sooner is lost
             compare(reader.textReader.screenIndex, 0)
             keyClick(Qt.Key_Right)
             compare(reader.textReader.screenIndex, 1, "Right arrow turns to next screen")

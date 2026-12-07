@@ -11,12 +11,19 @@ Rectangle {
     property string homeDir: ""
     property bool busy: false
     property real progress: 0
+    property bool fetchingChain: false
+    property string chainStatus: ""
+    property real chainProgress: 0
+    property string chainSizeText: ""
+    property string chainCid: ""
+    property string chainName: ""
     property string note: ""
     property string chosen: ""
 
     signal share(string title, string author, string source)
     signal cancel()
     signal pickRequested()
+    signal fetchChainRequested(string query)
 
     // The picker is a list in this panel. Native FileDialog attaches to
     // Basecamp's hidden Offscreen window.
@@ -32,6 +39,10 @@ Rectangle {
     property alias titleInput: titleField
     property alias authorInput: authorField
     property alias metaHintText: metaHint
+    property alias chainInput: chainField
+    property alias fetchChainButton: fetchChainBtn
+    property alias chainSizeLabel: chainSizeLine
+    property alias noteLabel: noteText
     readonly property var picker: dialog.item
     readonly property string pickerHere: dialog.item ? dialog.item.here : ""
 
@@ -111,6 +122,10 @@ Rectangle {
         panel._settingPath = true
         pathField.text = ""
         panel._settingPath = false
+        chainField.text = ""
+        panel.chainCid = ""
+        panel.chainName = ""
+        panel.chainSizeText = ""
         chosen = ""
         note = ""
     }
@@ -121,12 +136,46 @@ Rectangle {
     }
 
     function setSource(url) {
+        panel.chainCid = ""
+        panel.chainName = ""
+        panel.chainSizeText = ""
         chosen = url
         var path = Catalog.pathOf(url)
         panel._settingPath = true
         if (path) pathField.text = path
         panel._settingPath = false
         note = ""
+        if (path) panel.requestMeta(path)
+    }
+
+    function requestChainFetch() {
+        if (panel.busy || panel.fetchingChain) return
+        var q = String(chainField.text || "").replace(/^\s+|\s+$/g, "")
+        if (!q) {
+            panel.note = "Enter an LNS name or a chain CID."
+            return
+        }
+        panel.note = ""
+        panel.chainSizeText = ""
+        panel.fetchChainRequested(q)
+    }
+
+    function applyChainFile(stagedPath, bytesLen, lezCid, lnsName, sourceLabel) {
+        var path = Catalog.pathOf(stagedPath)
+        panel.chainCid = lezCid ? Catalog.validChainCid(lezCid) : ""
+        panel.chainName = (lnsName && Catalog.isValidLnsName(lnsName)) ? lnsName : ""
+        chosen = path
+        panel._settingPath = true
+        if (path) pathField.text = path
+        panel._settingPath = false
+        note = ""
+        var fname = Catalog.fileNameOf(path)
+        var sz = Catalog.sizeLabel(Number(bytesLen) || 0)
+        var parts = []
+        if (fname) parts.push(fname)
+        if (sz) parts.push(sz)
+        if (sourceLabel) parts.push("from " + sourceLabel)
+        panel.chainSizeText = parts.join(" · ")
         if (path) panel.requestMeta(path)
     }
 
@@ -301,7 +350,7 @@ Rectangle {
                 objectName: "shelf.add.choose"
                 pal: panel.pal
                 text: "Choose file"
-                enabled: !panel.busy
+                enabled: !panel.busy && !panel.fetchingChain
                 onClicked: panel.chooseFile()
             }
 
@@ -330,6 +379,9 @@ Rectangle {
                 if (panel.chosen && text !== Catalog.pathOf(panel.chosen))
                     panel.chosen = ""
                 if (panel._settingPath) return
+                panel.chainCid = ""
+                panel.chainName = ""
+                panel.chainSizeText = ""
                 var clean = Catalog.pathOf(text).replace(/\/+$/, "")
                 if (clean === panel._metaPath) return
                 panel._metaGen++
@@ -339,6 +391,43 @@ Rectangle {
                 else
                     metaDebounce.stop()
             }
+        }
+
+        Row {
+            id: chainRow
+            width: parent.width
+            spacing: 8
+
+            ShelfField {
+                id: chainField
+                objectName: "shelf.add.chain"
+                width: parent.width - fetchChainBtn.width - 8
+                pal: panel.pal
+                enabled: !panel.busy && !panel.fetchingChain
+                placeholder: "LNS name or chain CID"
+                onAccepted: panel.requestChainFetch()
+            }
+
+            ShelfButton {
+                id: fetchChainBtn
+                objectName: "shelf.add.fetchChain"
+                pal: panel.pal
+                enabled: !panel.busy && !panel.fetchingChain
+                text: panel.fetchingChain ? "Fetching…" : "Fetch"
+                onClicked: panel.requestChainFetch()
+            }
+        }
+
+        Text {
+            id: chainSizeLine
+            objectName: "shelf.add.size"
+            width: parent.width
+            elide: Text.ElideMiddle
+            textFormat: Text.PlainText
+            color: panel.pal.mute
+            font.pixelSize: 12
+            visible: panel.chainSizeText.length > 0
+            text: panel.chainSizeText
         }
 
         Text {
@@ -352,12 +441,12 @@ Rectangle {
             height: 4
             radius: 2
             color: panel.pal.paperDeep
-            visible: panel.busy
+            visible: panel.busy || panel.fetchingChain
 
             Rectangle {
                 id: shareFill
                 objectName: "shareFill"
-                width: parent.width * Math.max(0.03, Math.min(1, panel.progress))
+                width: parent.width * Math.max(0.03, Math.min(1, panel.busy ? panel.progress : panel.chainProgress))
                 height: parent.height
                 radius: 2
                 color: panel.pal.teal
@@ -368,6 +457,7 @@ Rectangle {
         }
 
         Text {
+            id: noteText
             objectName: "shelf.add.note"
             width: parent.width
             wrapMode: Text.WordWrap
@@ -375,7 +465,9 @@ Rectangle {
             color: panel.pal.tealDeep
             font.pixelSize: 12
             visible: text.length > 0
-            text: panel.busy ? "Putting it on Logos Storage…" : panel.note
+            text: panel.busy
+                  ? "Putting it on Logos Storage…"
+                  : (panel.fetchingChain ? (panel.chainStatus || "Fetching…") : panel.note)
         }
 
         Item {
@@ -396,10 +488,16 @@ Rectangle {
                 anchors.right: parent.right
                 pal: panel.pal
                 primary: true
-                enabled: !panel.busy
+                enabled: !panel.busy && !panel.fetchingChain
                 text: panel.busy ? "Sharing…" : "Share"
-                onClicked: panel.share(titleField.text, authorField.text,
-                                       pathField.text ? pathField.text : panel.chosen)
+                onClicked: {
+                    var src = pathField.text ? pathField.text : panel.chosen
+                    if (!src && String(chainField.text || "").replace(/^\s+|\s+$/g, "").length > 0) {
+                        panel.note = "Click Fetch first to load the book from that name or CID."
+                        return
+                    }
+                    panel.share(titleField.text, authorField.text, src)
+                }
             }
         }
     }

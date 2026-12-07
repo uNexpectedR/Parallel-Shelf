@@ -583,6 +583,34 @@ Item {
                     }
 
                     Rectangle {
+                        id: lezMark
+                        objectName: "cardLezMark"
+                        z: 3
+                        visible: !!(card.modelData && card.modelData.chain)
+                        anchors.top: cover.top
+                        anchors.left: cover.left
+                        anchors.topMargin: 5
+                        anchors.leftMargin: 5
+                        width: lezMarkText.implicitWidth + 8
+                        height: lezMarkText.implicitHeight + 4
+                        radius: 3
+                        color: "#cc1b4f5a"
+                        border.width: 1
+                        border.color: "#88a8dce6"
+
+                        Text {
+                            id: lezMarkText
+                            objectName: "cardLezMarkText"
+                            anchors.centerIn: parent
+                            text: "on LEZ"
+                            textFormat: Text.PlainText
+                            color: "#f5fbff"
+                            font.pixelSize: 9
+                            font.family: "Avenir Next"
+                        }
+                    }
+
+                    Rectangle {
                         id: editedMark
                         objectName: "cardEditedMark"
                         z: 3

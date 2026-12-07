@@ -352,6 +352,100 @@ Item {
         }, 60000)
     }
 
+    function stageDest(filename, done) {
+        if (typeof done !== "function") return
+        if (typeof files.caller !== "function") {
+            done("")
+            return
+        }
+        files.caller("parallel_shelf_core", "stageDest", [String(filename || "")], function (r) {
+            var p = Catalog.pathOf(r && r.value)
+            if (r && r.ok && p && p.charAt(0) === "/" && !Catalog.isGlobalTmp(p)
+                    && p.indexOf("/Downloads/") < 0) {
+                done(p)
+                return
+            }
+            done("")
+        }, 15000)
+    }
+
+    function writeBase64All(path, b64, done, onProgress) {
+        path = Catalog.pathOf(path)
+        if (typeof done !== "function") return
+        var clean = String(b64 || "").replace(/\s+/g, "")
+        if (!path || path.charAt(0) !== "/" || Catalog.isGlobalTmp(path)
+                || !clean.length || typeof files.caller !== "function") {
+            done(false, 0)
+            return
+        }
+        var charAt = 0
+        var byteOffset = 0
+        var chunkChars = 60000 // divisible by 4 -> 45000 decoded bytes per chunk
+        function tick() {
+            if (typeof onProgress === "function")
+                onProgress(clean.length ? Math.min(1, charAt / clean.length) : 1)
+        }
+        function step() {
+            if (charAt >= clean.length) {
+                files.remember(path, byteOffset)
+                tick()
+                done(byteOffset > 0, byteOffset)
+                return
+            }
+            var piece = clean.substring(charAt, charAt + chunkChars)
+            files.caller("parallel_shelf_core", "writeBase64Piece", [path, byteOffset, piece], function (r) {
+                if (!r || !r.ok) {
+                    done(false, byteOffset)
+                    return
+                }
+                var endPos = Number(r.value)
+                if (!(endPos > byteOffset)) {
+                    done(false, byteOffset)
+                    return
+                }
+                byteOffset = endPos
+                charAt += piece.length
+                tick()
+                step()
+            }, 60000)
+        }
+        if (typeof onProgress === "function") onProgress(0.03)
+        step()
+    }
+
+    function sha256File(path, done) {
+        if (typeof done !== "function") return
+        path = Catalog.pathOf(path)
+        if (!path || path.charAt(0) !== "/" || typeof files.caller !== "function") {
+            done("")
+            return
+        }
+        files.caller("parallel_shelf_core", "sha256File", [path], function (r) {
+            var hex = (r && r.ok && typeof r.value === "string") ? r.value.toLowerCase() : ""
+            done(Catalog.isSha256Hex(hex) ? hex : "")
+        }, 30000)
+    }
+
+    function commitVerifiedFile(src, dest, expectedSha256, done) {
+        if (typeof done !== "function") return
+        src = Catalog.pathOf(src)
+        dest = Catalog.pathOf(dest)
+        if (!src || !dest || src.charAt(0) !== "/" || dest.charAt(0) !== "/"
+                || typeof files.caller !== "function") {
+            done("", "Could not verify the file.")
+            return
+        }
+        files.caller("parallel_shelf_core", "commitVerifiedFile",
+                     [src, dest, String(expectedSha256 || "")], function (r) {
+            var p = Catalog.pathOf(r && r.value)
+            if (r && r.ok && p && p.charAt(0) === "/" && !Catalog.isGlobalTmp(p)) {
+                done(p, "")
+                return
+            }
+            done("", (r && r.error) ? String(r.error) : "This file failed its SHA-256 check.")
+        }, 30000)
+    }
+
     function rememberSource(cid, path, done) {
         function fail() {
             if (typeof done === "function") done(false, "")

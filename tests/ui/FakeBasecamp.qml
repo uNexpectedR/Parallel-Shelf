@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import TestFileBytes 1.0
 import "bytes.js" as Bytes
+import "../../src/qml/catalog.js" as Catalog
 
 // Stands in for the `logos` object Basecamp hands an app, with Logos Storage
 // and Logos Delivery behind it.
@@ -16,6 +17,15 @@ Item {
     property var app                          // the screen that receives events
     property bool storageInstalled: true
     property bool deliveryInstalled: true
+    property bool namesInstalled: true
+    property bool lnsBrowserCoreInstalled: true
+    property var lnsRecords: ({})                   // optional test map: name -> resolve object or null
+    property var lezBlobs: ({})                     // optional test map: cid -> { path?, base64?, sha256?, content_type, filename, source? }
+    property bool hangDownloadToUrl: false          // downloadToUrl returns ok but never sends progress/done
+    property bool holdChainCalls: false             // hold names.resolve / fetch_cid_blob until flushChainCalls()
+    property var heldChainSteps: []
+    readonly property string defaultPdfChainCid: "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
+    readonly property string defaultEpubChainCid: Catalog.cidFromLezChunkHash("cb0d439ee71c4a14f18249759ad5bf1f753b201a298ccb0b10b53536bf5818b6")
     property bool resultBeforeAnswer: false   // events overtake the answer to the call
     property bool base64Messages: false       // message bodies arrive base64 encoded
     property bool uploadEvents: true          // Basecamp 0.3 sometimes drops these
@@ -163,8 +173,30 @@ Item {
         pending = pending.concat(take)
     }
 
+    function flushChainCalls(count) {
+        if (count === undefined || count <= 0 || count >= heldChainSteps.length) {
+            var all = heldChainSteps
+            heldChainSteps = []
+            pending = pending.concat(all)
+            return
+        }
+        var take = heldChainSteps.slice(0, count)
+        heldChainSteps = heldChainSteps.slice(count)
+        pending = pending.concat(take)
+    }
+
     function callModuleAsync(module, method, args, callback, timeoutMs) {
         calls = calls.concat([{ module: module, method: method, args: args }])
+        if ((module === "names" || module === "lns_browser_core") && fake.holdChainCalls) {
+            heldChainSteps = heldChainSteps.concat([function () {
+                var ans
+                if (module === "names" && namesInstalled) ans = namesModule(method, args)
+                else if (module === "lns_browser_core" && lnsBrowserCoreInstalled) ans = lnsBrowserCore(method, args)
+                else ans = failed("module not loaded: " + module)
+                callback(JSON.stringify(ans))
+            }])
+            return
+        }
         if (module === "parallel_shelf_core" && method === "fileMeta" && fake.holdFileMeta) {
             heldFileMetaSteps = heldFileMetaSteps.concat([function () {
                 var ans = shelfCore(method, args)
@@ -192,6 +224,8 @@ Item {
         else if (module === "parallel_shelf_core") answer = shelfCore(method, args)
         else if (module === "storage_module" && storageInstalled) answer = storage(method, args, events)
         else if (module === "delivery_module" && deliveryInstalled) answer = delivery(method, args, events)
+        else if (module === "names" && namesInstalled) answer = namesModule(method, args)
+        else if (module === "lns_browser_core" && lnsBrowserCoreInstalled) answer = lnsBrowserCore(method, args)
         else answer = failed("module not loaded: " + module)
 
         var steps = [function () { callback(JSON.stringify(answer)) }]
@@ -385,6 +419,29 @@ Item {
             if (!staged || staged.charAt(0) !== "/" || staged.indexOf("/Downloads/") >= 0)
                 return failed("Could not copy the file.")
             return ok(staged)
+        }
+        if (method === "stageDest") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var sdest = TestFileBytes.stageDest(args[0])
+            if (!sdest || sdest.charAt(0) !== "/" || sdest.indexOf("/Downloads/") >= 0)
+                return failed("Could not prepare a staging file.")
+            return ok(sdest)
+        }
+        if (method === "writeBase64Piece") {
+            if (wrong(method, args, ["string", "number", "string"])) return failed("bad arguments")
+            var endPos = TestFileBytes.writeBase64Piece(args[0], args[1], args[2])
+            if (endPos < 0) return failed("Could not write the file.")
+            return ok(endPos)
+        }
+        if (method === "sha256File") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var hex = TestFileBytes.sha256File(args[0])
+            if (!hex) return failed("Could not read the file.")
+            return ok(hex)
+        }
+        if (method === "commitVerifiedFile") {
+            if (wrong(method, args, ["string", "string", "string"])) return failed("bad arguments")
+            return JSON.parse(TestFileBytes.commitVerifiedFile(args[0], args[1], args[2]))
         }
         if (method === "renderPage") {
             if (wrong(method, args, ["string", "number", "number", "string"])) return failed("bad arguments")
@@ -730,6 +787,9 @@ Item {
             network.mistake("downloadToUrl dest is a global tmp path Storage cannot write on Mac")
             return failed("cannot write path")
         }
+        if (fake.hangDownloadToUrl) {
+            return ok(cid)
+        }
         if (bytes === undefined) return failed("manifest not found")
         if (fake.downloadEmptyDone) {
             events.push(function () {
@@ -833,5 +893,111 @@ Item {
         pending = pending.concat([function () {
             emit("delivery_module", "messageReceived", [message.hash, message.topic, body, "relay"])
         }])
+    }
+
+    // ---- Names (LNS) & LNS Browser Core -----------------------------------
+
+    function defaultLnsRecord(name) {
+        if (name === "farewell-to-westphalia-foss-ed") {
+            return {
+                name: name,
+                display: name,
+                owner_tag: "01",
+                expires: null,
+                never: true,
+                lapsed: false,
+                deposit: "1000",
+                account: "00",
+                npk: "00",
+                vpk: "00",
+                forward: null,
+                texts: { cid: fake.defaultPdfChainCid }
+            }
+        }
+        if (name === "pride-and-prejudice-epub") {
+            return {
+                name: name,
+                display: name,
+                owner_tag: "02",
+                expires: null,
+                never: true,
+                lapsed: false,
+                deposit: "1000",
+                account: "00",
+                npk: "00",
+                vpk: "00",
+                forward: null,
+                texts: { cid: fake.defaultEpubChainCid }
+            }
+        }
+        return null
+    }
+
+    function defaultLezBlob(cid) {
+        if (cid === fake.defaultPdfChainCid) {
+            return {
+                path: "/tmp/parallel-shelf-tests/farewell-to-westphalia-foss-edition.pdf",
+                content_type: "application/pdf",
+                filename: "farewell-to-westphalia-foss-edition.pdf",
+                source: "LEZ"
+            }
+        }
+        if (cid === fake.defaultEpubChainCid) {
+            return {
+                path: "/tmp/parallel-shelf-tests/pride-and-prejudice-pg1342-noimages.epub",
+                content_type: "application/epub+zip",
+                filename: "pride-and-prejudice-pg1342-noimages.epub",
+                source: "LEZ"
+            }
+        }
+        return null
+    }
+
+    function namesModule(method, args) {
+        if (method === "resolve") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var qname = String(args[0] || "")
+            var rec = Object.prototype.hasOwnProperty.call(fake.lnsRecords || {}, qname)
+                ? fake.lnsRecords[qname]
+                : defaultLnsRecord(qname)
+            return ok(JSON.stringify(rec === undefined ? null : rec))
+        }
+        network.mistake("names has no method " + method)
+        return failed("no such method")
+    }
+
+    function lnsBrowserCore(method, args) {
+        if (method === "fetch_cid_blob") {
+            if (wrong(method, args, ["string", "string", "string", "string"])) return failed("bad arguments")
+            var cid = String(args[0] || "")
+            var maxBytes = Number(args[2])
+            if (!(maxBytes > 0)) {
+                network.mistake("fetch_cid_blob max_bytes must be a positive numeric string, got " + args[2])
+                return failed("bad max_bytes")
+            }
+            var entry = Object.prototype.hasOwnProperty.call(fake.lezBlobs || {}, cid)
+                ? fake.lezBlobs[cid]
+                : defaultLezBlob(cid)
+            if (!entry) return failed("CID not found on LEZ")
+            if (entry.error) return failed(String(entry.error))
+            var b64 = ""
+            var sha = entry.sha256 ? String(entry.sha256) : ""
+            if (typeof entry.base64 === "string") {
+                b64 = entry.base64
+            } else if (entry.path) {
+                b64 = TestFileBytes.readBase64(entry.path)
+                if (!sha) sha = TestFileBytes.sha256File(entry.path)
+            }
+            if (!b64) return failed("could not read test blob for " + cid)
+            return ok(JSON.stringify({
+                base64: b64,
+                sha256: sha,
+                content_type: String(entry.content_type || ""),
+                filename: String(entry.filename || ""),
+                source: String(entry.source || "LEZ")
+            }))
+        }
+        network.mistake("lns_browser_core has no method " + method)
+        return failed("no such method")
     }
 }

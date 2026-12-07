@@ -918,3 +918,204 @@ test("withdrawn CIDs filter works everywhere, cap at 500 dropping oldest, and re
   pos = c.removePosition(pos, river.cid)
   assert.equal(c.positionFor(pos, river.cid), null)
 })
+
+test("lez-chunk CID decode accepts good CIDs and rejects wrong codec, bad base58, and wrong length", () => {
+  const realCid = "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
+  const hash = c.lezChunkHashFromCid(realCid)
+  assert.match(hash, /^[0-9a-f]{64}$/)
+  assert.equal(c.cidFromLezChunkHash(hash), realCid)
+
+  // Edge-case hashes (leading/trailing 0x00, all 0x00, all 0xff) round-trip cleanly.
+  for (const hex of [
+    "00" + "ab".repeat(30) + "00",
+    "00".repeat(32),
+    "ff".repeat(32),
+    "718c742072f31f5f2cf26f834c6feea52aa2deee86117aaff6b81f08944310c2",
+  ]) {
+    const cid = c.cidFromLezChunkHash(hex)
+    assert.equal(cid[0], "z")
+    assert.equal(c.lezChunkHashFromCid(cid), hex)
+  }
+
+  // Wrong codec (same 39-byte length, different multicodec byte).
+  const wrongCodecBytes = [0x01, 0x82, 0x98, 0xc0, 0x01, 0x12, 0x20, ...new Array(32).fill(0x11)]
+  const wrongCodecCid = "z" + c.base58Encode(wrongCodecBytes)
+  assert.equal(c.lezChunkHashFromCid(wrongCodecCid), "")
+
+  // Wrong codec (raw 0x55 CIDv1).
+  const rawCid = "z" + c.base58Encode([0x01, 0x55, 0x12, 0x20, ...new Array(32).fill(0x22)])
+  assert.equal(c.lezChunkHashFromCid(rawCid), "")
+
+  // Bad base58 characters (0, O, I, l) and missing "z" multibase prefix.
+  assert.equal(c.lezChunkHashFromCid("z" + "0".repeat(50)), "")
+  assert.equal(c.lezChunkHashFromCid("z" + "O".repeat(50)), "")
+  assert.equal(c.lezChunkHashFromCid("z" + "I".repeat(50)), "")
+  assert.equal(c.lezChunkHashFromCid("z" + "l".repeat(50)), "")
+  assert.equal(c.lezChunkHashFromCid("b" + realCid.slice(1)), "")
+  assert.equal(c.lezChunkHashFromCid("zDvZRwzkzrrYB6sS1rRpRLt4gBhc1pWoyTSjkfszfmj1seaYYLCZ"), "")
+
+  // Wrong length (31-byte digest, 33-byte digest, empty, non-string, > 80 chars).
+  const shortBytes = [0x01, 0x81, 0x98, 0xc0, 0x01, 0x12, 0x20, ...new Array(31).fill(0x33)]
+  const longBytes = [0x01, 0x81, 0x98, 0xc0, 0x01, 0x12, 0x20, ...new Array(33).fill(0x33)]
+  assert.equal(c.lezChunkHashFromCid("z" + c.base58Encode(shortBytes)), "")
+  assert.equal(c.lezChunkHashFromCid("z" + c.base58Encode(longBytes)), "")
+  assert.equal(c.lezChunkHashFromCid(""), "")
+  assert.equal(c.lezChunkHashFromCid("z"), "")
+  assert.equal(c.lezChunkHashFromCid("z" + "2".repeat(85)), "")
+  assert.equal(c.lezChunkHashFromCid(null), "")
+  assert.equal(c.lezChunkHashFromCid(123), "")
+})
+
+test("LNS name validation and add-input classification", () => {
+  const realCid = "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
+  assert.equal(c.isValidLnsName("farewell-to-westphalia-foss-ed"), true)
+  assert.equal(c.isValidLnsName("a"), true)
+  assert.equal(c.isValidLnsName("0-9"), true)
+  assert.equal(c.isValidLnsName("a" + "b".repeat(62) + "c"), true)
+
+  assert.equal(c.isValidLnsName(""), false)
+  assert.equal(c.isValidLnsName("a".repeat(65)), false)
+  assert.equal(c.isValidLnsName("Farewell"), false)
+  assert.equal(c.isValidLnsName("bad_name"), false)
+  assert.equal(c.isValidLnsName("bad.name"), false)
+  assert.equal(c.isValidLnsName("bad name"), false)
+  assert.equal(c.isValidLnsName("-leading"), false)
+  assert.equal(c.isValidLnsName("trailing-"), false)
+  assert.equal(c.isValidLnsName(null), false)
+  assert.equal(c.isValidLnsName(42), false)
+
+  same(c.classifyAddInput(realCid), { kind: "lez", cid: realCid })
+  same(c.classifyAddInput("farewell-to-westphalia-foss-ed"), { kind: "name", name: "farewell-to-westphalia-foss-ed" })
+  same(c.classifyAddInput("zebra"), { kind: "name", name: "zebra" })
+  same(c.classifyAddInput("zDvZRwzkzrrYB6sS1rRpRLt4gBhc1pWoyTSjkfszfmj1seaYYLCZ"),
+       { kind: "storage", cid: "zDvZRwzkzrrYB6sS1rRpRLt4gBhc1pWoyTSjkfszfmj1seaYYLCZ" })
+  same(c.classifyAddInput("zDvStorageBook1"), { kind: "storage", cid: "zDvStorageBook1" })
+  same(c.classifyAddInput("   "), { kind: "empty", value: "" })
+  assert.equal(c.classifyAddInput("bad name!").kind, "invalid")
+})
+
+test("takeWork keeps valid chain and name, drops invalid ones, and old clients parse the catalog", () => {
+  const realCid = "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
+  const goodWork = {
+    id: "fw1",
+    title: "Farewell to Westphalia",
+    author: "Jarrad Hope and Peter Ludlow",
+    filename: "farewell-to-westphalia-foss-edition.pdf",
+    cid: "zDvStorageFarewell",
+    size: 2276462,
+    addedAt: 10,
+    chain: realCid,
+    name: "farewell-to-westphalia-foss-ed",
+  }
+  const badMetaWork = {
+    id: "bad1",
+    title: "Plain Book",
+    author: "Ana",
+    filename: "plain.txt",
+    cid: "zDvPlain",
+    size: 12,
+    addedAt: 20,
+    chain: "zDvNotALezChunkCid",
+    name: "Invalid_Name_With_Caps",
+  }
+  const longNameWork = {
+    id: "bad2",
+    title: "Too Long Name",
+    author: "Ben",
+    filename: "long.txt",
+    cid: "zDvLong",
+    size: 12,
+    addedAt: 30,
+    chain: "not-a-cid",
+    name: "a".repeat(65),
+  }
+
+  const merged = c.merge([goodWork, badMetaWork, longNameWork], null)
+  assert.equal(merged.length, 3)
+  assert.equal(merged[0].chain, realCid)
+  assert.equal(merged[0].name, "farewell-to-westphalia-foss-ed")
+  assert.equal(merged[1].chain, undefined)
+  assert.equal(merged[1].name, undefined)
+  assert.equal(merged[2].chain, undefined)
+  assert.equal(merged[2].name, undefined)
+
+  // Catalog document, shelf document, and Delivery announcement preserve valid chain/name.
+  const doc = c.catalogDocument(merged)
+  assert.match(doc, /^[\x00-\x7e]*$/)
+  const parsedDoc = c.readCatalog(doc)
+  assert.equal(parsedDoc[0].chain, realCid)
+  assert.equal(parsedDoc[0].name, "farewell-to-westphalia-foss-ed")
+  assert.equal(parsedDoc[1].chain, undefined)
+  assert.equal(parsedDoc[1].name, undefined)
+
+  const shelfDoc = c.shelfDocument([{ ...goodWork, mine: true }])
+  const parsedShelf = c.readCatalog(shelfDoc, true)
+  assert.equal(parsedShelf[0].chain, realCid)
+  assert.equal(parsedShelf[0].name, "farewell-to-westphalia-foss-ed")
+  assert.equal(parsedShelf[0].mine, true)
+
+  const ann = c.catalogPointer("zDvCatChain", merged)
+  const parsedAnn = c.readAnnouncement(ann)
+  assert.equal(parsedAnn.cid, "zDvCatChain")
+  assert.equal(parsedAnn.works.length, 3)
+  assert.equal(parsedAnn.works[0].chain, realCid)
+  assert.equal(parsedAnn.works[0].name, "farewell-to-westphalia-foss-ed")
+
+  // Simulate an older client whose takeWork does not know about chain or name.
+  const oldSource = source
+    .replace(/var chain = validChainCid\(work\.chain\)\n\s*if \(chain\) item\.chain = chain\n\s*var name = isValidLnsName\(work\.name\) \? work\.name : ""\n\s*if \(name\) item\.name = name/, "")
+  const oldSandbox = {}
+  vm.runInNewContext(oldSource, oldSandbox)
+  const oldCatalog = oldSandbox.readCatalog(doc)
+  assert.equal(oldCatalog.length, 3)
+  assert.equal(oldCatalog[0].id, "fw1")
+  assert.equal(oldCatalog[0].title, "Farewell to Westphalia")
+  assert.equal(oldCatalog[0].cid, "zDvStorageFarewell")
+  assert.equal(oldCatalog[0].chain, undefined)
+  assert.equal(oldCatalog[0].name, undefined)
+
+  const oldAnn = oldSandbox.readAnnouncement(ann)
+  assert.equal(oldAnn.cid, "zDvCatChain")
+  assert.equal(oldAnn.works.length, 3)
+  assert.equal(oldAnn.works[0].id, "fw1")
+  assert.equal(oldAnn.works[0].chain, undefined)
+  assert.equal(oldAnn.works[0].name, undefined)
+})
+
+test("LNS resolve, fetch_cid_blob parsing, missing-module detection, and type checks", () => {
+  assert.equal(c.isModuleMissingError("module not loaded: names"), true)
+  assert.equal(c.isModuleMissingError("lns_browser_core.fetch_cid_blob: module not found"), true)
+  assert.equal(c.isModuleMissingError("CID not found on LEZ"), false)
+
+  const missing = c.readNameResolve({ ok: false, value: null, error: "module not loaded: names" }, "my-book")
+  assert.equal(missing.ok, false)
+  assert.equal(missing.error, c.CHAIN_MODULES_MISSING)
+
+  const unreg = c.readNameResolve({ ok: true, value: "null", error: "" }, "ghost")
+  assert.equal(unreg.ok, false)
+  assert.match(unreg.error, /not registered/)
+
+  const lapsed = c.readNameResolve({
+    ok: true,
+    value: JSON.stringify({ name: "old", lapsed: true, texts: { cid: "zDvX" } }),
+    error: "",
+  }, "old")
+  assert.equal(lapsed.ok, false)
+  assert.match(lapsed.error, /lapsed/)
+
+  const noCid = c.readNameResolve({
+    ok: true,
+    value: JSON.stringify({ name: "empty", lapsed: false, texts: {} }),
+    error: "",
+  }, "empty")
+  assert.equal(noCid.ok, false)
+  assert.match(noCid.error, /no cid record/)
+
+  assert.equal(c.resolveFetchedFilename("book.pdf", "application/pdf", ""), "book.pdf")
+  assert.equal(c.resolveFetchedFilename("", "application/epub+zip", "pride"), "pride.epub")
+  assert.equal(c.resolveFetchedFilename("notes", "text/markdown; charset=utf-8", ""), "notes.md")
+  assert.equal(c.resolveFetchedFilename("script.exe", "application/octet-stream", ""), "")
+  assert.equal(c.sniffExtension("%PDF-1.7\n"), "pdf")
+  assert.equal(c.sniffExtension("PK\x03\x04epub"), "epub")
+  assert.equal(c.sniffExtension("Hello plain book\n"), "txt")
+})

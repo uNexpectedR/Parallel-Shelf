@@ -3,6 +3,7 @@
 #include "path_guard.h"
 
 #include <QByteArray>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -1108,6 +1109,221 @@ inline QString parallelShelfStageShare(const QString &raw)
     if (total <= 0) {
         QFile::remove(dest);
         return QString();
+    }
+    return dest;
+}
+
+inline bool parallelShelfIsSha256Hex(const QString &s)
+{
+    if (s.size() != 64)
+        return false;
+    for (int i = 0; i < 64; ++i) {
+        const QChar c = s.at(i);
+        const bool ok = (c >= QLatin1Char('0') && c <= QLatin1Char('9'))
+            || (c >= QLatin1Char('a') && c <= QLatin1Char('f'))
+            || (c >= QLatin1Char('A') && c <= QLatin1Char('F'));
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+// Allocates a clean staging path `<workDir>/parallel-shelf-stage-<ms>-<seq>/<name>`
+// with a validated shareable filename. Used for LEZ / LNS fetches so fileMeta and
+// Share see the real filename while bytes stay strictly inside the app folder.
+inline QString parallelShelfStageDest(const QString &rawFilename)
+{
+    if (rawFilename.contains(QChar(0)))
+        return QString();
+    QString name = rawFilename.trimmed();
+    name.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    const int slash = name.lastIndexOf(QLatin1Char('/'));
+    if (slash >= 0)
+        name = name.mid(slash + 1);
+    QString cleaned;
+    cleaned.reserve(name.size());
+    for (int i = 0; i < name.size() && cleaned.size() < 180; ++i) {
+        const QChar c = name.at(i);
+        if (c.unicode() < 32)
+            continue;
+        if (c == QLatin1Char('/') || c == QLatin1Char('\\') || c == QLatin1Char(':')
+                || c == QLatin1Char('*') || c == QLatin1Char('?') || c == QLatin1Char('"')
+                || c == QLatin1Char('<') || c == QLatin1Char('>') || c == QLatin1Char('|'))
+            cleaned.append(QLatin1Char('_'));
+        else
+            cleaned.append(c);
+    }
+    while (cleaned.startsWith(QLatin1Char('.')))
+        cleaned.remove(0, 1);
+    cleaned = cleaned.trimmed();
+    if (cleaned.isEmpty() || cleaned == QLatin1String(".") || cleaned == QLatin1String("..")
+            || !parallelShelfIsShareableExt(cleaned))
+        return QString();
+
+    QString dir = parallelShelfWorkDir();
+    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir)
+            || dir.contains(QLatin1String("/Downloads/")) || !parallelShelfAllowMkdir(dir))
+        dir = parallelShelfCacheDir();
+    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir)
+            || dir.contains(QLatin1String("/Downloads/")) || !parallelShelfAllowMkdir(dir))
+        return QString();
+
+    static std::atomic<quint64> stageSeq{0};
+    const QString subDir = QDir(dir).filePath(
+        QStringLiteral("parallel-shelf-stage-%1-%2")
+            .arg(QString::number(QDateTime::currentMSecsSinceEpoch()),
+                 QString::number(++stageSeq)));
+    if (!parallelShelfAllowMkdir(subDir))
+        return QString();
+    QDir().mkpath(subDir);
+
+    const QString rawDest = QDir(subDir).filePath(cleaned);
+    if (rawDest.contains(QLatin1String("/Downloads/")) || parallelShelfIsGlobalTmp(rawDest)
+            || !parallelShelfAllowDiskWrite(rawDest))
+        return QString();
+    const QString dest = parallelShelfResolvePath(rawDest);
+    if (dest.isEmpty() || !parallelShelfAllowDiskWrite(dest))
+        return QString();
+    return dest;
+}
+
+// Decodes a base64 chunk and writes raw binary bytes at `offset` inside an
+// app-folder file (path-guarded). Avoids QML IPC NUL-byte truncation for PDFs/EPUBs.
+inline bool parallelShelfWriteBase64Piece(const QString &raw, qint64 offset,
+                                          const QString &b64Piece, qint64 *newEndOut = nullptr)
+{
+    if (offset < 0 || raw.contains(QChar(0)) || b64Piece.contains(QChar(0)))
+        return false;
+    if (!parallelShelfAllowDiskWrite(raw))
+        return false;
+    const QString resolved = parallelShelfResolvePath(raw);
+    if (resolved.isEmpty() || !parallelShelfAllowDiskWrite(resolved))
+        return false;
+    const QString parentDir = QFileInfo(resolved).absolutePath();
+    if (!parallelShelfAllowMkdir(parentDir))
+        return false;
+    QDir().mkpath(parentDir);
+
+    const QByteArray rawB64 = b64Piece.toLatin1().trimmed();
+    if (rawB64.isEmpty()) {
+        if (newEndOut)
+            *newEndOut = offset;
+        return true;
+    }
+    const QByteArray bytes = QByteArray::fromBase64(rawB64);
+    if (bytes.isEmpty())
+        return false;
+    if (!parallelShelfBoundsOk(offset, static_cast<qint64>(bytes.size())))
+        return false;
+
+    QFile file(resolved);
+    if (offset == 0) {
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        if (file.write(bytes) != bytes.size())
+            return false;
+    } else {
+        if (!file.open(QIODevice::ReadWrite))
+            return false;
+        if (!file.seek(offset))
+            return false;
+        if (file.write(bytes) != bytes.size())
+            return false;
+    }
+    if (newEndOut)
+        *newEndOut = offset + static_cast<qint64>(bytes.size());
+    return true;
+}
+
+inline QString parallelShelfSha256File(const QString &raw)
+{
+    if (!parallelShelfAllowDiskRead(raw))
+        return QString();
+    const QString resolved = parallelShelfResolvePath(raw);
+    if (resolved.isEmpty() || !parallelShelfIsRegularFile(resolved))
+        return QString();
+    QFile file(resolved);
+    if (!file.open(QIODevice::ReadOnly))
+        return QString();
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    for (;;) {
+        const QByteArray chunk = file.read(65536);
+        if (chunk.isEmpty())
+            break;
+        hash.addData(chunk);
+    }
+    if (file.error() != QFileDevice::NoError)
+        return QString();
+    return QString::fromLatin1(hash.result().toHex());
+}
+
+// Verifies an app-folder file against expectedSha256 and moves it to dest
+// (also strictly inside the app folder). Deletes src on any mismatch or error.
+inline QString parallelShelfCommitVerifiedFile(const QString &rawSrc,
+                                               const QString &rawDest,
+                                               const QString &expectedSha256,
+                                               QString *errorOut = nullptr)
+{
+    if (!parallelShelfAllowDiskRead(rawSrc) || !parallelShelfAllowDiskWrite(rawSrc)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("That file is outside Parallel Shelf's folders.");
+        return QString();
+    }
+    const QString src = parallelShelfResolvePath(rawSrc);
+    if (src.isEmpty() || !parallelShelfAllowDiskWrite(src)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("That file is outside Parallel Shelf's folders.");
+        return QString();
+    }
+    if (!parallelShelfAllowDiskWrite(rawDest)) {
+        QFile::remove(src);
+        if (errorOut)
+            *errorOut = QStringLiteral("That file is outside Parallel Shelf's folders.");
+        return QString();
+    }
+    const QString dest = parallelShelfResolvePath(rawDest);
+    if (dest.isEmpty() || !parallelShelfAllowDiskWrite(dest)) {
+        QFile::remove(src);
+        if (errorOut)
+            *errorOut = QStringLiteral("That file is outside Parallel Shelf's folders.");
+        return QString();
+    }
+
+    const QString want = expectedSha256.trimmed().toLower();
+    if (!parallelShelfIsSha256Hex(want)) {
+        QFile::remove(src);
+        if (errorOut)
+            *errorOut = QStringLiteral("Invalid SHA-256 checksum.");
+        return QString();
+    }
+    const QString actual = parallelShelfSha256File(src);
+    if (actual.isEmpty() || actual != want) {
+        QFile::remove(src);
+        if (errorOut)
+            *errorOut = QStringLiteral("This file failed its SHA-256 check.");
+        return QString();
+    }
+    if (src == dest)
+        return dest;
+
+    const QString parentDir = QFileInfo(dest).absolutePath();
+    if (!parallelShelfAllowMkdir(parentDir)) {
+        QFile::remove(src);
+        if (errorOut)
+            *errorOut = QStringLiteral("Could not write the file.");
+        return QString();
+    }
+    QDir().mkpath(parentDir);
+    if (QFile::exists(dest))
+        QFile::remove(dest);
+    if (!QFile::rename(src, dest)) {
+        if (!parallelShelfCopyFile(src, dest)) {
+            QFile::remove(src);
+            if (errorOut)
+                *errorOut = QStringLiteral("Could not write the file.");
+            return QString();
+        }
+        QFile::remove(src);
     }
     return dest;
 }

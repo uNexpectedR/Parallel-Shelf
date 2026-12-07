@@ -25,6 +25,13 @@ var TEXT_FONT_DEFAULT = 17
 var POSITIONS_MAX = 500
 var OVERRIDES_MAX = 500
 var WITHDRAWN_MAX = 500
+var LNS_NAME_MAX = 64
+var LNS_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
+var SHA256_RE = /^[0-9a-f]{64}$/
+var B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+// lez-chunk CIDv1 prefix: varint(1) || varint(0x300c01) || sha2-256 (0x12, 0x20)
+var LEZ_CHUNK_CID_PREFIX = [0x01, 0x81, 0x98, 0xc0, 0x01, 0x12, 0x20]
+var CHAIN_MODULES_MISSING = "Adding from a name or CID needs the Names and LNS Browser apps in Basecamp."
 
 function cleanText(raw, max) {
     if (raw === null || raw === undefined) return ""
@@ -331,6 +338,10 @@ function takeWork(map, order, work, keepSource) {
         size: size,
         addedAt: addedAt
     }
+    var chain = validChainCid(work.chain)
+    if (chain) item.chain = chain
+    var name = isValidLnsName(work.name) ? work.name : ""
+    if (name) item.name = name
     if (keepSource) {
         var source = safeSource(work.source)
         if (source) item.source = source
@@ -431,6 +442,11 @@ function keepShare(works, shared) {
                 size: typeof shared.size === "number" && shared.size >= 0 ? shared.size : w.size,
                 addedAt: w.addedAt
             }
+            var chain = validChainCid(shared.chain) || validChainCid(w.chain)
+            if (chain) kept.chain = chain
+            var name = (isValidLnsName(shared.name) ? shared.name : "")
+                || (isValidLnsName(w.name) ? w.name : "")
+            if (name) kept.name = name
             var source = safeSource(shared.source) || safeSource(w.source)
             if (source) kept.source = source
             var holdPath = safeSource(shared.holdPath) || safeSource(w.holdPath)
@@ -493,7 +509,8 @@ function shareHit(bytes, want, filename) {
 function matches(work, query) {
     var q = cleanText(query, 80).toLowerCase()
     if (!q) return true
-    var blob = (work.title + " " + work.author + " " + work.kind).toLowerCase()
+    var blob = (work.title + " " + work.author + " " + work.kind
+                + (work.name ? (" " + work.name) : "")).toLowerCase()
     return blob.indexOf(q) >= 0
 }
 
@@ -516,6 +533,10 @@ function catalogDocument(works) {
             size: w.size,
             addedAt: w.addedAt
         }
+        var chain = validChainCid(w.chain)
+        if (chain) item.chain = chain
+        var name = isValidLnsName(w.name) ? w.name : ""
+        if (name) item.name = name
         list.push(item)
     }
     var text = JSON.stringify({ kind: "parallel-shelf", version: 1, works: list })
@@ -540,6 +561,10 @@ function shelfDocument(works) {
             size: w.size,
             addedAt: w.addedAt
         }
+        var chain = validChainCid(w.chain)
+        if (chain) item.chain = chain
+        var name = isValidLnsName(w.name) ? w.name : ""
+        if (name) item.name = name
         if (w.mine) item.mine = true
         list.push(item)
     }
@@ -673,7 +698,7 @@ function publicWork(w) {
     var kind = kindOf(filename)
     var id = safeId(w.id)
     if (!title || !cid || !kind || !id) return null
-    return {
+    var item = {
         id: id,
         title: title,
         author: cleanText(w.author, AUTHOR_MAX) || "Unknown author",
@@ -683,6 +708,11 @@ function publicWork(w) {
         size: typeof w.size === "number" && w.size >= 0 ? w.size : 0,
         addedAt: stampAddedAt(w.addedAt)
     }
+    var chain = validChainCid(w.chain)
+    if (chain) item.chain = chain
+    var name = isValidLnsName(w.name) ? w.name : ""
+    if (name) item.name = name
+    return item
 }
 
 // Builds a Delivery message announcing the catalog CID and (optionally) a
@@ -1508,4 +1538,260 @@ function blockToPdfPage(pageBlocks, blockIndex) {
         else break
     }
     return page
+}
+
+// ---- LEZ chain CID & LNS name helpers -------------------------------------
+
+function base58Bytes(text) {
+    if (typeof text !== "string" || !text.length) return null
+    var bytes = []
+    var i, j
+    for (i = 0; i < text.length; i++) {
+        var carry = B58_ALPHABET.indexOf(text.charAt(i))
+        if (carry < 0) return null
+        for (j = 0; j < bytes.length; j++) {
+            carry += bytes[j] * 58
+            bytes[j] = carry & 0xff
+            carry >>= 8
+        }
+        while (carry > 0) {
+            bytes.push(carry & 0xff)
+            carry >>= 8
+        }
+    }
+    for (i = 0; i < text.length && text.charAt(i) === "1"; i++) bytes.push(0)
+    bytes.reverse()
+    return bytes
+}
+
+function base58Encode(bytes) {
+    if (!bytes || !bytes.length) return ""
+    var zeros = 0
+    while (zeros < bytes.length && bytes[zeros] === 0) zeros++
+    var digits = [0]
+    var i, j
+    for (i = zeros; i < bytes.length; i++) {
+        var carry = bytes[i] & 0xff
+        for (j = 0; j < digits.length; j++) {
+            carry += digits[j] << 8
+            digits[j] = carry % 58
+            carry = (carry - digits[j]) / 58
+        }
+        while (carry > 0) {
+            digits.push(carry % 58)
+            carry = Math.floor(carry / 58)
+        }
+    }
+    var out = ""
+    for (i = 0; i < zeros; i++) out += "1"
+    var start = digits.length - 1
+    while (start > 0 && digits[start] === 0) start--
+    if (zeros < bytes.length) {
+        for (i = start; i >= 0; i--) out += B58_ALPHABET.charAt(digits[i])
+    }
+    return out
+}
+
+// The manifest transaction hash (64 lowercase hex) inside a lez-chunk CID
+// (CIDv1, multicodec 0x300c01, sha2-256 multihash, base58btc "z..."), or "".
+function lezChunkHashFromCid(cid) {
+    if (typeof cid !== "string" || cid.length < 2 || cid.length > 80 || cid.charAt(0) !== "z")
+        return ""
+    var raw = base58Bytes(cid.slice(1))
+    if (!raw || raw.length !== LEZ_CHUNK_CID_PREFIX.length + 32) return ""
+    var i
+    for (i = 0; i < LEZ_CHUNK_CID_PREFIX.length; i++) {
+        if (raw[i] !== LEZ_CHUNK_CID_PREFIX[i]) return ""
+    }
+    var hex = ""
+    for (i = LEZ_CHUNK_CID_PREFIX.length; i < raw.length; i++)
+        hex += (raw[i] < 16 ? "0" : "") + raw[i].toString(16)
+    return hex
+}
+
+// Encodes a 64-hex lez-chunk manifest tx hash into its canonical CIDv1 ("z...").
+function cidFromLezChunkHash(hex) {
+    var h = String(hex === null || hex === undefined ? "" : hex).replace(/^\s+|\s+$/g, "").toLowerCase()
+    if (!SHA256_RE.test(h)) return ""
+    var bytes = LEZ_CHUNK_CID_PREFIX.slice()
+    var i
+    for (i = 0; i < 64; i += 2) {
+        bytes.push(parseInt(h.slice(i, i + 2), 16))
+    }
+    return "z" + base58Encode(bytes)
+}
+
+function validChainCid(raw) {
+    if (typeof raw !== "string") return ""
+    return lezChunkHashFromCid(raw) ? raw : ""
+}
+
+function isValidLnsName(raw) {
+    if (typeof raw !== "string") return false
+    if (!raw.length || raw.length > LNS_NAME_MAX) return false
+    return LNS_NAME_RE.test(raw)
+}
+
+function normalizeLnsName(raw) {
+    if (typeof raw !== "string") return ""
+    var s = raw.replace(/^\s+|\s+$/g, "").toLowerCase()
+    if (s.indexOf("lns://") === 0) s = s.substring(6)
+    if (s.length > 4 && s.substring(s.length - 4) === ".lns")
+        s = s.substring(0, s.length - 4)
+    return isValidLnsName(s) ? s : ""
+}
+
+function looksLikeStorageCid(raw) {
+    if (typeof raw !== "string") return false
+    var s = raw.replace(/^\s+|\s+$/g, "")
+    if (!s || lezChunkHashFromCid(s)) return false
+    if (/^zDv[A-Za-z0-9]{2,197}$/.test(s)) return true
+    if (/^z[1-9A-HJ-NP-Za-km-z]{30,199}$/.test(s)) return true
+    if (/^Qm[1-9A-HJ-NP-Za-km-z]{44}$/.test(s)) return true
+    if (/^baf[a-z2-7]{30,197}$/.test(s)) return true
+    return false
+}
+
+function classifyAddInput(raw) {
+    var s = String(raw === null || raw === undefined ? "" : raw).replace(/^\s+|\s+$/g, "")
+    if (!s) return { kind: "empty", value: "" }
+    if (lezChunkHashFromCid(s)) return { kind: "lez", cid: s }
+    if (looksLikeStorageCid(s)) return { kind: "storage", cid: s }
+    var name = normalizeLnsName(s)
+    if (name) return { kind: "name", name: name }
+    return { kind: "invalid", value: s }
+}
+
+function isSha256Hex(raw) {
+    if (typeof raw !== "string") return false
+    return SHA256_RE.test(raw.replace(/^\s+|\s+$/g, "").toLowerCase())
+}
+
+function isModuleMissingError(error) {
+    var s = String(error === null || error === undefined ? "" : error).toLowerCase()
+    if (!s) return false
+    return s.indexOf("module not loaded") >= 0
+        || s.indexOf("module is not loaded") >= 0
+        || s.indexOf("module not found") >= 0
+        || s.indexOf("unknown module") >= 0
+        || s.indexOf("no such module") >= 0
+        || s.indexOf("not installed") >= 0
+        || s.indexOf("not running") >= 0
+        || s.indexOf("not loaded") >= 0
+        || s.indexOf("not available") >= 0
+        || s.indexOf("cannot find module") >= 0
+        || s.indexOf("no logos bridge") >= 0
+}
+
+function extensionForContentType(contentType) {
+    var ct = String(contentType || "").toLowerCase().split(";")[0].replace(/^\s+|\s+$/g, "")
+    if (ct === "application/pdf") return "pdf"
+    if (ct === "application/epub+zip") return "epub"
+    if (ct === "text/plain") return "txt"
+    if (ct === "text/markdown" || ct === "text/x-markdown") return "md"
+    if (ct === "audio/mpeg" || ct === "audio/mp3") return "mp3"
+    if (ct === "audio/mp4" || ct === "audio/x-m4a" || ct === "audio/m4a" || ct === "audio/aac") return "m4a"
+    if (ct === "audio/ogg" || ct === "application/ogg") return "ogg"
+    return ""
+}
+
+function resolveFetchedFilename(filename, contentType, fallbackStem) {
+    var base = fileNameOf(cleanText(filename, 180))
+    if (base && base !== "." && base !== "..") {
+        base = base.replace(/[\/\\:*?"<>|]/g, "_").replace(/^\.+/, "").replace(/^\s+|\s+$/g, "")
+    } else {
+        base = ""
+    }
+    if (base && kindOf(base))
+        return base
+    var mimeExt = extensionForContentType(contentType)
+    if (!mimeExt) return ""
+    var stem = base
+    if (stem) {
+        var dot = stem.lastIndexOf(".")
+        if (dot > 0) stem = stem.substring(0, dot)
+    }
+    if (!stem) {
+        var fb = cleanText(fallbackStem, 80).replace(/[\/\\:*?"<>|]/g, "_")
+            .replace(/^\.+/, "").replace(/^\s+|\s+$/g, "")
+        stem = fb || "book"
+    }
+    return stem + "." + mimeExt
+}
+
+function sniffExtension(bytes) {
+    var s = String(bytes || "")
+    if (!s.length) return ""
+    if (isPdf(s)) return "pdf"
+    if (s.length >= 4 && s.charCodeAt(0) === 0x50 && s.charCodeAt(1) === 0x4b
+            && s.charCodeAt(2) === 0x03 && s.charCodeAt(3) === 0x04)
+        return "epub"
+    if (s.length >= 3 && s.substring(0, 3) === "ID3") return "mp3"
+    if (s.length >= 2 && (s.charCodeAt(0) & 0xff) === 0xff && ((s.charCodeAt(1) & 0xe0) === 0xe0))
+        return "mp3"
+    if (s.length >= 8 && s.substring(4, 8) === "ftyp") return "m4a"
+    if (s.length >= 4 && s.substring(0, 4) === "OggS") return "ogg"
+    var i, bad = 0, limit = Math.min(s.length, 512)
+    for (i = 0; i < limit; i++) {
+        var code = s.charCodeAt(i) & 0xff
+        if (code === 0) return ""
+        if (code < 32 && code !== 9 && code !== 10 && code !== 13) bad++
+    }
+    if (bad > limit * 0.1) return ""
+    return "txt"
+}
+
+function readNameResolve(result, name) {
+    var label = name ? ("“" + name + "”") : "That name"
+    if (!result || !result.ok) {
+        var err = result && result.error ? String(result.error) : ""
+        if (isModuleMissingError(err))
+            return { ok: false, error: CHAIN_MODULES_MISSING }
+        return { ok: false, error: err ? ("Could not look up " + label + ". " + err) : ("Could not look up " + label + ".") }
+    }
+    var val = unwrapJson(result.value)
+    if (val === null || val === undefined || val === "")
+        return { ok: false, error: label + " is not registered." }
+    if (typeof val !== "object")
+        return { ok: false, error: "Could not read the record for " + label + "." }
+    if (val.error && !val.name) {
+        if (isModuleMissingError(val.error))
+            return { ok: false, error: CHAIN_MODULES_MISSING }
+        return { ok: false, error: String(val.error) }
+    }
+    if (val.lapsed === true)
+        return { ok: false, error: label + " has lapsed." }
+    var texts = val.texts
+    var cid = (texts && typeof texts === "object" && typeof texts.cid === "string")
+        ? cleanText(texts.cid, 200) : ""
+    if (!cid)
+        return { ok: false, error: label + " has no cid record." }
+    return { ok: true, cid: cid, name: name || "", record: val }
+}
+
+function readCidBlob(result) {
+    if (!result || !result.ok) {
+        var err = result && result.error ? String(result.error) : ""
+        if (isModuleMissingError(err))
+            return { ok: false, error: CHAIN_MODULES_MISSING }
+        return { ok: false, error: err || "Could not fetch from LEZ." }
+    }
+    var val = unwrapJson(result.value)
+    if (!val || typeof val !== "object")
+        return { ok: false, error: "Could not fetch from LEZ: empty reply." }
+    if (val.ok === false || (val.error && typeof val.base64 !== "string")) {
+        if (isModuleMissingError(val.error))
+            return { ok: false, error: CHAIN_MODULES_MISSING }
+        return { ok: false, error: String(val.error || "Could not fetch from LEZ.") }
+    }
+    if (typeof val.base64 !== "string" || !val.base64.length)
+        return { ok: false, error: "Could not fetch from LEZ: empty reply." }
+    return {
+        ok: true,
+        base64: val.base64,
+        sha256: String(val.sha256 || "").replace(/^\s+|\s+$/g, "").toLowerCase(),
+        contentType: String(val.content_type || "").replace(/^\s+|\s+$/g, ""),
+        filename: String(val.filename || "").replace(/^\s+|\s+$/g, ""),
+        source: String(val.source || "LEZ").replace(/^\s+|\s+$/g, "")
+    }
 }

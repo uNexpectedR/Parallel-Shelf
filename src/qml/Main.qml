@@ -358,7 +358,7 @@ Item {
             saving = null
         } else if (adding && upload.picking) {
             if (upload.picker) upload.picker.close()
-        } else if (adding && !library.sharing) adding = false
+        } else if (adding && !library.sharing && !library.fetchingChain) adding = false
     }
 
     // Basecamp PluginLoader used to call this. ui_qml Mac 0.3.2 delivers
@@ -954,6 +954,19 @@ Item {
             upload.note = why
         }
 
+        onChainFetchReady: function (stagedPath, size, chainCid, lnsName, sourceLabel) {
+            upload.applyChainFile(stagedPath, size, chainCid, lnsName, sourceLabel)
+        }
+
+        onChainFetchFailed: function (why) {
+            upload.note = why
+        }
+
+        onFetchStatusChanged: function (work, note) {
+            if (root.isOpen(root.reading, work))
+                root.readingNote = note
+        }
+
         onTextReady: function (work, text) {
             if (!root.isOpen(root.reading, work)) return
             root.readingPages = Catalog.paginate(text, Catalog.PAGE_CHARS)
@@ -1034,7 +1047,7 @@ Item {
                 else if (root.isOpen(root.reading, work)) root.readingNote = Catalog.CHOOSE_AGAIN
                 return
             }
-            if (note === Catalog.OFFLINE_BOOK) {
+            if (note === Catalog.OFFLINE_BOOK || note === Catalog.CHAIN_MODULES_MISSING) {
                 if (root.isOpen(root.listening, work)) root.listeningNote = note
                 else if (root.isOpen(root.reading, work)) root.readingNote = note
                 return
@@ -1406,7 +1419,7 @@ Item {
                 else if (saveBrowse.picking) {
                     saveBrowse.close()
                     root.saving = null
-                } else if (!library.sharing) root.adding = false
+                } else if (!library.sharing && !library.fetchingChain) root.adding = false
             }
         }
     }
@@ -1421,12 +1434,23 @@ Item {
         homeDir: library.homeDir
         busy: library.sharing
         progress: library.shareProgress
+        fetchingChain: library.fetchingChain
+        chainStatus: library.chainFetchStatus
+        chainProgress: library.chainFetchProgress
+        onFetchChainRequested: function (query) {
+            note = ""
+            library.fetchForAdd(query)
+        }
         onShare: function (title, author, source) {
             note = ""
-            library.share(title, author, source)
+            var meta = (upload.chainCid || upload.chainName)
+                ? { chain: upload.chainCid, name: upload.chainName }
+                : null
+            library.share(title, author, source, meta)
         }
         onCancel: {
             if (library.sharing) library.cancelShare()
+            if (library.fetchingChain) library.cancelChainFetch()
             root.adding = false
             // Never keep a picked file around for the next Add.
             upload.reset()

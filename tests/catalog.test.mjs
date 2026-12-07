@@ -830,3 +830,10 @@ test("picker lists an Apple Books .epub folder as a book", () => {
   assert.equal(book.kind, "Book")
   assert.equal(rows.find(r => r.name === "Notes").rowType, "folder")
 })
+
+test("test runs can move the catalog to a test topic, nothing else", () => {
+  assert.equal(c.topicFor(""), "/parallel-shelf/1/catalog/json")
+  assert.equal(c.topicFor("/parallel-shelf-test/mini/catalog/json"), "/parallel-shelf-test/mini/catalog/json")
+  assert.equal(c.topicFor("/other/1/catalog/json"), "/parallel-shelf/1/catalog/json")
+  assert.equal(c.topicFor("/parallel-shelf-test/../catalog/json"), "/parallel-shelf/1/catalog/json")
+})

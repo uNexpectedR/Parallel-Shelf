@@ -1,4 +1,11 @@
 var TOPIC = "/parallel-shelf/1/catalog/json"
+// Test runs only: a Settings override moves the catalog to a separate topic so
+// test shelves never reach real users. Anything else falls back to TOPIC.
+var TEST_TOPIC_RE = /^\/parallel-shelf-test\/[a-z0-9-]{1,40}\/catalog\/json$/
+function topicFor(override) {
+    var t = String(override || "")
+    return TEST_TOPIC_RE.test(t) ? t : TOPIC
+}
 var TITLE_MAX = 80
 var AUTHOR_MAX = 80
 var WORKS_MAX = 2000

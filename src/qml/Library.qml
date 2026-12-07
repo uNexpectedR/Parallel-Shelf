@@ -191,7 +191,11 @@ Item {
         property string downloaded: ""
         property int textFontSize: 17
         property string readingPositions: ""
+        // Test runs set this to a /parallel-shelf-test/... topic (Catalog.topicFor).
+        property string topicOverride: ""
     }
+
+    readonly property string catalogTopic: Catalog.topicFor(saved.topicOverride)
 
     function savedTextFontSize() {
         return Catalog.clampFontSize(saved.textFontSize)
@@ -1131,7 +1135,7 @@ Item {
     function subscribeCatalog() {
         if (deliveryState === "running" || deliverySubscribed || deliveryProbeBusy) return
         deliveryProbeBusy = true
-        call("delivery_module", "subscribe", [Catalog.TOPIC], function (subscribed) {
+        call("delivery_module", "subscribe", [lib.catalogTopic], function (subscribed) {
             deliveryProbeBusy = false
             if (deliveryState === "running" || deliverySubscribed) return
             if (!subscribed.ok && !Catalog.alreadyDone(subscribed.error)) {
@@ -1207,7 +1211,7 @@ Item {
     }
 
     function onMessage(hash, topic, body, timestamp, source) {
-        if (topic && topic !== Catalog.TOPIC) return
+        if (topic && topic !== lib.catalogTopic) return
         if (source === "history") {
             deliveryHistoryReceived = true
         }
@@ -1224,7 +1228,7 @@ Item {
             requestId: "parallel-shelf-" + storePeer,
             includeData: true,
             paginationForward: false,
-            contentTopics: [Catalog.TOPIC],
+            contentTopics: [lib.catalogTopic],
             paginationLimit: 50
         })
         call("delivery_module", "storeQuery", [query, storePeers[storePeer], 15000], function (answer) {
@@ -1252,7 +1256,7 @@ Item {
         if (!unannounced || deliveryState !== "running") return
         var cid = unannounced
         var payload = Catalog.catalogPointer(cid, works)
-        call("delivery_module", "send", [Catalog.TOPIC, payload], function (sent) {
+        call("delivery_module", "send", [lib.catalogTopic, payload], function (sent) {
             if (!sent.ok) log("announce: " + sent.error)
             else if (unannounced === cid) unannounced = ""
         }, Math.max(200, Math.min(15000, lib.shareTimeoutMs)))

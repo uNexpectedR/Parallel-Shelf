@@ -34,6 +34,10 @@ Rectangle {
     property alias fontDecreaseButton: fontDecBtn
     property alias fontIncreaseButton: fontIncBtn
     property alias chaptersButton: chaptersBtn
+    property alias editButton: readerEditBtn
+    property alias stopSharingButton: readerStopBtn
+    property bool canStopSharing: false
+    property bool stoppingShare: false
     readonly property bool pdfReady: pdfEngine.status === Loader.Ready
             && pdfEngine.item
             && (pdfEngine.item.documentStatus === 1
@@ -47,6 +51,8 @@ Rectangle {
     signal fontSizeChangeRequested(int newSize)
     signal chapterRequested(int chapterIndex, bool goToEnd)
     signal textPositionChanged(int chapterIndex, int blockIndex)
+    signal editRequested(var work)
+    signal stopSharingRequested(var work)
     property bool fullScreen: false
     property real zoom: 1
     property bool zoomFit: true
@@ -585,6 +591,7 @@ Rectangle {
         spacing: 2
 
         Text {
+            objectName: "readerTitle"
             width: parent.width
             wrapMode: Text.WordWrap
             maximumLineCount: 2
@@ -597,12 +604,45 @@ Rectangle {
         }
 
         Text {
+            objectName: "readerAuthor"
             width: parent.width
             elide: Text.ElideRight
             textFormat: Text.PlainText
             color: panel.pal.mute
             font.pixelSize: 13
             text: panel.work ? panel.work.author : ""
+        }
+
+        Row {
+            spacing: 8
+            visible: panel.work !== null
+            topPadding: 4
+
+            ShelfButton {
+                id: readerEditBtn
+                objectName: "readerEditButton"
+                pal: panel.pal
+                compact: true
+                text: "Edit"
+                onClicked: {
+                    if (panel.work)
+                        panel.editRequested(panel.work)
+                }
+            }
+
+            ShelfButton {
+                id: readerStopBtn
+                objectName: "readerStopSharingButton"
+                pal: panel.pal
+                compact: true
+                visible: panel.canStopSharing
+                enabled: !panel.stoppingShare
+                text: "Stop sharing"
+                onClicked: {
+                    if (panel.work)
+                        panel.stopSharingRequested(panel.work)
+                }
+            }
         }
     }
 

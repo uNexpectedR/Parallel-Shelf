@@ -24,6 +24,7 @@ logos_module(
         src/page_render.h
         src/epub.h
         src/pdf_text.h
+        src/file_meta.h
     INCLUDE_DIRS src
 )
 
@@ -34,4 +35,4 @@ elseif(TARGET ${MODULE_NAME})
 endif()
 
 # Do not find_package Qt6 Pdf or WebEngine. Linking those into this
-# dylib crash-loads logoscore on Mac Basecamp. pdftoppm and pdftotext are runtime binaries.
+# dylib crash-loads logoscore on Mac Basecamp. pdftoppm, pdftotext and pdfinfo are runtime binaries.

@@ -23,6 +23,8 @@ var TEXT_FONT_MIN = 12
 var TEXT_FONT_MAX = 28
 var TEXT_FONT_DEFAULT = 17
 var POSITIONS_MAX = 500
+var OVERRIDES_MAX = 500
+var WITHDRAWN_MAX = 500
 
 function cleanText(raw, max) {
     if (raw === null || raw === undefined) return ""
@@ -253,6 +255,17 @@ function holdFile(cid, cacheRoot) {
 }
 
 function saveName(work) {
+    if (work && work.edited && work.title) {
+        var ext = extensionOf(work.filename)
+        if (AUDIO_EXT.indexOf(ext) < 0 && BOOK_EXT.indexOf(ext) < 0) ext = "pdf"
+        var stem = cleanText(work.title, TITLE_MAX)
+            .replace(/[\/\\:*?"<>|]/g, " ")
+            .replace(/^\.+/, "")
+            .replace(/\s+/g, " ")
+            .replace(/^\s+|\s+$/g, "")
+        if (stem && stem !== "." && stem !== "..")
+            return stem + "." + ext
+    }
     var name = fileNameOf(work && work.filename)
     if (!name || name.indexOf("/") >= 0 || name === "." || name === "..")
         return destFileName(work)
@@ -1286,6 +1299,195 @@ function savePosition(raw, cid, chapter, block, nowMs) {
         for (i = 0; i < drop; i++) delete map[keys[i]]
     }
     return JSON.stringify(map)
+}
+
+function removePosition(raw, cid) {
+    var key = cleanText(cid, 200)
+    var map = readPositions(raw)
+    if (key && Object.prototype.hasOwnProperty.call(map, key))
+        delete map[key]
+    return JSON.stringify(map)
+}
+
+// Filename fallback for the Add form: drop extension, turn _ / - runs into
+// spaces, drop Project Gutenberg noise (pg1342, noimages, images, trailing
+// numeric ids), collapse spaces, and Title Case only if the result is all
+// lower case (keeping small words lower except the first word).
+function titleFromFilename(raw) {
+    var base = fileNameOf(String(raw === null || raw === undefined ? "" : raw).replace(/\/+$/, ""))
+    if (!base) return ""
+    var dot = base.lastIndexOf(".")
+    if (dot > 0) base = base.substring(0, dot)
+    base = base.replace(/[_-]+/g, " ")
+    var rawTokens = cleanText(base, 400).split(" ")
+    var tokens = []
+    var i
+    for (i = 0; i < rawTokens.length; i++) {
+        var tok = rawTokens[i]
+        if (!tok) continue
+        var low = tok.toLowerCase()
+        if (low === "noimages" || low === "images") continue
+        if (/^pg\d+$/.test(low)) continue
+        tokens.push(tok)
+    }
+    while (tokens.length > 1 && /^\d+$/.test(tokens[tokens.length - 1]))
+        tokens.pop()
+    var joined = tokens.join(" ")
+    if (!joined) return ""
+    if (joined === joined.toLowerCase() && joined !== joined.toUpperCase()) {
+        var small = { "and": true, "of": true, "the": true, "a": true, "to": true, "in": true }
+        for (i = 0; i < tokens.length; i++) {
+            var w = tokens[i]
+            if (i > 0 && small[w]) continue
+            if (w.length > 0)
+                tokens[i] = w.charAt(0).toUpperCase() + w.substring(1)
+        }
+        joined = tokens.join(" ")
+    }
+    return cleanText(joined, TITLE_MAX)
+}
+
+function readOverrides(raw) {
+    var obj = typeof raw === "string" ? readJson(raw) : raw
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {}
+    var keys = Object.keys(obj)
+    var out = {}
+    var i
+    for (i = 0; i < keys.length; i++) {
+        var cid = cleanText(keys[i], 200)
+        var rec = obj[keys[i]]
+        if (!cid || !rec || typeof rec !== "object") continue
+        var hasTitle = rec.title !== undefined && rec.title !== null
+        var hasAuthor = rec.author !== undefined && rec.author !== null
+        var title = hasTitle ? cleanText(rec.title, TITLE_MAX) : ""
+        var author = hasAuthor ? cleanText(rec.author, AUTHOR_MAX) : ""
+        if (!title && !author) continue
+        var entry = {}
+        if (title) entry.title = title
+        if (hasAuthor) entry.author = author
+        out[cid] = entry
+    }
+    var outKeys = Object.keys(out)
+    if (outKeys.length > OVERRIDES_MAX) {
+        var drop = outKeys.length - OVERRIDES_MAX
+        for (i = 0; i < drop; i++) delete out[outKeys[i]]
+    }
+    return out
+}
+
+function setOverride(raw, cid, title, author) {
+    var key = cleanText(cid, 200)
+    var map = readOverrides(raw)
+    if (!key) return JSON.stringify(map)
+    var t = cleanText(title, TITLE_MAX)
+    var a = cleanText(author, AUTHOR_MAX)
+    if (Object.prototype.hasOwnProperty.call(map, key))
+        delete map[key]
+    if (!t && !a)
+        return JSON.stringify(map)
+    map[key] = { title: t, author: a }
+    var keys = Object.keys(map)
+    if (keys.length > OVERRIDES_MAX) {
+        var drop = keys.length - OVERRIDES_MAX
+        var i
+        for (i = 0; i < drop; i++) delete map[keys[i]]
+    }
+    return JSON.stringify(map)
+}
+
+function removeOverride(raw, cid) {
+    var key = cleanText(cid, 200)
+    var map = readOverrides(raw)
+    if (key && Object.prototype.hasOwnProperty.call(map, key))
+        delete map[key]
+    return JSON.stringify(map)
+}
+
+function _applyOverrideMap(work, map) {
+    if (!work || typeof work !== "object" || !work.cid) return work
+    var key = cleanText(work.cid, 200)
+    if (!key || !Object.prototype.hasOwnProperty.call(map, key)) return work
+    var ov = map[key]
+    if (!ov || (!ov.title && !ov.author)) return work
+    var copy = {}
+    var k
+    for (k in work) copy[k] = work[k]
+    copy.originalTitle = work.originalTitle || work.title
+    copy.originalAuthor = work.originalAuthor || work.author
+    if (ov.title) copy.title = ov.title
+    if (ov.author !== undefined) copy.author = ov.author || "Unknown author"
+    copy.edited = true
+    return copy
+}
+
+function applyOverride(work, rawOrMap) {
+    if (!work || typeof work !== "object" || !work.cid) return work
+    return _applyOverrideMap(work, readOverrides(rawOrMap))
+}
+
+function applyOverrides(works, rawOrMap) {
+    var list = works || []
+    var map = readOverrides(rawOrMap)
+    if (!Object.keys(map).length) return list.slice(0)
+    var out = []
+    var i
+    for (i = 0; i < list.length; i++)
+        out.push(_applyOverrideMap(list[i], map))
+    return out
+}
+
+function readWithdrawn(raw) {
+    var arr = Array.isArray(raw) ? raw : readJson(String(raw || ""))
+    if (!Array.isArray(arr)) return []
+    var out = []
+    var seen = {}
+    var i
+    for (i = 0; i < arr.length; i++) {
+        var cid = cleanText(arr[i], 200)
+        if (!cid || seen[cid]) continue
+        seen[cid] = true
+        out.push(cid)
+    }
+    if (out.length > WITHDRAWN_MAX)
+        out = out.slice(out.length - WITHDRAWN_MAX)
+    return out
+}
+
+function addWithdrawn(raw, cid) {
+    var key = cleanText(cid, 200)
+    var list = readWithdrawn(raw)
+    if (!key) return JSON.stringify(list)
+    var idx = list.indexOf(key)
+    if (idx >= 0) list.splice(idx, 1)
+    list.push(key)
+    if (list.length > WITHDRAWN_MAX)
+        list = list.slice(list.length - WITHDRAWN_MAX)
+    return JSON.stringify(list)
+}
+
+function isWithdrawn(rawOrList, cid) {
+    var key = cleanText(cid, 200)
+    if (!key) return false
+    var list = readWithdrawn(rawOrList)
+    return list.indexOf(key) >= 0
+}
+
+function filterWithdrawn(works, rawOrList) {
+    var list = works || []
+    var dropped = readWithdrawn(rawOrList)
+    if (!dropped.length) return list.slice(0)
+    var set = {}
+    var i
+    for (i = 0; i < dropped.length; i++) set[dropped[i]] = true
+    var out = []
+    for (i = 0; i < list.length; i++) {
+        var w = list[i]
+        if (!w) continue
+        var cid = cleanText(w.cid, 200)
+        if (cid && set[cid]) continue
+        out.push(w)
+    }
+    return out
 }
 
 // Map a PDF page index (0-based) to the corresponding block index in pageBlocks.

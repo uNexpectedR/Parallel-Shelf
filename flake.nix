@@ -193,15 +193,15 @@
                 fi
                 echo "core-extract plugin=$plugin" >&2
                 plugdir=$(dirname "$plugin")
-                find "$work/extracted" \( -name pdftoppm -o -name pdftotext -o -name 'libpoppler*' \) >&2 || true
-                beside=$(find "$plugdir" -maxdepth 1 \( -name pdftoppm -o -name pdftotext -o -name 'libpoppler*' \) -print)
+                find "$work/extracted" \( -name pdftoppm -o -name pdftotext -o -name pdfinfo -o -name 'libpoppler*' \) >&2 || true
+                beside=$(find "$plugdir" -maxdepth 1 \( -name pdftoppm -o -name pdftotext -o -name pdfinfo -o -name 'libpoppler*' \) -print)
                 if [ -n "$beside" ]; then
-                  echo "core-extract: pdftoppm/pdftotext/libpoppler must not sit beside the plugin in $plugdir" >&2
+                  echo "core-extract: pdftoppm/pdftotext/pdfinfo/libpoppler must not sit beside the plugin in $plugdir" >&2
                   echo "$beside" >&2
                   ls -l "$plugdir" >&2 || true
                   exit 1
                 fi
-                for tool in pdftoppm pdftotext; do
+                for tool in pdftoppm pdftotext pdfinfo; do
                   bin=$(find "$work/extracted" -path "*/bin/$tool" -type f | head -n1)
                   if [ -z "$bin" ]; then
                     echo "core-extract: $tool missing from bin/ after lgx extract --variant $variant" >&2

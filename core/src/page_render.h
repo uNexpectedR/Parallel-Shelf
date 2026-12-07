@@ -74,6 +74,11 @@ inline QStringList parallelShelfPdftotextRelatives()
     return parallelShelfPopplerRelatives(QStringLiteral("pdftotext"));
 }
 
+inline QStringList parallelShelfPdfinfoRelatives()
+{
+    return parallelShelfPopplerRelatives(QStringLiteral("pdfinfo"));
+}
+
 inline bool parallelShelfSkipPaintPath(const QString &path)
 {
     if (path.isEmpty() || path.at(0) != QLatin1Char('/'))
@@ -293,6 +298,21 @@ inline QStringList parallelShelfPdftotextCandidates()
     return bins;
 }
 
+inline QStringList parallelShelfPdfinfoCandidates()
+{
+    QStringList bins = parallelShelfPopplerCandidates(
+        QStringLiteral("pdfinfo"), "PARALLEL_SHELF_PDFINFO", "PARALLEL_SHELF_NO_PDFINFO");
+    if (qgetenv("PARALLEL_SHELF_NO_PDFINFO").isEmpty()) {
+        const QByteArray ppmEnv = qgetenv("PARALLEL_SHELF_PDFTOPPM");
+        if (!ppmEnv.isEmpty()) {
+            const QString sibling = QFileInfo(QString::fromLocal8Bit(ppmEnv))
+                .absoluteDir().filePath(QStringLiteral("pdfinfo"));
+            parallelShelfAddPpm(&bins, sibling);
+        }
+    }
+    return bins;
+}
+
 inline QString parallelShelfPdftoppmBin()
 {
     const QStringList bins = parallelShelfPdftoppmCandidates();
@@ -306,6 +326,16 @@ inline QString parallelShelfPdftoppmBin()
 inline QString parallelShelfPdftotextBin()
 {
     const QStringList bins = parallelShelfPdftotextCandidates();
+    for (const QString &b : bins) {
+        if (parallelShelfPpmLooksPresent(b))
+            return QFileInfo(b).absoluteFilePath();
+    }
+    return QString();
+}
+
+inline QString parallelShelfPdfinfoBin()
+{
+    const QStringList bins = parallelShelfPdfinfoCandidates();
     for (const QString &b : bins) {
         if (parallelShelfPpmLooksPresent(b))
             return QFileInfo(b).absoluteFilePath();
@@ -367,6 +397,11 @@ inline QString parallelShelfPreparePdftoppm(const QString &bin)
 inline QString parallelShelfPreparePdftotext(const QString &bin)
 {
     return parallelShelfPreparePopplerBin(bin, QStringLiteral("pdftotext"));
+}
+
+inline QString parallelShelfPreparePdfinfo(const QString &bin)
+{
+    return parallelShelfPreparePopplerBin(bin, QStringLiteral("pdfinfo"));
 }
 
 inline void parallelShelfKillProc(QProcess *proc)

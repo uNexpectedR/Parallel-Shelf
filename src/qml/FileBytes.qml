@@ -720,6 +720,45 @@ Item {
         }, 30000)
     }
 
+    function fileMeta(path, done) {
+        if (typeof done !== "function") return
+        var clean = Catalog.pathOf(path).replace(/\/+$/, "")
+        if (!clean || clean.charAt(0) !== "/" || typeof files.caller !== "function") {
+            done(null, "Could not read file metadata.")
+            return
+        }
+        files.caller("parallel_shelf_core", "fileMeta", [clean], function (r) {
+            if (r && r.ok && r.value && typeof r.value === "object") {
+                var title = Catalog.cleanText(r.value.title, Catalog.TITLE_MAX)
+                var author = Catalog.cleanText(r.value.author, Catalog.AUTHOR_MAX)
+                var source = String(r.value.source || "")
+                if (!title) {
+                    title = Catalog.titleFromFilename(clean)
+                    if (!source) source = "filename"
+                }
+                done({ title: title, author: author, source: source || "filename" }, "")
+                return
+            }
+            done(null, (r && r.error) ? String(r.error) : "Could not read file metadata.")
+        }, 10000)
+    }
+
+    function forgetHold(cid, done) {
+        if (typeof done !== "function") return
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid || typeof files.caller !== "function") {
+            done(null, "Could not remove local copy.")
+            return
+        }
+        files.caller("parallel_shelf_core", "forgetHold", [cid], function (r) {
+            if (r && r.ok && r.value && typeof r.value === "object") {
+                done(r.value, "")
+                return
+            }
+            done(null, (r && r.error) ? String(r.error) : "Could not remove local copy.")
+        }, 15000)
+    }
+
     function renderPageDataUrl(cid, page, width, done) {
         function fail(err) {
             if (typeof done === "function") done("", err || "")

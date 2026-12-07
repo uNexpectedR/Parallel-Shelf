@@ -1,4 +1,5 @@
 #include "epub.h"
+#include "file_meta.h"
 #include "file_read.h"
 #include "pdf_text.h"
 
@@ -548,6 +549,349 @@ static void testPdfTextPostProcessing()
     }
 }
 
+static void appendU32BE(QByteArray &out, uint32_t v)
+{
+    out.append(char((v >> 24) & 0xFF));
+    out.append(char((v >> 16) & 0xFF));
+    out.append(char((v >> 8) & 0xFF));
+    out.append(char(v & 0xFF));
+}
+
+static void appendSynchsafe32(QByteArray &out, uint32_t v)
+{
+    out.append(char((v >> 21) & 0x7F));
+    out.append(char((v >> 14) & 0x7F));
+    out.append(char((v >> 7) & 0x7F));
+    out.append(char(v & 0x7F));
+}
+
+static QByteArray makeId3v23Frame(const char id[4], const QByteArray &payload)
+{
+    QByteArray out;
+    out.append(id, 4);
+    appendU32BE(out, static_cast<uint32_t>(payload.size()));
+    out.append('\0');
+    out.append('\0');
+    out.append(payload);
+    return out;
+}
+
+static QByteArray makeId3v23Mp3(const QByteArray &frames)
+{
+    QByteArray out("ID3");
+    out.append(char(3)); // v2.3
+    out.append(char(0));
+    out.append(char(0));
+    appendSynchsafe32(out, static_cast<uint32_t>(frames.size()));
+    out.append(frames);
+    out.append("\xFF\xFB\x90\x00", 4);
+    return out;
+}
+
+static QByteArray makeMp4Box(const char type[4], const QByteArray &payload)
+{
+    QByteArray out;
+    appendU32BE(out, static_cast<uint32_t>(8 + payload.size()));
+    out.append(type, 4);
+    out.append(payload);
+    return out;
+}
+
+static QByteArray makeM4aWithMeta(const QByteArray &titleUtf8, const QByteArray &artistUtf8)
+{
+    auto makeDataAtom = [](const QByteArray &utf8) {
+        QByteArray d;
+        appendU32BE(d, 1u); // UTF-8
+        appendU32BE(d, 0u); // locale
+        d.append(utf8);
+        return makeMp4Box("data", d);
+    };
+    const char kNam[4] = { char(0xA9), 'n', 'a', 'm' };
+    const char kArt[4] = { char(0xA9), 'A', 'R', 'T' };
+    QByteArray ilstPayload;
+    if (!titleUtf8.isEmpty())
+        ilstPayload += makeMp4Box(kNam, makeDataAtom(titleUtf8));
+    if (!artistUtf8.isEmpty())
+        ilstPayload += makeMp4Box(kArt, makeDataAtom(artistUtf8));
+    QByteArray metaPayload(4, '\0'); // FullBox version + flags
+    metaPayload += makeMp4Box("ilst", ilstPayload);
+    const QByteArray udta = makeMp4Box("udta", makeMp4Box("meta", metaPayload));
+    const QByteArray moov = makeMp4Box("moov", udta);
+    const QByteArray ftyp = makeMp4Box("ftyp", QByteArray("M4A \0\0\0\0M4A ", 12));
+    return ftyp + moov;
+}
+
+static QByteArray makeOggVorbisWithMeta(const QByteArray &titleUtf8, const QByteArray &artistUtf8)
+{
+    QByteArray pkt;
+    pkt.append("\x03vorbis", 7);
+    const QByteArray vendor("test");
+    appendU32(pkt, static_cast<uint32_t>(vendor.size()));
+    pkt.append(vendor);
+    QVector<QByteArray> comments;
+    if (!titleUtf8.isEmpty())
+        comments.push_back(QByteArray("TITLE=") + titleUtf8);
+    if (!artistUtf8.isEmpty())
+        comments.push_back(QByteArray("ARTIST=") + artistUtf8);
+    appendU32(pkt, static_cast<uint32_t>(comments.size()));
+    for (const QByteArray &c : comments) {
+        appendU32(pkt, static_cast<uint32_t>(c.size()));
+        pkt.append(c);
+    }
+    QByteArray page("OggS");
+    page.append(char(0)); // version
+    page.append(char(0)); // header type
+    page.append(QByteArray(8, '\0')); // granule
+    appendU32(page, 1u); // serial
+    appendU32(page, 1u); // seq
+    appendU32(page, 0u); // crc
+    page.append(char(1)); // segment count
+    page.append(char(pkt.size() & 0xFF));
+    page.append(pkt);
+    return page;
+}
+
+static bool writeBinaryFile(const QString &path, const QByteArray &bytes)
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    const bool ok = f.write(bytes) == bytes.size();
+    f.close();
+    return ok;
+}
+
+static void testFileMeta()
+{
+    const QString home = QDir::homePath();
+    const QString docs = home + QStringLiteral("/Documents/meta-tests");
+    QDir().mkpath(docs);
+
+    // 1. Synthetic EPUB file (dc:title + first dc:creator).
+    const QByteArray containerXml(
+        "<?xml version=\"1.0\"?>\n"
+        "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n"
+        "  <rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles>\n"
+        "</container>\n");
+    const QByteArray opfXml(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\">\n"
+        "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n"
+        "    <dc:title>The Dispossessed</dc:title>\n"
+        "    <dc:creator>Ursula K. Le Guin</dc:creator>\n"
+        "    <dc:creator>Second Creator Ignored</dc:creator>\n"
+        "  </metadata>\n"
+        "  <manifest><item id=\"c1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/></manifest>\n"
+        "  <spine><itemref idref=\"c1\"/></spine>\n"
+        "</package>\n");
+    const QByteArray epubBytes = buildTestZip({
+        { "mimetype", "application/epub+zip", 0 },
+        { "META-INF/container.xml", containerXml, 8 },
+        { "OEBPS/content.opf", opfXml, 8 },
+        { "OEBPS/ch1.xhtml", "<html><body><p>Hello</p></body></html>", 8 }
+    });
+    const QString epubPath = docs + QStringLiteral("/the-dispossessed.epub");
+    check(writeBinaryFile(epubPath, epubBytes), "wrote synthetic EPUB for fileMeta");
+
+    ParallelShelfFileMeta meta;
+    QString err;
+    check(parallelShelfFileMeta(epubPath, &meta, &err), "fileMeta succeeds on EPUB file");
+    check(meta.title == QLatin1String("The Dispossessed"), "EPUB file title extracted");
+    check(meta.author == QLatin1String("Ursula K. Le Guin"), "EPUB file first creator extracted");
+    check(meta.source == QLatin1String("epub"), "EPUB file source is epub");
+
+    // 2. Synthetic EPUB folder (Apple Books layout, with trailing slash).
+    const QString epubDir = docs + QStringLiteral("/AppleBooksFolder.epub");
+    check(writeBinaryFile(epubDir + QStringLiteral("/mimetype"), "application/epub+zip"),
+          "wrote EPUB folder mimetype");
+    check(writeBinaryFile(epubDir + QStringLiteral("/META-INF/container.xml"), containerXml),
+          "wrote EPUB folder container.xml");
+    check(writeBinaryFile(epubDir + QStringLiteral("/OEBPS/content.opf"),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\">\n"
+        "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n"
+        "    <dc:title>Folder Book</dc:title>\n"
+        "    <dc:creator>Folder Author</dc:creator>\n"
+        "  </metadata>\n"
+        "</package>\n"), "wrote EPUB folder OPF");
+
+    check(parallelShelfFileMeta(epubDir + QStringLiteral("/"), &meta, &err),
+          "fileMeta succeeds on EPUB folder with trailing slash");
+    check(meta.title == QLatin1String("Folder Book"), "EPUB folder title extracted");
+    check(meta.author == QLatin1String("Folder Author"), "EPUB folder author extracted");
+    check(meta.source == QLatin1String("epub"), "EPUB folder source is epub");
+
+    // 3. Synthetic ID3v2.3 MP3 (encoding 0 Latin-1, encoding 1 UTF-16LE w/ BOM, encoding 3 UTF-8).
+    {
+        QByteArray pTitle;
+        pTitle.append(char(3)); // UTF-8
+        pTitle.append("Dune Audiobook");
+        QByteArray pAuthor;
+        pAuthor.append(char(0)); // Latin-1
+        pAuthor.append("Frank Herbert");
+        const QByteArray mp3 = makeId3v23Mp3(
+            makeId3v23Frame("TIT2", pTitle) + makeId3v23Frame("TPE1", pAuthor));
+        const QString mp3Path = docs + QStringLiteral("/dune.mp3");
+        check(writeBinaryFile(mp3Path, mp3), "wrote synthetic ID3v2.3 MP3");
+        check(parallelShelfFileMeta(mp3Path, &meta, &err), "fileMeta succeeds on MP3");
+        check(meta.title == QLatin1String("Dune Audiobook"), "MP3 TIT2 UTF-8 title extracted");
+        check(meta.author == QLatin1String("Frank Herbert"), "MP3 TPE1 Latin-1 author extracted");
+        check(meta.source == QLatin1String("audio"), "MP3 source is audio");
+    }
+    {
+        // UTF-16LE with BOM (encoding 1)
+        QByteArray pTitle;
+        pTitle.append(char(1));
+        pTitle.append(char(0xFF));
+        pTitle.append(char(0xFE));
+        const QString uTitle = QStringLiteral("Solaris");
+        for (int i = 0; i < uTitle.size(); ++i) {
+            const ushort u = uTitle.at(i).unicode();
+            pTitle.append(char(u & 0xFF));
+            pTitle.append(char((u >> 8) & 0xFF));
+        }
+        QByteArray pAuthor;
+        pAuthor.append(char(3));
+        pAuthor.append("Stanislaw Lem");
+        const QByteArray mp3 = makeId3v23Mp3(
+            makeId3v23Frame("TIT2", pTitle) + makeId3v23Frame("TPE1", pAuthor));
+        const QString mp3Path = docs + QStringLiteral("/solaris.mp3");
+        check(writeBinaryFile(mp3Path, mp3), "wrote UTF-16 MP3");
+        check(parallelShelfFileMeta(mp3Path, &meta, &err), "fileMeta succeeds on UTF-16 MP3");
+        check(meta.title == QLatin1String("Solaris"), "MP3 TIT2 UTF-16LE title extracted");
+        check(meta.author == QLatin1String("Stanislaw Lem"), "MP3 TPE1 UTF-8 author extracted");
+        check(meta.source == QLatin1String("audio"), "UTF-16 MP3 source is audio");
+    }
+
+    // 4. Synthetic M4A with moov/udta/meta/ilst ©nam / ©ART.
+    {
+        const QByteArray m4a = makeM4aWithMeta("Neuromancer", "William Gibson");
+        const QString m4aPath = docs + QStringLiteral("/neuromancer.m4a");
+        check(writeBinaryFile(m4aPath, m4a), "wrote synthetic M4A");
+        check(parallelShelfFileMeta(m4aPath, &meta, &err), "fileMeta succeeds on M4A");
+        check(meta.title == QLatin1String("Neuromancer"), "M4A ©nam title extracted");
+        check(meta.author == QLatin1String("William Gibson"), "M4A ©ART author extracted");
+        check(meta.source == QLatin1String("audio"), "M4A source is audio");
+    }
+
+    // 5. Synthetic OGG Vorbis comment.
+    {
+        const QByteArray ogg = makeOggVorbisWithMeta("Ogg Story", "Ogg Author");
+        const QString oggPath = docs + QStringLiteral("/ogg-story.ogg");
+        check(writeBinaryFile(oggPath, ogg), "wrote synthetic OGG");
+        check(parallelShelfFileMeta(oggPath, &meta, &err), "fileMeta succeeds on OGG");
+        check(meta.title == QLatin1String("Ogg Story"), "OGG TITLE extracted");
+        check(meta.author == QLatin1String("Ogg Author"), "OGG ARTIST extracted");
+        check(meta.source == QLatin1String("audio"), "OGG source is audio");
+    }
+
+    // 6. Junk filter cases.
+    check(parallelShelfCleanMetaField(QString(), 80).isEmpty(), "junk: empty rejected");
+    check(parallelShelfCleanMetaField(QStringLiteral("   \t\n  "), 80).isEmpty(), "junk: whitespace rejected");
+    check(parallelShelfCleanMetaField(QStringLiteral("--- ... !!!"), 80).isEmpty(), "junk: punctuation-only rejected");
+    check(parallelShelfCleanMetaField(QStringLiteral("Untitled"), 80).isEmpty(), "junk: Untitled rejected");
+    check(parallelShelfCleanMetaField(QStringLiteral("unknown"), 80).isEmpty(), "junk: unknown rejected");
+    check(parallelShelfCleanMetaField(QStringLiteral("Microsoft Word - Report"), 80).isEmpty(),
+          "junk: Microsoft Word - rejected");
+    check(parallelShelfCleanMetaField(QStringLiteral("draft.doc"), 80).isEmpty(), "junk: .doc rejected");
+    check(parallelShelfCleanMetaField(QStringLiteral("draft.docx"), 80).isEmpty(), "junk: .docx rejected");
+    check(parallelShelfCleanMetaField(QStringLiteral("book.indd"), 80).isEmpty(), "junk: .indd rejected");
+    check(parallelShelfCleanMetaField(QStringLiteral("scan.pdf"), 80).isEmpty(), "junk: .pdf rejected");
+    check(parallelShelfCleanMetaField(QStringLiteral("paper.tex"), 80).isEmpty(), "junk: .tex rejected");
+    check(parallelShelfCleanMetaField(QStringLiteral("notes.dvi"), 80).isEmpty(), "junk: .dvi rejected");
+    check(parallelShelfCleanMetaField(QString(81, QLatin1Char('A')), 80).isEmpty(), "junk: >80 chars rejected");
+    check(parallelShelfCleanMetaField(QStringLiteral("Real Title"), 80) == QLatin1String("Real Title"),
+          "valid title accepted");
+
+    // Junk EPUB title falls back to filename (author stays empty).
+    {
+        const QByteArray junkOpf(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\">\n"
+            "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n"
+            "    <dc:title>Microsoft Word - chapter1.docx</dc:title>\n"
+            "    <dc:creator>Some Author</dc:creator>\n"
+            "  </metadata>\n"
+            "</package>\n");
+        const QByteArray junkEpub = buildTestZip({
+            { "mimetype", "application/epub+zip", 0 },
+            { "META-INF/container.xml", containerXml, 8 },
+            { "OEBPS/content.opf", junkOpf, 8 }
+        });
+        const QString junkPath = docs + QStringLiteral("/pride-and-prejudice-pg1342-noimages.epub");
+        check(writeBinaryFile(junkPath, junkEpub), "wrote junk-title EPUB");
+        check(parallelShelfFileMeta(junkPath, &meta, &err), "fileMeta succeeds on junk-title EPUB");
+        check(meta.title == QLatin1String("Pride and Prejudice"), "junk EPUB falls back to filename title");
+        check(meta.author.isEmpty(), "junk EPUB fallback leaves author empty");
+        check(meta.source == QLatin1String("filename"), "junk EPUB fallback source is filename");
+    }
+
+    // 7. Path guard refusals: ~/Library/Preferences and EPUB folder without mimetype.
+    {
+        const QString prefsFile = home + QStringLiteral("/Library/Preferences/secret.txt");
+        check(writeBinaryFile(prefsFile, "secret"), "wrote ~/Library/Preferences file");
+        check(!parallelShelfFileMeta(prefsFile, &meta, &err),
+              "fileMeta refuses ~/Library/Preferences path");
+
+        const QString badFolder = docs + QStringLiteral("/NotAnEpub.epub");
+        check(writeBinaryFile(badFolder + QStringLiteral("/META-INF/container.xml"), containerXml),
+              "wrote EPUB folder missing mimetype");
+        check(!parallelShelfFileMeta(badFolder, &meta, &err),
+              "fileMeta refuses EPUB folder without mimetype");
+    }
+
+    // 8. PDF pdfinfo output parsing on a captured string.
+    {
+        const QString sample = QStringLiteral(
+            "Title:          Farewell to Westphalia: FOSS Edition\n"
+            "Subject:        Network States\n"
+            "Author:         Logos Press\n"
+            "Creator:        LaTeX\n"
+            "Pages:          381\n");
+        QString pdfTitle;
+        QString pdfAuthor;
+        parallelShelfParsePdfinfoOutput(sample, &pdfTitle, &pdfAuthor);
+        check(pdfTitle == QLatin1String("Farewell to Westphalia: FOSS Edition"),
+              "pdfinfo parser extracts Title with colon");
+        check(pdfAuthor == QLatin1String("Logos Press"),
+              "pdfinfo parser extracts Author");
+    }
+
+    // 9. Optional live pdfinfo run (skipped when PARALLEL_SHELF_NO_PDFINFO is set or missing).
+    if (qgetenv("PARALLEL_SHELF_NO_PDFINFO").isEmpty() && !parallelShelfPdfinfoBin().isEmpty()) {
+        QByteArray infoPdf("%PDF-1.4\n");
+        QVector<int> offsets;
+        offsets.push_back(0);
+        auto addObj = [&](const QByteArray &body) {
+            offsets.push_back(infoPdf.size());
+            infoPdf += QByteArray::number(offsets.size() - 1) + " 0 obj\n" + body + "\nendobj\n";
+        };
+        addObj("<< /Type /Catalog /Pages 2 0 R >>");
+        addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>");
+        addObj("<< /Title (Captured Info Title) /Author (Captured Info Author) >>");
+        const int xrefPos = infoPdf.size();
+        infoPdf += "xref\n0 " + QByteArray::number(offsets.size()) + "\n";
+        infoPdf += "0000000000 65535 f \n";
+        for (int i = 1; i < offsets.size(); ++i) {
+            QByteArray off = QByteArray::number(offsets.at(i));
+            while (off.size() < 10)
+                off.prepend('0');
+            infoPdf += off + " 00000 n \n";
+        }
+        infoPdf += "trailer\n<< /Size " + QByteArray::number(offsets.size())
+            + " /Root 1 0 R /Info 4 0 R >>\nstartxref\n"
+            + QByteArray::number(xrefPos) + "\n%%EOF\n";
+        const QString pdfPath = docs + QStringLiteral("/info-sample.pdf");
+        check(writeBinaryFile(pdfPath, infoPdf), "wrote Info-dict PDF");
+        check(parallelShelfFileMeta(pdfPath, &meta, &err), "fileMeta succeeds on PDF with pdfinfo");
+        check(meta.title == QLatin1String("Captured Info Title"), "live pdfinfo extracted Title");
+        check(meta.author == QLatin1String("Captured Info Author"), "live pdfinfo extracted Author");
+        check(meta.source == QLatin1String("pdf"), "live pdfinfo source is pdf");
+    }
+}
+
 static void testRealPrideAndPrejudice(const QString &epubPath)
 {
     QFile in(epubPath);
@@ -643,6 +987,7 @@ int main(int argc, char **argv)
     testSyntheticEpub2And3();
     testEpubFolderShare();
     testPdfTextPostProcessing();
+    testFileMeta();
     if (argc > 1)
         testRealPrideAndPrejudice(QString::fromLocal8Bit(argv[1]));
 

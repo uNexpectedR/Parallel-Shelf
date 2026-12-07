@@ -187,6 +187,45 @@ int main(int argc, char **argv)
             return 1;
         }
         qunsetenv("PARALLEL_SHELF_NO_PDFTOTEXT");
+
+        const QString infoBin = root + QStringLiteral("/variants/darwin-arm64/bin/pdfinfo");
+        QFile ib(infoBin);
+        if (!ib.open(QIODevice::WriteOnly) || ib.write("info") < 1) {
+            std::fprintf(stderr, "FIND_FAIL write bin/pdfinfo\n");
+            return 1;
+        }
+        ib.close();
+        QFile infoSib(root + QStringLiteral("/variants/darwin-arm64/pdfinfo"));
+        if (!infoSib.open(QIODevice::WriteOnly) || infoSib.write("sibling") < 1) {
+            std::fprintf(stderr, "FIND_FAIL write sibling pdfinfo\n");
+            return 1;
+        }
+        infoSib.close();
+        QStringList infoBins;
+        parallelShelfCollectPopplerFromPluginFile(&infoBins,
+                root + QStringLiteral("/variants/darwin-arm64/parallel_shelf_core_plugin.dylib"),
+                QStringLiteral("pdfinfo"));
+        bool infoHit = false;
+        bool infoBad = false;
+        const QString infoWant = QFileInfo(infoBin).absoluteFilePath();
+        const QString infoSibPath = QFileInfo(infoSib).absoluteFilePath();
+        for (const QString &p : infoBins) {
+            if (QFileInfo(p).absoluteFilePath() == infoWant)
+                infoHit = true;
+            if (QFileInfo(p).absoluteFilePath() == infoSibPath)
+                infoBad = true;
+        }
+        if (!infoHit || infoBad || !parallelShelfPpmLooksPresent(infoBin)) {
+            std::fprintf(stderr, "FIND_FAIL pdfinfo hit=%d sibling=%d\n",
+                         int(infoHit), int(infoBad));
+            return 1;
+        }
+        qputenv("PARALLEL_SHELF_NO_PDFINFO", "1");
+        if (!parallelShelfPdfinfoBin().isEmpty()) {
+            std::fprintf(stderr, "FIND_FAIL pdfinfo bin still found when disabled\n");
+            return 1;
+        }
+        qunsetenv("PARALLEL_SHELF_NO_PDFINFO");
     }
 
     qputenv("PARALLEL_SHELF_NO_PDFTOPPM", "1");

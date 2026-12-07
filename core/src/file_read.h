@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutex>
@@ -543,6 +544,148 @@ inline QString parallelShelfReadSource(const QString &rawCid)
         }
     }
     return QString();
+}
+
+// Must be called with parallelShelfHoldLock() held.
+inline bool parallelShelfRemoveFromIndexLocked(const QString &indexPath,
+                                               const QString &cid,
+                                               QString *previousPathOut = nullptr)
+{
+    if (previousPathOut)
+        previousPathOut->clear();
+    if (indexPath.isEmpty() || cid.isEmpty() || !parallelShelfAllowDiskWrite(indexPath))
+        return false;
+    const QString resolved = parallelShelfResolvePath(indexPath);
+    if (resolved.isEmpty())
+        return false;
+    QFile existing(resolved);
+    if (!existing.open(QIODevice::ReadOnly))
+        return false;
+    QJsonObject map = QJsonDocument::fromJson(existing.readAll()).object();
+    existing.close();
+    if (!map.contains(cid))
+        return false;
+    if (previousPathOut)
+        *previousPathOut = parallelShelfPath(map.value(cid).toString());
+    map.remove(cid);
+    parallelShelfWriteJsonAtomic(resolved, QJsonDocument(map).toJson(QJsonDocument::Compact));
+    return true;
+}
+
+// Deletes this CID's hold file, staged share copy and source record, strictly
+// refusing to delete any path outside the app folder or inside the install dir.
+inline QJsonObject parallelShelfForgetHold(const QString &rawCid)
+{
+    const QString cid = rawCid.trimmed();
+    if (cid.isEmpty())
+        return QJsonObject();
+
+    QStringList holdCandidates;
+    QStringList sourceCandidates;
+    bool removedHoldRecord = false;
+    bool removedSourceRecord = false;
+
+    auto addUnique = [](QStringList *list, const QString &p) {
+        const QString trimmed = p.trimmed();
+        if (!trimmed.isEmpty() && !list->contains(trimmed))
+            list->append(trimmed);
+    };
+
+    {
+        QMutexLocker lock(&parallelShelfHoldLock());
+        if (parallelShelfHoldPaths().contains(cid)) {
+            addUnique(&holdCandidates, parallelShelfHoldPaths().take(cid));
+            removedHoldRecord = true;
+        }
+        if (parallelShelfSourcePaths().contains(cid)) {
+            addUnique(&sourceCandidates, parallelShelfSourcePaths().take(cid));
+            removedSourceRecord = true;
+        }
+        parallelShelfHold().remove(QStringLiteral("memory:") + cid);
+
+        const QString workHoldsIdx = parallelShelfWorkIndex(QStringLiteral("parallel-shelf-holds.json"));
+        QString prevHold;
+        if (parallelShelfRemoveFromIndexLocked(workHoldsIdx, cid, &prevHold)) {
+            removedHoldRecord = true;
+            addUnique(&holdCandidates, prevHold);
+        }
+
+        const QString defHold = parallelShelfHoldFile(cid);
+        addUnique(&holdCandidates, defHold);
+
+        const QString resolvedWorkHolds = workHoldsIdx.isEmpty()
+            ? QString() : parallelShelfResolvePath(workHoldsIdx);
+        QStringList checkedIndices;
+        if (!resolvedWorkHolds.isEmpty())
+            checkedIndices << resolvedWorkHolds;
+
+        const QStringList initialHolds = holdCandidates;
+        for (const QString &hc : initialHolds) {
+            const QString idx = parallelShelfHoldsIndex(hc);
+            if (idx.isEmpty() || !parallelShelfAllowDiskWrite(idx))
+                continue;
+            const QString resolvedIdx = parallelShelfResolvePath(idx);
+            if (resolvedIdx.isEmpty() || checkedIndices.contains(resolvedIdx))
+                continue;
+            checkedIndices << resolvedIdx;
+            QString prevOther;
+            if (parallelShelfRemoveFromIndexLocked(resolvedIdx, cid, &prevOther)) {
+                removedHoldRecord = true;
+                addUnique(&holdCandidates, prevOther);
+            }
+        }
+
+        const QString workSourcesIdx = parallelShelfWorkIndex(QStringLiteral("parallel-shelf-sources.json"));
+        QString prevSrc;
+        if (parallelShelfRemoveFromIndexLocked(workSourcesIdx, cid, &prevSrc)) {
+            removedSourceRecord = true;
+            addUnique(&sourceCandidates, prevSrc);
+        }
+    }
+
+    QStringList removedFiles;
+    QStringList skippedPaths;
+
+    auto tryRemove = [&](const QString &candidate, bool recordSkip) {
+        const QString resolved = parallelShelfResolvePath(candidate);
+        if (resolved.isEmpty())
+            return;
+        if (!parallelShelfAllowDiskWrite(resolved)) {
+            if (recordSkip && !skippedPaths.contains(resolved))
+                skippedPaths.append(resolved);
+            return;
+        }
+        const QFileInfo fi(resolved);
+        if (!fi.exists() || fi.isDir())
+            return;
+        if (QFile::remove(resolved)) {
+            if (!removedFiles.contains(resolved))
+                removedFiles.append(resolved);
+        }
+    };
+
+    for (const QString &p : holdCandidates) {
+        tryRemove(p, true);
+        tryRemove(p + QStringLiteral(".cid"), false);
+    }
+    for (const QString &p : sourceCandidates) {
+        tryRemove(p, true);
+        tryRemove(p + QStringLiteral(".cid"), false);
+    }
+
+    QJsonObject out;
+    out.insert(QStringLiteral("cid"), cid);
+    QJsonArray removedArr;
+    for (const QString &r : removedFiles)
+        removedArr.append(r);
+    out.insert(QStringLiteral("removedFiles"), removedArr);
+    out.insert(QStringLiteral("removedHoldRecord"), removedHoldRecord);
+    out.insert(QStringLiteral("removedSourceRecord"), removedSourceRecord);
+    QJsonArray skippedArr;
+    for (const QString &s : skippedPaths)
+        skippedArr.append(s);
+    out.insert(QStringLiteral("skippedPaths"), skippedArr);
+    return out;
 }
 
 inline bool parallelShelfHasPngMagic(const QString &resolved)

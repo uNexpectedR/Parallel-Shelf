@@ -29,14 +29,88 @@ Rectangle {
     property alias cancelButton: cancelBtn
     property alias chooseButton: choose
     property alias pathInput: pathField
+    property alias titleInput: titleField
+    property alias authorInput: authorField
+    property alias metaHintText: metaHint
     readonly property var picker: dialog.item
     readonly property string pickerHere: dialog.item ? dialog.item.here : ""
 
+    property bool titleAuto: false
+    property bool authorAuto: false
+    property bool autoFilled: false
+    property bool _fillingMeta: false
+    property bool _settingPath: false
+    property int _metaGen: 0
+    property string _metaPath: ""
+    property int metaDebounceMs: 300
+
+    Timer {
+        id: metaDebounce
+        interval: Math.max(10, panel.metaDebounceMs)
+        repeat: false
+        onTriggered: panel.requestMeta(panel._metaPath)
+    }
+
+    function applyFileMeta(meta) {
+        if (!meta || typeof meta !== "object") return
+        var newTitle = Catalog.cleanText(meta.title, Catalog.TITLE_MAX)
+        var newAuthor = Catalog.cleanText(meta.author, Catalog.AUTHOR_MAX)
+        panel._fillingMeta = true
+        if (!titleField.text || panel.titleAuto) {
+            if (newTitle) {
+                titleField.text = newTitle
+                panel.titleAuto = true
+            } else if (panel.titleAuto) {
+                titleField.text = ""
+                panel.titleAuto = false
+            }
+        }
+        if (!authorField.text || panel.authorAuto) {
+            if (newAuthor) {
+                authorField.text = newAuthor
+                panel.authorAuto = true
+            } else if (panel.authorAuto) {
+                authorField.text = ""
+                panel.authorAuto = false
+            }
+        }
+        panel._fillingMeta = false
+        panel.autoFilled = (panel.titleAuto && titleField.text.length > 0)
+                           || (panel.authorAuto && authorField.text.length > 0)
+    }
+
+    function requestMeta(rawPath) {
+        metaDebounce.stop()
+        var clean = Catalog.pathOf(rawPath).replace(/\/+$/, "")
+        panel._metaPath = clean
+        var gen = ++panel._metaGen
+        if (!clean || clean.charAt(0) !== "/" || !Catalog.kindOf(Catalog.fileNameOf(clean)))
+            return
+        if (!panel.files || typeof panel.files.fileMeta !== "function")
+            return
+        panel.files.fileMeta(clean, function (meta) {
+            if (gen !== panel._metaGen || clean !== panel._metaPath)
+                return
+            if (!meta) return
+            panel.applyFileMeta(meta)
+        })
+    }
+
     function reset() {
         if (dialog.item && dialog.item.picking) dialog.item.close()
+        metaDebounce.stop()
+        panel._metaGen++
+        panel._metaPath = ""
+        panel._fillingMeta = true
         titleField.text = ""
         authorField.text = ""
+        panel._fillingMeta = false
+        panel.titleAuto = false
+        panel.authorAuto = false
+        panel.autoFilled = false
+        panel._settingPath = true
         pathField.text = ""
+        panel._settingPath = false
         chosen = ""
         note = ""
     }
@@ -49,8 +123,11 @@ Rectangle {
     function setSource(url) {
         chosen = url
         var path = Catalog.pathOf(url)
+        panel._settingPath = true
         if (path) pathField.text = path
+        panel._settingPath = false
         note = ""
+        if (path) panel.requestMeta(path)
     }
 
     function startDir() {
@@ -166,11 +243,12 @@ Rectangle {
         }
 
         Text {
+            objectName: "shelf.add.warning"
             width: parent.width
             wrapMode: Text.WordWrap
             color: panel.pal.mute
             font.pixelSize: 12
-            text: "Only add a work you have the right to share. Everyone with Parallel Shelf can open it, and it cannot be taken back."
+            text: "Only add a work you have the right to share. Everyone with Parallel Shelf can open it. You can stop sharing later, but copies people already downloaded stay with them."
         }
 
         ShelfField {
@@ -180,6 +258,11 @@ Rectangle {
             pal: panel.pal
             placeholder: "Title"
             maximumLength: Catalog.TITLE_MAX
+            onTextChanged: {
+                if (panel._fillingMeta) return
+                panel.titleAuto = false
+                panel.autoFilled = (panel.authorAuto && authorField.text.length > 0)
+            }
         }
 
         ShelfField {
@@ -189,6 +272,23 @@ Rectangle {
             pal: panel.pal
             placeholder: "Author"
             maximumLength: Catalog.AUTHOR_MAX
+            onTextChanged: {
+                if (panel._fillingMeta) return
+                panel.authorAuto = false
+                panel.autoFilled = (panel.titleAuto && titleField.text.length > 0)
+            }
+        }
+
+        Text {
+            id: metaHint
+            objectName: "shelf.add.metaHint"
+            width: parent.width
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            color: panel.pal.mute
+            font.pixelSize: 11
+            visible: panel.autoFilled
+            text: "Filled in from the file. Check before sharing."
         }
 
         Row {
@@ -229,6 +329,15 @@ Rectangle {
             onTextChanged: {
                 if (panel.chosen && text !== Catalog.pathOf(panel.chosen))
                     panel.chosen = ""
+                if (panel._settingPath) return
+                var clean = Catalog.pathOf(text).replace(/\/+$/, "")
+                if (clean === panel._metaPath) return
+                panel._metaGen++
+                panel._metaPath = clean
+                if (clean && clean.charAt(0) === "/" && Catalog.kindOf(Catalog.fileNameOf(clean)))
+                    metaDebounce.restart()
+                else
+                    metaDebounce.stop()
             }
         }
 

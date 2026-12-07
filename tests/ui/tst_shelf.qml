@@ -70,6 +70,8 @@ Item {
             memory.setValue("downloaded", "")
             memory.setValue("textFontSize", 17)
             memory.setValue("readingPositions", "")
+            memory.setValue("overrides", "")
+            memory.setValue("withdrawn", "")
             memory.sync()
         }
 

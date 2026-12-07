@@ -54,6 +54,11 @@ Item {
     property var listening: null
     property string listeningNote: ""
     property string listeningPath: ""
+    property var editingWork: null
+    property var stoppingWork: null
+    property bool stopFinished: false
+    property string stopResultText: ""
+    property bool stopResultOk: true
 
     readonly property var player: null
     property alias library: library
@@ -62,6 +67,8 @@ Item {
     property alias savePicker: saveBrowse
     property alias readerPanel: reader
     property alias fetchBar: reader.fetchBar
+    property alias editDialog: editDialog
+    property alias stopDialog: stopDialog
 
     function findNamed(node, name) {
         if (!node)
@@ -332,7 +339,11 @@ Item {
     }
 
     Keys.onEscapePressed: {
-        if (reading) {
+        if (editingWork) {
+            closeEdit()
+        } else if (stoppingWork) {
+            if (!library.stoppingShare) closeStopSharing()
+        } else if (reading) {
             if (reader.chaptersOpen) {
                 reader.chaptersOpen = false
                 reader.focusReader()
@@ -415,11 +426,12 @@ Item {
     }
 
     function refresh() {
+        var visibleWorks = library.displayWorks(Catalog.filterWithdrawn(library.works, library.savedWithdrawn))
         var mine = []
         var others = []
         var i
-        for (i = 0; i < library.works.length; i++) {
-            var w = library.works[i]
+        for (i = 0; i < visibleWorks.length; i++) {
+            var w = visibleWorks[i]
             if (!Catalog.matches(w, query))
                 continue
             if (root.isOwn(w))
@@ -745,6 +757,8 @@ Item {
         root.notice = ""
         if (library && typeof library.filledWork === "function")
             work = library.filledWork(work) || work
+        if (library && typeof library.displayWork === "function")
+            work = library.displayWork(work) || work
         if (work.kind === "audiobook") {
             listening = work
             listeningPath = ""
@@ -781,8 +795,54 @@ Item {
 
     function download(work) {
         if (!work) return
+        if (library && typeof library.filledWork === "function")
+            work = library.filledWork(work) || work
+        if (library && typeof library.displayWork === "function")
+            work = library.displayWork(work) || work
         saving = work
         library.saveCopy(work)
+    }
+
+    function openEdit(work) {
+        if (!work) return
+        var target = (library && typeof library.filledWork === "function")
+            ? (library.filledWork(work) || work)
+            : work
+        if (library && typeof library.displayWork === "function")
+            target = library.displayWork(target) || target
+        if (!target || !target.cid) return
+        editingWork = target
+        editDialog.openFor(target)
+    }
+
+    function closeEdit() {
+        editingWork = null
+        if (reading && reader) reader.focusReader()
+        else root.forceActiveFocus()
+    }
+
+    function openStopSharing(work) {
+        if (!work) return
+        var target = (library && typeof library.filledWork === "function")
+            ? (library.filledWork(work) || work)
+            : work
+        if (library && typeof library.displayWork === "function")
+            target = library.displayWork(target) || target
+        if (!target || !target.cid || !root.isOwn(target)) return
+        stoppingWork = target
+        stopFinished = false
+        stopResultText = ""
+        stopResultOk = true
+    }
+
+    function closeStopSharing() {
+        if (library.stoppingShare) return
+        stoppingWork = null
+        stopFinished = false
+        stopResultText = ""
+        stopResultOk = true
+        if (reading && reader) reader.focusReader()
+        else root.forceActiveFocus()
     }
 
     function closeReader() {
@@ -861,6 +921,26 @@ Item {
         files: disk
 
         onWorksChanged: root.refresh()
+
+        onOverridesRevChanged: {
+            root.refresh()
+            if (root.reading && root.reading.cid)
+                root.reading = library.displayWork(library.filledWork(root.reading) || root.reading)
+            if (root.listening && root.listening.cid)
+                root.listening = library.displayWork(library.filledWork(root.listening) || root.listening)
+        }
+
+        onStopShareDone: function (cid, title, ok, message) {
+            if (root.reading && root.reading.cid && String(root.reading.cid) === String(cid))
+                root.closeReader()
+            if (root.listening && root.listening.cid && String(root.listening.cid) === String(cid))
+                root.closePlayer()
+            root.stopFinished = true
+            root.stopResultOk = ok
+            root.stopResultText = message
+            root.notice = message
+            root.refresh()
+        }
 
         onShared: function (title, announced) {
             root.adding = false
@@ -965,11 +1045,12 @@ Item {
 
         onWorkAvailable: function (work) {
             if (!work) return
+            var shownWork = library.displayWork(work) || work
             if (root.isOpen(root.reading, work) && !(reader && reader.hasActiveContent)) {
-                root.open(work)
+                root.open(shownWork)
                 return
             }
-            root.notice = "“" + work.title + "” is available now."
+            root.notice = "“" + shownWork.title + "” is available now."
         }
 
         onFileChosen: function (path) {
@@ -1390,7 +1471,11 @@ Item {
         textChapters: (root.readingEpubInfo && root.readingEpubInfo.chapters) ? root.readingEpubInfo.chapters : []
         textChapter: root.readingChapter
         textFontSize: root.textFontSize
+        canStopSharing: root.reading !== null && root.isOwn(root.reading)
+        stoppingShare: library.stoppingShare
         onClosed: root.closeReader()
+        onEditRequested: function (w) { root.openEdit(w) }
+        onStopSharingRequested: function (w) { root.openStopSharing(w) }
         onPdfPageReady: {
             paintWatch.stop()
             root.paintFailed = false
@@ -1416,6 +1501,57 @@ Item {
             if (root.reading && root.reading.cid && root.readingEpub)
                 library.saveReadingPosition(root.reading.cid, chapterIndex, blockIndex)
         }
+    }
+
+    Rectangle {
+        z: 25
+        anchors.fill: parent
+        color: "#aa1c2321"
+        visible: root.editingWork !== null || root.stoppingWork !== null
+
+        MouseArea {
+            anchors.fill: parent
+            onWheel: function (wheel) { wheel.accepted = true }
+            onClicked: {
+                if (root.editingWork) root.closeEdit()
+                else if (root.stoppingWork && !library.stoppingShare) root.closeStopSharing()
+            }
+        }
+    }
+
+    EditWorkDialog {
+        id: editDialog
+        z: 30
+        anchors.centerIn: parent
+        visible: root.editingWork !== null
+        pal: root.pal
+        onSaveRequested: function (cid, title, author) {
+            if (library.saveOverride(cid, title, author))
+                root.closeEdit()
+        }
+        onUseOriginalRequested: function (cid) {
+            library.clearOverride(cid)
+            root.closeEdit()
+        }
+        onCancelRequested: root.closeEdit()
+    }
+
+    StopSharingDialog {
+        id: stopDialog
+        z: 30
+        anchors.centerIn: parent
+        visible: root.stoppingWork !== null
+        pal: root.pal
+        work: root.stoppingWork
+        busy: library.stoppingShare
+        finished: root.stopFinished
+        resultText: root.stopResultText
+        resultOk: root.stopResultOk
+        onConfirmRequested: function (w) {
+            library.stopSharing(w)
+        }
+        onCancelRequested: root.closeStopSharing()
+        onCloseRequested: root.closeStopSharing()
     }
 
 }

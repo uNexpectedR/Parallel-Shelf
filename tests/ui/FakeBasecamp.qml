@@ -41,6 +41,11 @@ Item {
     property string renderPageError: ""             // force renderPage error reply
     property bool hangUploadDone: false             // uploadUrl opens session, storageUploadDone never arrives
     property bool hangCatalogInit: false            // catalog uploadInit never replies
+    property bool hangRemoveDone: false             // remove() never emits storageRemoveDone
+    property bool failRemoveDone: false             // remove() emits storageRemoveDone { success: false }
+    property bool holdFileMeta: false               // hold fileMeta replies until flushFileMeta()
+    property var heldFileMetaSteps: []
+    property var fileMetaMap: ({})                  // optional test map: path -> {title, author, source}
     property int fileSizeTimeouts: 0                // fail first N core fileSize calls with timeout
     property var watchers: ({})
     property bool sandboxImagesEnabled: false       // Basecamp 0.4.1+ SandboxImages QML API
@@ -146,8 +151,27 @@ Item {
         pending = pending.concat(queued)
     }
 
+    function flushFileMeta(count) {
+        if (count === undefined || count <= 0 || count >= heldFileMetaSteps.length) {
+            var all = heldFileMetaSteps
+            heldFileMetaSteps = []
+            pending = pending.concat(all)
+            return
+        }
+        var take = heldFileMetaSteps.slice(0, count)
+        heldFileMetaSteps = heldFileMetaSteps.slice(count)
+        pending = pending.concat(take)
+    }
+
     function callModuleAsync(module, method, args, callback, timeoutMs) {
         calls = calls.concat([{ module: module, method: method, args: args }])
+        if (module === "parallel_shelf_core" && method === "fileMeta" && fake.holdFileMeta) {
+            heldFileMetaSteps = heldFileMetaSteps.concat([function () {
+                var ans = shelfCore(method, args)
+                callback(JSON.stringify(ans))
+            }])
+            return
+        }
         var isRender = (module === "parallel_shelf_core"
                         && (method === "renderPage" || method === "renderPageDataUrl"))
         if (isRender && fake.hangRenderPage)
@@ -403,6 +427,21 @@ Item {
             if (wrong(method, args, ["string"])) return failed("bad arguments")
             return JSON.parse(TestFileBytes.pdfText(args[0]))
         }
+        if (method === "fileMeta") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var metaPath = String(args[0] || "")
+            if (fake.fileMetaMap && fake.fileMetaMap[metaPath])
+                return ok(fake.fileMetaMap[metaPath])
+            return JSON.parse(TestFileBytes.fileMeta(metaPath))
+        }
+        if (method === "forgetHold") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var fcid = String(args[0] || "")
+            delete fake.holdMap[fcid]
+            delete fake.sourceMap[fcid]
+            delete fake.held["memory:" + fcid]
+            return JSON.parse(TestFileBytes.forgetHold(fcid))
+        }
         if (method === "setLegacyViewWrite") {
             if (wrong(method, args, ["boolean"])) return failed("bad arguments")
             fake.legacyViewWrite = args[0]
@@ -520,6 +559,23 @@ Item {
         if (method === "setAdvertise") {
             if (wrong(method, args, ["string", "boolean"])) return failed("bad arguments")
             advertised[args[0]] = args[1]
+            return ok()
+        }
+        if (method === "remove") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var rcid = args[0]
+            delete advertised[rcid]
+            if (!fake.failRemoveDone && network && network.files)
+                delete network.files[rcid]
+            if (!fake.hangRemoveDone) {
+                events.push(function () {
+                    storageEvent("storageRemoveDone", {
+                        success: !fake.failRemoveDone,
+                        cid: rcid,
+                        error: fake.failRemoveDone ? "remove failed" : ""
+                    })
+                })
+            }
             return ok()
         }
         network.mistake("storage_module has no method " + method)

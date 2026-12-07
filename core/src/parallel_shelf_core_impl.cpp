@@ -1,5 +1,6 @@
 #include "parallel_shelf_core_impl.h"
 #include "epub.h"
+#include "file_meta.h"
 #include "file_read.h"
 #include "page_render.h"
 #include "path_guard.h"
@@ -311,6 +312,23 @@ std::string ParallelShelfCoreImpl::pdfText(const std::string& cid)
     if (text.isEmpty())
         return reply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not extract PDF text.") : err);
     return reply(true, QJsonValue(text), QString());
+}
+
+std::string ParallelShelfCoreImpl::fileMeta(const std::string& path)
+{
+    QString err;
+    const QJsonObject meta = parallelShelfFileMetaJson(QString::fromStdString(path), &err);
+    if (meta.isEmpty())
+        return reply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("File not found.") : err);
+    return reply(true, QJsonValue(meta), QString());
+}
+
+std::string ParallelShelfCoreImpl::forgetHold(const std::string& cid)
+{
+    const QJsonObject res = parallelShelfForgetHold(QString::fromStdString(cid));
+    if (res.isEmpty())
+        return reply(false, QJsonValue(), QStringLiteral("Missing book CID."));
+    return reply(true, QJsonValue(res), QString());
 }
 
 std::string ParallelShelfCoreImpl::setLegacyViewWrite(bool enabled)

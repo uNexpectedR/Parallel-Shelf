@@ -1,5 +1,6 @@
 #include "filebytes.h"
 #include "epub.h"
+#include "file_meta.h"
 #include "file_read.h"
 #include "page_render.h"
 #include "pdf_text.h"
@@ -162,6 +163,23 @@ QString FileBytes::pdfText(const QString &cid) const
     if (text.isEmpty())
         return fileBytesCoreReply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not extract PDF text.") : err);
     return fileBytesCoreReply(true, QJsonValue(text), QString());
+}
+
+QString FileBytes::fileMeta(const QString &path) const
+{
+    QString err;
+    const QJsonObject meta = parallelShelfFileMetaJson(path, &err);
+    if (meta.isEmpty())
+        return fileBytesCoreReply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("File not found.") : err);
+    return fileBytesCoreReply(true, QJsonValue(meta), QString());
+}
+
+QString FileBytes::forgetHold(const QString &cid) const
+{
+    const QJsonObject res = parallelShelfForgetHold(cid);
+    if (res.isEmpty())
+        return fileBytesCoreReply(false, QJsonValue(), QStringLiteral("Missing book CID."));
+    return fileBytesCoreReply(true, QJsonValue(res), QString());
 }
 
 void FileBytes::setLegacyViewWrite(bool enabled) const

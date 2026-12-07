@@ -238,7 +238,7 @@ test("Open retrieves with downloadToUrl, Share uses uploadUrl like muster", () =
   const nixRuntime = coreMeta.nix.packages.runtime || []
   assert.deepEqual(nixBuild, ["qt6.qtbase", "zlib"])
   assert.deepEqual(nixRuntime, ["poppler_utils"])
-  assert.deepEqual(coreMeta.include || [], ["pdftoppm", "pdftotext"])
+  assert.deepEqual(coreMeta.include || [], ["pdftoppm", "pdftotext", "pdfinfo"])
   const nixBlob = JSON.stringify(coreMeta.nix)
   assert.ok(!nixBlob.includes("qtpdf"))
   assert.ok(!nixBlob.includes("qtwebengine"))
@@ -271,9 +271,9 @@ test("Open retrieves with downloadToUrl, Share uses uploadUrl like muster", () =
   const coreFlake = readFileSync(new URL("../core/flake.nix", import.meta.url), "utf8")
   assert.match(coreFlake, /stage-pdftoppm\.sh/)
   const rootFlake = readFileSync(new URL("../flake.nix", import.meta.url), "utf8")
-  assert.match(rootFlake, /pdftoppm\/pdftotext\/libpoppler must not sit beside the plugin/)
+  assert.match(rootFlake, /pdftoppm\/pdftotext\/pdfinfo\/libpoppler must not sit beside the plugin/)
   assert.match(rootFlake, /find "\$plugdir" -maxdepth 1/)
-  assert.match(rootFlake, /for tool in pdftoppm pdftotext/)
+  assert.match(rootFlake, /for tool in pdftoppm pdftotext pdfinfo/)
   assert.match(rootFlake, /-path "\*\/bin\/\$tool"/)
   // 0.4.1: pages reach QML only as capped data URLs for SandboxImages.
   assert.match(pageRender, /inline QString parallelShelfRenderPageDataUrl\(/)

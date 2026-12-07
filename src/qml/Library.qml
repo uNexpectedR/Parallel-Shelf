@@ -61,6 +61,14 @@ Item {
     property var saveAfter: null
     property string lastLocalMiss: ""
     property var shelfOwned: ({})
+    property int overridesRev: 0
+    property bool stoppingShare: false
+    property string stoppingCid: ""
+    property int stopShareGen: 0
+    property int stopRemoveTimeoutMs: 60000
+    property string stopRemoveError: ""
+    property var _stopFinish: null
+    property var _stopPublishDone: null
 
     signal shared(string title, bool announced)
     signal shareFailed(string why)
@@ -73,6 +81,7 @@ Item {
     signal saveReady(var work, string path)
     signal saveFailed(var work, string why)
     signal workAvailable(var work)
+    signal stopShareDone(string cid, string title, bool ok, string message)
 
     onFetchFailed: {
         openWatch.stop()
@@ -154,6 +163,7 @@ Item {
 
     property bool catalogBusy: false
     property bool catalogStale: false
+    property bool catalogStaleAllowEmpty: false
     property string catalogSession: ""
     property var catalogParts: []
     property int catalogPart: 0
@@ -191,11 +201,15 @@ Item {
         property string downloaded: ""
         property int textFontSize: 17
         property string readingPositions: ""
+        property string overrides: ""
+        property string withdrawn: ""
         // Test runs set this to a /parallel-shelf-test/... topic (Catalog.topicFor).
         property string topicOverride: ""
     }
 
     readonly property string catalogTopic: Catalog.topicFor(saved.topicOverride)
+    readonly property alias savedOverrides: saved.overrides
+    readonly property alias savedWithdrawn: saved.withdrawn
 
     function savedTextFontSize() {
         return Catalog.clampFontSize(saved.textFontSize)
@@ -213,6 +227,57 @@ Item {
         saved.readingPositions = Catalog.savePosition(saved.readingPositions, cid, chapter, block)
     }
 
+    function forgetReadingPosition(cid) {
+        saved.readingPositions = Catalog.removePosition(saved.readingPositions, cid)
+    }
+
+    function readOverridesMap() {
+        return Catalog.readOverrides(saved.overrides)
+    }
+
+    function displayWork(work) {
+        if (!work) return work
+        return Catalog.applyOverride(work, saved.overrides)
+    }
+
+    function displayWorks(list) {
+        return Catalog.applyOverrides(list || [], saved.overrides)
+    }
+
+    function hasOverride(cid) {
+        var key = Catalog.cleanText(cid, 200)
+        if (!key) return false
+        var map = readOverridesMap()
+        return Object.prototype.hasOwnProperty.call(map, key)
+    }
+
+    function saveOverride(cid, title, author) {
+        var key = Catalog.cleanText(cid, 200)
+        var t = Catalog.cleanText(title, Catalog.TITLE_MAX)
+        var a = Catalog.cleanText(author, Catalog.AUTHOR_MAX)
+        if (!key || !t) return false
+        saved.overrides = Catalog.setOverride(saved.overrides, key, t, a)
+        overridesRev++
+        return true
+    }
+
+    function clearOverride(cid) {
+        var key = Catalog.cleanText(cid, 200)
+        if (!key) return
+        saved.overrides = Catalog.removeOverride(saved.overrides, key)
+        overridesRev++
+    }
+
+    function isWithdrawnCid(cid) {
+        return Catalog.isWithdrawn(saved.withdrawn, cid)
+    }
+
+    function rememberWithdrawn(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return
+        saved.withdrawn = Catalog.addWithdrawn(saved.withdrawn, cid)
+    }
+
     onHostChanged: if (lib.host && !lib.bridge) lib.findBridge()
 
     Timer { id: bridgeSearch; interval: 100; running: true; repeat: true; onTriggered: lib.findBridge() }
@@ -225,6 +290,7 @@ Item {
     Timer { id: catalogWatch; interval: lib.catalogTimeoutMs; repeat: false; onTriggered: lib.catalogStepTimedOut() }
     Timer { id: shareWatch; interval: lib.shareTimeoutMs; repeat: false; onTriggered: lib.shareTimedOut() }
     Timer { id: sharePullWatch; interval: 15000; repeat: false; onTriggered: lib.sharePullTimedOut() }
+    Timer { id: stopRemoveWatch; interval: Math.max(50, lib.stopRemoveTimeoutMs); repeat: false; onTriggered: lib.onStopRemoveTimeout() }
     Timer { id: jobWatch; interval: 60000; onTriggered: lib.jobTimedOut() }
     Timer { id: jobPoll; interval: 400; repeat: true; onTriggered: lib.pollJob() }
     Timer { id: jobGrace; interval: 800; onTriggered: lib.jobStreamClosed() }
@@ -305,7 +371,9 @@ Item {
                 || s.indexOf("parallel_shelf_core.setLegacyViewWrite") === 0
                 || s.indexOf("parallel_shelf_core.epubInfo") === 0
                 || s.indexOf("parallel_shelf_core.epubChapter") === 0
-                || s.indexOf("parallel_shelf_core.pdfText") === 0)
+                || s.indexOf("parallel_shelf_core.pdfText") === 0
+                || s.indexOf("parallel_shelf_core.fileMeta") === 0
+                || s.indexOf("parallel_shelf_core.forgetHold") === 0)
             return
         lastCallError = msg
     }
@@ -422,7 +490,7 @@ Item {
         var events = {
             "storage_module": ["storageStart", "storageUploadProgress", "storageUploadDone",
                                "storageDownloadProgress", "storageDownloadDone",
-                               "storageDownloadManifestDone"],
+                               "storageDownloadManifestDone", "storageRemoveDone"],
             "delivery_module": ["messageReceived", "nodeStarted", "messageError"]
         }
         var module
@@ -620,12 +688,25 @@ Item {
         saved.downloaded = JSON.stringify(list)
     }
 
+    function forgetDownloaded(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return
+        var list = readDownloaded()
+        var next = []
+        var i
+        for (i = 0; i < list.length; i++) {
+            if (Catalog.cleanText(list[i], 200) !== cid)
+                next.push(list[i])
+        }
+        saved.downloaded = JSON.stringify(next)
+    }
+
     function wantedReadvertiseCids() {
         var set = {}
         var out = []
         function add(cid) {
             cid = Catalog.cleanText(cid, 200)
-            if (!cid || set[cid]) return
+            if (!cid || set[cid] || isWithdrawnCid(cid)) return
             set[cid] = true
             out.push(cid)
         }
@@ -755,6 +836,16 @@ Item {
         saved.holds = JSON.stringify(map)
     }
 
+    function forgetHoldSetting(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return
+        var map = readHolds()
+        if (Object.prototype.hasOwnProperty.call(map, cid)) {
+            delete map[cid]
+            saved.holds = JSON.stringify(map)
+        }
+    }
+
     function holdSaved(cid) {
         return Catalog.safeSource(readHolds()[cid])
     }
@@ -853,7 +944,7 @@ Item {
                 restoreMine()
             return
         }
-        var listed = onlyMine(Catalog.readCatalog(saved.shelf, true) || [])
+        var listed = Catalog.filterWithdrawn(onlyMine(Catalog.readCatalog(saved.shelf, true) || []), saved.withdrawn)
         if (listed.length) {
             works = stampLocals(listed)
             persistShelf()
@@ -988,6 +1079,8 @@ Item {
             onDownloadDone(p)
         } else if (event === "storageDownloadManifestDone") {
             onManifest(p)
+        } else if (event === "storageRemoveDone") {
+            onRemoveDone(p)
         }
     }
 
@@ -1282,6 +1375,7 @@ Item {
 
     function applyCatalogList(listed, cid, deliveredAt) {
         if (!listed) return
+        listed = Catalog.filterWithdrawn(listed, saved.withdrawn)
         if (listed.length >= largestCatalog) {
             largestCatalog = listed.length
             if (cid) saved.catalog = cid
@@ -1295,7 +1389,7 @@ Item {
             }
         }
         var before = works.length
-        works = Catalog.merge(works, listed)
+        works = Catalog.filterWithdrawn(Catalog.merge(works, listed), saved.withdrawn)
         var names = []
         for (i = 0; i < listed.length; i++) {
             if (listed[i] && listed[i].title)
@@ -1626,7 +1720,7 @@ Item {
     // without wiping persist.
     function restoreMine() {
         freezePersist = false
-        var listed = onlyMine(Catalog.readCatalog(saved.shelf, true) || [])
+        var listed = Catalog.filterWithdrawn(onlyMine(Catalog.readCatalog(saved.shelf, true) || []), saved.withdrawn)
         var i, k
         for (i = 0; i < listed.length; i++) {
             if (listed[i] && listed[i].cid)
@@ -1673,7 +1767,7 @@ Item {
             ownCid(mine.cid)
             list.push(mine)
         }
-        works = Catalog.byAddTime(stampLocals(list))
+        works = Catalog.byAddTime(stampLocals(Catalog.filterWithdrawn(list, saved.withdrawn)))
         persistShelf()
         log("restore mine n=" + onlyMine(works).length + " shelf=" + works.length)
         return onlyMine(works).length
@@ -2252,7 +2346,8 @@ Item {
             fail("Could not write the file.")
             return
         }
-        files.downloadDest(Catalog.saveName(work), function (dest) {
+        var shownWork = displayWork(work) || work
+        files.downloadDest(Catalog.saveName(shownWork), function (dest) {
             if (!dest || dest.charAt(0) !== "/") {
                 fail("Could not write the file.")
                 return
@@ -3474,19 +3569,24 @@ Item {
         sharePullFinish = null
     }
 
-    function publishCatalog() {
-        if (storageState !== "running" || !works.length) {
+    function publishCatalog(allowEmpty) {
+        if (storageState !== "running" || (!works.length && !allowEmpty)) {
             if (sharing)
                 failShare("Logos Storage is not running, so nothing can be added.")
+            var stopCb = _stopPublishDone
+            _stopPublishDone = null
+            if (typeof stopCb === "function") stopCb(false)
             return
         }
         if (catalogBusy) {
             catalogStale = true
+            if (allowEmpty) catalogStaleAllowEmpty = true
             if (sharing) armShareWatch("catalog")
             return
         }
         catalogBusy = true
         catalogStale = false
+        catalogStaleAllowEmpty = false
         catalogCount = works.length
         catalogParts = Catalog.split(Catalog.catalogDocument(works), 60000)
         catalogPart = 0
@@ -3597,7 +3697,15 @@ Item {
             endShare()
             shared(title, deliveryState === "running")
         }
-        if (catalogStale) publishCatalog()
+        if (catalogStale) {
+            var allow = catalogStaleAllowEmpty
+            catalogStaleAllowEmpty = false
+            publishCatalog(allow)
+            return
+        }
+        var stopCb = _stopPublishDone
+        _stopPublishDone = null
+        if (typeof stopCb === "function") stopCb(true)
     }
 
     function catalogFailed(why, timedOut) {
@@ -3608,6 +3716,8 @@ Item {
         catalogSession = ""
         catalogGen++
         catalogChunkGen = 0
+        catalogStale = false
+        catalogStaleAllowEmpty = false
         catalogWatch.stop()
         catalogChunkWatch.stop()
         if (sharing) {
@@ -3619,6 +3729,144 @@ Item {
                 shared(title, false)
             }
         }
+        var stopCb = _stopPublishDone
+        _stopPublishDone = null
+        if (typeof stopCb === "function") stopCb(false)
         next()
+    }
+
+    // ---- Stopping a share -------------------------------------------------
+
+    function onRemoveDone(p) {
+        if (!stoppingShare || !stoppingCid) return
+        var evCid = p && p.cid ? Catalog.cleanText(String(p.cid), 200) : ""
+        if (evCid && evCid !== stoppingCid) return
+        stopRemoveWatch.stop()
+        if (p && p.success === false && !Catalog.alreadyInitialized(p.error))
+            stopRemoveError = "Could not remove the stored copy"
+        var cb = _stopFinish
+        _stopFinish = null
+        if (typeof cb === "function") cb()
+    }
+
+    function onStopRemoveTimeout() {
+        if (!stoppingShare || !_stopFinish) return
+        log("stopSharing remove timeout cid=" + stoppingCid)
+        stopRemoveError = "Could not remove the stored copy"
+        var cb = _stopFinish
+        _stopFinish = null
+        if (typeof cb === "function") cb()
+    }
+
+    function stopSharing(work) {
+        if (stoppingShare) return
+        var cid = work ? Catalog.cleanText(work.cid, 200) : ""
+        var shownWork = work ? (displayWork(work) || work) : null
+        var title = shownWork && shownWork.title ? String(shownWork.title) : ""
+        if (!work || !cid || !isMine(work)) {
+            stopShareDone(cid, title, false, "Only books you shared can be stopped.")
+            return
+        }
+        var gen = ++stopShareGen
+        stoppingShare = true
+        stoppingCid = cid
+        stopRemoveError = ""
+        _stopFinish = null
+        _stopPublishDone = null
+
+        function finishLocalAndAnnounce() {
+            if (gen !== stopShareGen) return
+            // Step 3: remove from shelf & local settings, persist, re-announce.
+            // Step 4: add CID to local withdrawn list (capped at 500).
+            dropCachedBytes(cid)
+            var k
+            var nextFiles = {}
+            for (k in lastShareFile) if (String(k) !== cid) nextFiles[k] = lastShareFile[k]
+            lastShareFile = nextFiles
+            var nextOwned = {}
+            for (k in shelfOwned) if (String(k) !== cid) nextOwned[k] = shelfOwned[k]
+            shelfOwned = nextOwned
+            forgetLocal(cid)
+            var nextByCid = {}
+            for (k in byCid) if (String(k) !== cid) nextByCid[k] = byCid[k]
+            byCid = nextByCid
+            var nextDest = {}
+            var workDestKey = destKey(work)
+            for (k in destById) {
+                if (String(k) !== cid && String(k) !== workDestKey)
+                    nextDest[k] = destById[k]
+            }
+            destById = nextDest
+            clearRetryWork(cid)
+            forgetHoldSetting(cid)
+            forgetDownloaded(cid)
+            forgetReadingPosition(cid)
+
+            var kept = []
+            var i
+            for (i = 0; i < works.length; i++) {
+                var w = works[i]
+                if (!w) continue
+                if (Catalog.cleanText(w.cid, 200) === cid) continue
+                kept.push(w)
+            }
+            rememberWithdrawn(cid)
+            works = kept
+            persistShelf()
+
+            var doneAll = function (published) {
+                if (gen !== stopShareGen) return
+                var remErr = stopRemoveError
+                stoppingShare = false
+                stoppingCid = ""
+                stopRemoveError = ""
+                _stopFinish = null
+                _stopPublishDone = null
+                var ok = !remErr
+                var msg = remErr
+                    ? (remErr + ". Removed from your shelf.")
+                    : (published
+                       ? ("Stopped sharing “" + title + "”.")
+                       : ("Stopped sharing “" + title + "”. Removed from your shelf."))
+                stopShareDone(cid, title, ok, msg)
+            }
+            _stopPublishDone = doneAll
+            publishCatalog(true)
+        }
+
+        function afterStorageRemove() {
+            if (gen !== stopShareGen) return
+            // Step 2: core forgetHold(cid) deletes hold/stage files & source record.
+            if (files && typeof files.forgetHold === "function") {
+                files.forgetHold(cid, function () {
+                    finishLocalAndAnnounce()
+                })
+                return
+            }
+            finishLocalAndAnnounce()
+        }
+
+        // Step 1: setAdvertise(cid, false), then remove(cid), wait on storageRemoveDone.
+        if (storageState !== "running") {
+            stopRemoveError = "Could not remove the stored copy"
+            afterStorageRemove()
+            return
+        }
+        call("storage_module", "setAdvertise", [cid, false], function () {
+            if (gen !== stopShareGen) return
+            _stopFinish = afterStorageRemove
+            stopRemoveWatch.interval = Math.max(50, lib.stopRemoveTimeoutMs)
+            stopRemoveWatch.restart()
+            call("storage_module", "remove", [cid], function (rm) {
+                if (gen !== stopShareGen) return
+                if (rm && !rm.ok && !Catalog.alreadyInitialized(rm.error) && _stopFinish) {
+                    stopRemoveWatch.stop()
+                    stopRemoveError = "Could not remove the stored copy"
+                    var cb = _stopFinish
+                    _stopFinish = null
+                    cb()
+                }
+            }, Math.max(200, lib.stopRemoveTimeoutMs))
+        })
     }
 }

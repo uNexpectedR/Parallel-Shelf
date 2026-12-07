@@ -837,3 +837,84 @@ test("test runs can move the catalog to a test topic, nothing else", () => {
   assert.equal(c.topicFor("/other/1/catalog/json"), "/parallel-shelf/1/catalog/json")
   assert.equal(c.topicFor("/parallel-shelf-test/../catalog/json"), "/parallel-shelf/1/catalog/json")
 })
+
+test("titleFromFilename cleans filenames, drops Gutenberg noise, and Title Cases only all-lowercase", () => {
+  assert.equal(c.titleFromFilename("pride-and-prejudice-pg1342-noimages.epub"), "Pride and Prejudice")
+  assert.equal(c.titleFromFilename("farewell-to-westphalia-foss-edition.pdf"), "Farewell to Westphalia Foss Edition")
+  assert.equal(c.titleFromFilename("My_Book__v2.txt"), "My Book v2")
+  assert.equal(c.titleFromFilename("THE-ODYSSEY.epub"), "THE ODYSSEY")
+  assert.equal(c.titleFromFilename("/Users/me/Books/the-old-man-and-the-sea-12345.epub"), "The Old Man and the Sea")
+  assert.equal(c.titleFromFilename("a-tale-of-two-cities-pg98-images.epub"), "A Tale of Two Cities")
+  assert.equal(c.titleFromFilename("in-the-middle-of-a-story.md"), "In the Middle of a Story")
+  assert.equal(c.titleFromFilename("1984.epub"), "1984")
+  assert.equal(c.titleFromFilename("/Users/me/Books/stillness-in-storm.epub/"), "Stillness in Storm")
+})
+
+test("local overrides apply, clean, remove, affect saveName, and cap at 500 dropping oldest", () => {
+  let raw = ""
+  raw = c.setOverride(raw, river.cid, "  New\tTitle\x01  ", "  New   Author  ")
+  const applied = c.applyOverrides([river, night], raw)
+  assert.equal(applied.length, 2)
+  assert.equal(applied[0].title, "New Title")
+  assert.equal(applied[0].author, "New Author")
+  assert.equal(applied[0].edited, true)
+  assert.equal(applied[0].originalTitle, river.title)
+  assert.equal(applied[0].originalAuthor, river.author)
+  assert.equal(applied[1].title, night.title)
+  assert.equal(applied[1].edited, undefined)
+  // Original work object is not mutated.
+  assert.equal(river.title, "River")
+  // Downloads file name suggestion uses the edited title with original extension.
+  assert.equal(c.saveName(applied[0]), "New Title.txt")
+  assert.equal(c.saveName(applied[1]), "night.mp3")
+
+  // Length limits via cleanText (TITLE_MAX / AUTHOR_MAX = 80).
+  const longRaw = c.setOverride("", river.cid, "T".repeat(120), "A".repeat(120))
+  const longMap = c.readOverrides(longRaw)
+  assert.equal(longMap[river.cid].title.length, c.TITLE_MAX)
+  assert.equal(longMap[river.cid].author.length, c.AUTHOR_MAX)
+
+  // Removing restores original.
+  const removed = c.removeOverride(raw, river.cid)
+  const restored = c.applyOverrides([river], removed)
+  assert.equal(restored[0].title, river.title)
+  assert.equal(restored[0].edited, undefined)
+
+  // Cap at 500 entries, dropping oldest.
+  let capped = ""
+  for (let i = 0; i < 510; i++) {
+    capped = c.setOverride(capped, "zDvCap" + i, "Title " + i, "Author " + i)
+  }
+  const map = c.readOverrides(capped)
+  const keys = Object.keys(map)
+  assert.equal(keys.length, c.OVERRIDES_MAX)
+  assert.equal(map["zDvCap0"], undefined)
+  assert.equal(map["zDvCap9"], undefined)
+  assert.equal(map["zDvCap10"].title, "Title 10")
+  assert.equal(map["zDvCap509"].title, "Title 509")
+})
+
+test("withdrawn CIDs filter works everywhere, cap at 500 dropping oldest, and removePosition clears", () => {
+  let raw = ""
+  raw = c.addWithdrawn(raw, river.cid)
+  assert.equal(c.isWithdrawn(raw, river.cid), true)
+  assert.equal(c.isWithdrawn(raw, night.cid), false)
+  const kept = c.filterWithdrawn([river, night], raw)
+  same(kept.map((w) => w.cid), [night.cid])
+
+  let capped = ""
+  for (let i = 0; i < 508; i++) {
+    capped = c.addWithdrawn(capped, "zDvW" + i)
+  }
+  const list = c.readWithdrawn(capped)
+  assert.equal(list.length, c.WITHDRAWN_MAX)
+  assert.equal(c.isWithdrawn(capped, "zDvW0"), false)
+  assert.equal(c.isWithdrawn(capped, "zDvW7"), false)
+  assert.equal(c.isWithdrawn(capped, "zDvW8"), true)
+  assert.equal(c.isWithdrawn(capped, "zDvW507"), true)
+
+  let pos = c.savePosition("", river.cid, 2, 10, 1000)
+  assert.ok(c.positionFor(pos, river.cid) !== null)
+  pos = c.removePosition(pos, river.cid)
+  assert.equal(c.positionFor(pos, river.cid), null)
+})

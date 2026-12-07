@@ -1,10 +1,10 @@
-# Isolate pdftoppm, pdftotext and the shared libraries they need in $out/lib/bin.
+# Isolate pdftoppm, pdftotext, pdfinfo and the shared libraries they need in $out/lib/bin.
 # logos-module-builder packs $out/lib into the lgx variant root, so a file
 # in $out/lib sits BESIDE the plugin. Mac 0.43.0 crash-opened because
 # logoscore dlopened libpoppler next to parallel_shelf_core_plugin.dylib.
-# metadata include copies pdftoppm/pdftotext into $out/lib; this hook moves them
+# metadata include copies pdftoppm/pdftotext/pdfinfo into $out/lib; this hook moves them
 # under bin/ with their dylibs, then deletes the copies next to the plugin.
-echo "Staging pdftoppm and pdftotext into lib/bin (not beside the plugin)..."
+echo "Staging pdftoppm, pdftotext and pdfinfo into lib/bin (not beside the plugin)..."
 mkdir -p "$out/lib/bin"
 
 stage_poppler_bin() {
@@ -45,6 +45,7 @@ stage_poppler_bin() {
 
 stage_poppler_bin pdftoppm
 stage_poppler_bin pdftotext
+stage_poppler_bin pdfinfo
 
 copy_one_lib() {
   local lib="$1"
@@ -67,7 +68,7 @@ if command -v ldd >/dev/null 2>&1 && ldd "$out/lib/bin/pdftoppm" >/dev/null 2>&1
   pass=0
   while [ "$pass" -lt 6 ]; do
     pass=$((pass + 1))
-    for so in "$out/lib/bin/pdftoppm" "$out/lib/bin/pdftotext" "$out/lib/bin/"*.so*; do
+    for so in "$out/lib/bin/pdftoppm" "$out/lib/bin/pdftotext" "$out/lib/bin/pdfinfo" "$out/lib/bin/"*.so*; do
       [ -f "$so" ] || continue
       ldd "$so" 2>/dev/null | awk '/=> \// {print $3} /^\// {print $1}' | while read -r lib; do
         case "$lib" in
@@ -80,6 +81,7 @@ if command -v ldd >/dev/null 2>&1 && ldd "$out/lib/bin/pdftoppm" >/dev/null 2>&1
   if command -v patchelf >/dev/null 2>&1; then
     patchelf --set-rpath '$ORIGIN' "$out/lib/bin/pdftoppm" || true
     patchelf --set-rpath '$ORIGIN' "$out/lib/bin/pdftotext" || true
+    patchelf --set-rpath '$ORIGIN' "$out/lib/bin/pdfinfo" || true
     for so in "$out/lib/bin/"*.so*; do
       [ -f "$so" ] || continue
       patchelf --set-rpath '$ORIGIN' "$so" || true
@@ -89,7 +91,7 @@ elif command -v otool >/dev/null 2>&1; then
   pass=0
   while [ "$pass" -lt 6 ]; do
     pass=$((pass + 1))
-    for bin in "$out/lib/bin/pdftoppm" "$out/lib/bin/pdftotext" "$out/lib/bin/"*.dylib; do
+    for bin in "$out/lib/bin/pdftoppm" "$out/lib/bin/pdftotext" "$out/lib/bin/pdfinfo" "$out/lib/bin/"*.dylib; do
       [ -f "$bin" ] || continue
       otool -L "$bin" 2>/dev/null | awk '/compatibility/ {print $1}' | while read -r lib; do
         case "$lib" in
@@ -109,28 +111,29 @@ elif command -v otool >/dev/null 2>&1; then
   done
   install_name_tool -add_rpath "@loader_path" "$out/lib/bin/pdftoppm" 2>/dev/null || true
   install_name_tool -add_rpath "@loader_path" "$out/lib/bin/pdftotext" 2>/dev/null || true
+  install_name_tool -add_rpath "@loader_path" "$out/lib/bin/pdfinfo" 2>/dev/null || true
 fi
 
-rm -f "$out/lib/pdftoppm" "$out/lib/pdftotext"
+rm -f "$out/lib/pdftoppm" "$out/lib/pdftotext" "$out/lib/pdfinfo"
 find "$out/lib" -maxdepth 1 -name 'libpoppler*' -delete 2>/dev/null || true
-if [ -e "$out/lib/pdftoppm" ] || [ -e "$out/lib/pdftotext" ]; then
+if [ -e "$out/lib/pdftoppm" ] || [ -e "$out/lib/pdftotext" ] || [ -e "$out/lib/pdfinfo" ]; then
   echo "stage-pdftoppm: poppler binary still beside the plugin in $out/lib" >&2
   exit 1
 fi
-beside=$(find "$out/lib" -maxdepth 1 \( -name pdftoppm -o -name pdftotext -o -name 'libpoppler*' \) -print)
+beside=$(find "$out/lib" -maxdepth 1 \( -name pdftoppm -o -name pdftotext -o -name pdfinfo -o -name 'libpoppler*' \) -print)
 if [ -n "$beside" ]; then
   echo "stage-pdftoppm: poppler still beside the plugin in $out/lib:" >&2
   echo "$beside" >&2
   ls -l "$out/lib" >&2 || true
   exit 1
 fi
-for tool in pdftoppm pdftotext; do
+for tool in pdftoppm pdftotext pdfinfo; do
   if [ ! -x "$out/lib/bin/$tool" ]; then
     echo "stage-pdftoppm: failed to install $out/lib/bin/$tool" >&2
     exit 1
   fi
 done
-echo "stage-pdftoppm: bin=$out/lib/bin/pdftoppm,$out/lib/bin/pdftotext"
-ls -l "$out/lib/bin/pdftoppm" "$out/lib/bin/pdftotext" >&2 || true
-file "$out/lib/bin/pdftoppm" "$out/lib/bin/pdftotext" >&2 || true
+echo "stage-pdftoppm: bin=$out/lib/bin/pdftoppm,$out/lib/bin/pdftotext,$out/lib/bin/pdfinfo"
+ls -l "$out/lib/bin/pdftoppm" "$out/lib/bin/pdftotext" "$out/lib/bin/pdfinfo" >&2 || true
+file "$out/lib/bin/pdftoppm" "$out/lib/bin/pdftotext" "$out/lib/bin/pdfinfo" >&2 || true
 ls "$out/lib/bin" >&2 || true

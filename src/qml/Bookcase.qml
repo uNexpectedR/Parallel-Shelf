@@ -191,6 +191,59 @@ Item {
                 required property var modelData
                 required property int index
 
+                Row {
+                    id: cardActions
+                    objectName: "cardActions"
+                    z: 6
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: 10
+                    spacing: 12
+
+                    Text {
+                        id: cardEditBtn
+                        objectName: "cardEditButton"
+                        color: "#f5fbff"
+                        font.pixelSize: 11
+                        font.family: "Avenir Next"
+                        font.bold: true
+                        style: Text.Outline
+                        styleColor: "#071018"
+                        text: "Edit"
+                        MouseArea {
+                            anchors.fill: parent
+                            anchors.margins: -4
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (bay.app && typeof bay.app.openEdit === "function")
+                                    bay.app.openEdit(card.modelData)
+                            }
+                        }
+                    }
+
+                    Text {
+                        id: cardStopBtn
+                        objectName: "cardStopSharingButton"
+                        visible: !!(bay.library && bay.library.isMine(card.modelData))
+                        color: "#ffd6c2"
+                        font.pixelSize: 11
+                        font.family: "Avenir Next"
+                        font.bold: true
+                        style: Text.Outline
+                        styleColor: "#071018"
+                        text: "Stop sharing"
+                        MouseArea {
+                            anchors.fill: parent
+                            anchors.margins: -4
+                            enabled: cardStopBtn.visible && !(bay.library && bay.library.stoppingShare)
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (bay.app && typeof bay.app.openStopSharing === "function")
+                                    bay.app.openStopSharing(card.modelData)
+                            }
+                        }
+                    }
+                }
+
                 Rectangle {
                     id: sitShadow
                     width: face.width + 8
@@ -526,6 +579,31 @@ Item {
                         onClicked: {
                             if (bay.app)
                                 bay.app.open(bay.library.filledWork(card.modelData) || card.modelData)
+                        }
+                    }
+
+                    Rectangle {
+                        id: editedMark
+                        objectName: "cardEditedMark"
+                        z: 3
+                        visible: !!(card.modelData && card.modelData.edited)
+                        anchors.top: cover.top
+                        anchors.right: cover.right
+                        anchors.topMargin: 5
+                        anchors.rightMargin: 5
+                        width: editedMarkText.implicitWidth + 8
+                        height: editedMarkText.implicitHeight + 4
+                        radius: 3
+                        color: "#cc071018"
+
+                        Text {
+                            id: editedMarkText
+                            anchors.centerIn: parent
+                            text: "edited"
+                            textFormat: Text.PlainText
+                            color: "#f5fbff"
+                            font.pixelSize: 9
+                            font.family: "Avenir Next"
                         }
                     }
 

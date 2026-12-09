@@ -1306,8 +1306,11 @@ function readPositions(raw) {
         if (!cid || !rec || typeof rec !== "object") continue
         var ch = Math.max(0, Math.floor(Number(rec.chapter) || 0))
         var blk = Math.max(0, Math.floor(Number(rec.block) || 0))
+        var part = Math.max(0, Math.floor(Number(rec.part) || 0))
         var at = Math.max(0, Math.floor(Number(rec.updatedAt) || 0))
-        out[cid] = { chapter: ch, block: blk, updatedAt: at }
+        var entry = { chapter: ch, block: blk, updatedAt: at }
+        if (part > 0) entry.part = part
+        out[cid] = entry
     }
     return out
 }
@@ -1317,17 +1320,22 @@ function positionFor(raw, cid) {
     if (!key) return null
     var map = readPositions(raw)
     if (!Object.prototype.hasOwnProperty.call(map, key)) return null
-    return { chapter: map[key].chapter, block: map[key].block }
+    var pos = { chapter: map[key].chapter, block: map[key].block }
+    if (map[key].part > 0) pos.part = map[key].part
+    return pos
 }
 
-function savePosition(raw, cid, chapter, block, nowMs) {
+function savePosition(raw, cid, chapter, block, nowMs, part) {
     var key = cleanText(cid, 200)
     var map = readPositions(raw)
     if (!key) return JSON.stringify(map)
     var ch = Math.max(0, Math.floor(Number(chapter) || 0))
     var blk = Math.max(0, Math.floor(Number(block) || 0))
+    var p = Math.max(0, Math.floor(Number(part) || 0))
     var ts = (nowMs !== undefined && nowMs !== null) ? Math.floor(Number(nowMs) || 0) : Date.now()
-    map[key] = { chapter: ch, block: blk, updatedAt: ts }
+    var rec = { chapter: ch, block: blk, updatedAt: ts }
+    if (p > 0) rec.part = p
+    map[key] = rec
     var keys = Object.keys(map)
     if (keys.length > POSITIONS_MAX) {
         keys.sort(function (a, b) {

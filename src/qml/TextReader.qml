@@ -22,6 +22,7 @@ Item {
                                          ? screens[screenIndex] : null
     readonly property var currentItems: currentScreen ? currentScreen.items : []
     readonly property int currentBlockIndex: currentScreen ? currentScreen.firstBlock : _pendingBlock
+    readonly property int currentBlockPart: currentScreen ? currentScreen.firstPart : _pendingPart
 
     readonly property int horizontalPad: Math.max(24, Math.min(56, Math.round(width * 0.06)))
     readonly property int verticalPad: 18
@@ -31,11 +32,12 @@ Item {
     readonly property int pageHeight: Math.max(80, height - verticalPad * 2)
 
     property int _pendingBlock: 0
+    property int _pendingPart: 0
     property bool _pendingEnd: false
     property bool _suppressPositionEmit: false
     property bool _layoutReady: false
 
-    signal positionChanged(int blockIndex, int screenIndex, int screenCount)
+    signal positionChanged(int blockIndex, int screenIndex, int screenCount, int blockPart)
     signal requestNextChapter()
     signal requestPrevChapter()
 
@@ -270,11 +272,29 @@ Item {
         return out
     }
 
-    function screenForBlock(list, blockIdx) {
+    function screenForBlock(list, blockIdx, part) {
         if (!list || !list.length) return 0
         var target = Math.max(0, Math.floor(Number(blockIdx) || 0))
-        var best = 0
+        var wantPart = Math.max(0, Math.floor(Number(part) || 0))
         var i
+        if (wantPart > 0) {
+            var bestPartIdx = -1
+            var bestPartVal = -1
+            for (i = 0; i < list.length; i++) {
+                if (list[i].firstBlock === target) {
+                    var fp = list[i].firstPart || 0
+                    if (fp === wantPart)
+                        return i
+                    if (fp <= wantPart && fp >= bestPartVal) {
+                        bestPartVal = fp
+                        bestPartIdx = i
+                    }
+                }
+            }
+            if (bestPartIdx >= 0)
+                return bestPartIdx
+        }
+        var best = 0
         for (i = 0; i < list.length; i++) {
             if (list[i].firstBlock <= target && target <= list[i].lastBlock)
                 return i
@@ -284,7 +304,7 @@ Item {
         return best
     }
 
-    function repaginate(keepBlock, goToEnd) {
+    function repaginate(keepBlock, goToEnd, keepPart) {
         var list = reader.blocks || []
         if (!list.length) {
             reader._suppressPositionEmit = true
@@ -296,6 +316,8 @@ Item {
         if (reader.width < 40 || reader.height < 40) {
             if (keepBlock !== undefined && keepBlock !== null)
                 reader._pendingBlock = Math.max(0, Math.floor(Number(keepBlock) || 0))
+            if (keepPart !== undefined && keepPart !== null)
+                reader._pendingPart = Math.max(0, Math.floor(Number(keepPart) || 0))
             if (goToEnd !== undefined)
                 reader._pendingEnd = !!goToEnd
             return
@@ -304,9 +326,13 @@ Item {
         var anchor = (keepBlock !== undefined && keepBlock !== null)
                      ? Math.max(0, Math.floor(Number(keepBlock) || 0))
                      : reader.currentBlockIndex
+        var anchorPart = (keepPart !== undefined && keepPart !== null)
+                         ? Math.max(0, Math.floor(Number(keepPart) || 0))
+                         : (keepBlock !== undefined && keepBlock !== null ? 0 : reader.currentBlockPart)
         var wantEnd = goToEnd !== undefined ? !!goToEnd : reader._pendingEnd
         reader._pendingEnd = false
         reader._pendingBlock = anchor
+        reader._pendingPart = anchorPart
 
         var maxH = reader.pageHeight
         var built = []
@@ -318,6 +344,7 @@ Item {
             built.push({
                 items: curItems,
                 firstBlock: curItems[0].blockIndex,
+                firstPart: curItems[0].part,
                 lastBlock: curItems[curItems.length - 1].blockIndex
             })
             curItems = []
@@ -355,6 +382,7 @@ Item {
                 }
                 curItems.push({
                     blockIndex: sl.blockIndex,
+                    part: j,
                     kind: sl.kind,
                     text: sl.text,
                     isContinuation: sl.isContinuation,
@@ -376,7 +404,7 @@ Item {
 
         var nextIdx = wantEnd
             ? Math.max(0, built.length - 1)
-            : screenForBlock(built, anchor)
+            : screenForBlock(built, anchor, anchorPart)
 
         reader._layoutReady = true
         reader._suppressPositionEmit = true
@@ -384,15 +412,17 @@ Item {
         reader.screenIndex = nextIdx
         reader._suppressPositionEmit = false
         reader._pendingBlock = reader.currentBlockIndex
+        reader._pendingPart = reader.currentBlockPart
         if (built.length > 0)
-            reader.positionChanged(reader.currentBlockIndex, reader.screenIndex, built.length)
+            reader.positionChanged(reader.currentBlockIndex, reader.screenIndex, built.length, reader.currentBlockPart)
     }
 
-    function setBlocks(newBlocks, targetBlock, goToEnd) {
+    function setBlocks(newBlocks, targetBlock, goToEnd, targetPart) {
         reader._pendingBlock = Math.max(0, Math.floor(Number(targetBlock) || 0))
+        reader._pendingPart = Math.max(0, Math.floor(Number(targetPart) || 0))
         reader._pendingEnd = !!goToEnd
         reader.blocks = newBlocks || []
-        reader.repaginate(reader._pendingBlock, reader._pendingEnd)
+        reader.repaginate(reader._pendingBlock, reader._pendingEnd, reader._pendingPart)
     }
 
     function goToScreen(index) {
@@ -403,11 +433,12 @@ Item {
         return true
     }
 
-    function goToBlock(blockIdx) {
+    function goToBlock(blockIdx, part) {
         reader._pendingBlock = Math.max(0, Math.floor(Number(blockIdx) || 0))
+        reader._pendingPart = Math.max(0, Math.floor(Number(part) || 0))
         reader._pendingEnd = false
         if (!reader.screens.length) return false
-        var target = screenForBlock(reader.screens, reader._pendingBlock)
+        var target = screenForBlock(reader.screens, reader._pendingBlock, reader._pendingPart)
         reader.screenIndex = target
         return true
     }
@@ -465,23 +496,24 @@ Item {
     onScreenIndexChanged: {
         if (!reader._suppressPositionEmit && reader.screens.length > 0) {
             reader._pendingBlock = reader.currentBlockIndex
-            reader.positionChanged(reader.currentBlockIndex, reader.screenIndex, reader.screens.length)
+            reader._pendingPart = reader.currentBlockPart
+            reader.positionChanged(reader.currentBlockIndex, reader.screenIndex, reader.screens.length, reader.currentBlockPart)
         }
     }
 
     onFontSizeChanged: {
         if (reader.blocks && reader.blocks.length)
-            reader.repaginate(reader.currentBlockIndex, false)
+            reader.repaginate(reader.currentBlockIndex, false, reader.currentBlockPart)
     }
 
     onWidthChanged: {
         if (reader.blocks && reader.blocks.length)
-            reader.repaginate(reader.currentBlockIndex, reader._pendingEnd)
+            reader.repaginate(reader.currentBlockIndex, reader._pendingEnd, reader.currentBlockPart)
     }
 
     onHeightChanged: {
         if (reader.blocks && reader.blocks.length)
-            reader.repaginate(reader.currentBlockIndex, reader._pendingEnd)
+            reader.repaginate(reader.currentBlockIndex, reader._pendingEnd, reader.currentBlockPart)
     }
 
     // Hidden measurement probe using the exact StyledText layout engine.

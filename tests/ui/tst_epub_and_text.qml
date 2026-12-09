@@ -17,6 +17,7 @@ Item {
     Component { id: networkMaker; FakeNetwork {} }
     Component { id: installMaker; Install {} }
     Component { id: memoryMaker; Settings { category: "parallel_shelf_v1" } }
+    Component { id: textReaderMaker; TextReader {} }
 
     TestCase {
         id: check
@@ -302,6 +303,41 @@ Item {
 
             ana.shelf.closeReader()
             compare(Object.keys(ana.shelf.pdfTextCache).length, 0, "closing reader clears PDF text cache")
+        }
+
+        function test_split_block_reopen() {
+            var tr = createTemporaryObject(textReaderMaker, bench, { width: 260, height: 300 })
+            verify(tr !== null)
+
+            var sentence = "The quiet river winds through the sunlit valley past tall elms and stone bridges every morning. "
+            var longText = ""
+            var i
+            for (i = 0; i < 40; i++) longText += sentence
+            var sameBlocks = [
+                { kind: "h1", text: "Chapter One" },
+                { kind: "p", text: longText }
+            ]
+
+            tr.setBlocks(sameBlocks, 0, false, 0)
+            verify(tr.screenCount >= 4, "long paragraph splits across at least 4 screens (got " + tr.screenCount + ")")
+
+            compare(tr.goToScreen(2), true)
+            var savedScreen = tr.screenIndex
+            var savedBlock = tr.currentBlockIndex
+            var savedPart = tr.currentBlockPart
+            compare(savedScreen, 2)
+            compare(savedBlock, 1)
+            verify(savedPart > 0, "3rd screen starts on a continuation slice (got part " + savedPart + ")")
+
+            tr.setBlocks(sameBlocks, savedBlock, false, savedPart)
+            compare(tr.screenIndex, savedScreen, "reopening with (block, part) restores the exact screen")
+            compare(tr.currentBlockIndex, savedBlock)
+            compare(tr.currentBlockPart, savedPart)
+
+            tr.setBlocks(sameBlocks, savedBlock, false, 0)
+            verify(tr.screenIndex < savedScreen,
+                   "reopening with part 0 lands on the block's first screen (" + tr.screenIndex + " < " + savedScreen + ")")
+            compare(tr.currentBlockPart, 0)
         }
     }
 }

@@ -687,11 +687,12 @@ Item {
                 ? Math.max(0, Math.min(info.chapters.length - 1, savedPos.chapter))
                 : 0
             var startBlock = savedPos ? Math.max(0, savedPos.block) : 0
-            root.loadEpubChapter(work, startChapter, startBlock, false)
+            var startPart = savedPos ? Math.max(0, savedPos.part || 0) : 0
+            root.loadEpubChapter(work, startChapter, startBlock, false, startPart)
         })
     }
 
-    function loadEpubChapter(work, chapterIdx, targetBlock, goToEnd) {
+    function loadEpubChapter(work, chapterIdx, targetBlock, goToEnd, targetPart) {
         if (!work || !root.isOpen(root.reading, work) || !root.readingEpubInfo) return
         var chapters = root.readingEpubInfo.chapters || []
         if (chapterIdx < 0 || chapterIdx >= chapters.length) return
@@ -700,7 +701,7 @@ Item {
         var cached = root.readingChapterCache[chapterIdx]
         if (cached && cached.length) {
             root.readingNote = ""
-            reader.setTextBlocks(cached, targetBlock || 0, !!goToEnd)
+            reader.setTextBlocks(cached, targetBlock || 0, !!goToEnd, targetPart || 0)
             return
         }
         root.readingNote = "Loading chapter…"
@@ -715,7 +716,7 @@ Item {
             nextCache[chapterIdx] = ch.blocks
             root.readingChapterCache = nextCache
             root.readingNote = ""
-            reader.setTextBlocks(ch.blocks, targetBlock || 0, !!goToEnd)
+            reader.setTextBlocks(ch.blocks, targetBlock || 0, !!goToEnd, targetPart || 0)
         })
     }
 
@@ -1566,9 +1567,9 @@ Item {
             if (root.reading && root.readingEpub)
                 root.loadEpubChapter(root.reading, chapterIndex, 0, goToEnd)
         }
-        onTextPositionChanged: function (chapterIndex, blockIndex) {
+        onTextPositionChanged: function (chapterIndex, blockIndex, blockPart) {
             if (root.reading && root.reading.cid && root.readingEpub) {
-                library.saveReadingPosition(root.reading.cid, chapterIndex, blockIndex)
+                library.saveReadingPosition(root.reading.cid, chapterIndex, blockIndex, blockPart)
             } else if (root.reading && root.readingTextMode && Catalog.isPdf(root.readingPdf)) {
                 var cachedText = root.pdfTextCache && root.pdfTextCache[root.reading.cid]
                 if (cachedText && cachedText.pageBlocks && cachedText.pageBlocks.length)

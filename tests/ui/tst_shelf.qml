@@ -2276,6 +2276,38 @@ Item {
             ana.shelf.closeReader()
         }
 
+        function test_pdf_reopens_at_the_last_page_read() {
+            var ana = install()
+            running(ana)
+            var pdfBody = "%PDF-1.4\n/Type/Page\n/Type/Page\n/Type/Page\n" + Array(1200).join(" ")
+            share(ana, "Page Memory", "Ana", file("page-memory.pdf", pdfBody))
+            var work = ana.shelf.shown[0]
+            waitPersist(ana, work.cid, work.size)
+            tryVerify(function () { return ana.basecamp.pending.length === 0 }, 3000)
+
+            ana.shelf.open(work)
+            tryVerify(function () {
+                return openedPdf(ana) && ana.shelf.readingPages.length === 3
+            }, 5000, "PDF opens with 3 pages")
+            compare(ana.shelf.readerPanel.page, 0, "first open starts at page 1")
+            ana.shelf.readerPanel.page = 2
+            ana.shelf.closeReader()
+            compare(ana.shelf.library.savedReadingPosition(work.cid).chapter, 2,
+                    "page 3 is saved")
+
+            ana.shelf.open(work)
+            tryVerify(function () {
+                return openedPdf(ana) && ana.shelf.readingPages.length === 3
+                        && ana.shelf.readerPanel.page === 2
+            }, 5000, "reopen goes back to page 3")
+            compare(ana.shelf.library.savedReadingPosition(work.cid).chapter, 2,
+                    "loading the pages does not overwrite the saved page")
+            ana.shelf.readerPanel.page = 0
+            compare(ana.shelf.library.savedReadingPosition(work.cid).chapter, 0,
+                    "going back to page 1 is saved too")
+            ana.shelf.closeReader()
+        }
+
         function test_reader_timeout_budget_and_ready_clears_failure() {
             var ana = install({ renderPageError: "timeout" })
             running(ana)

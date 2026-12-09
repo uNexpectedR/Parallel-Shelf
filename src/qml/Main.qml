@@ -48,6 +48,9 @@ Item {
     property var readingChapterCache: ({})
     property int epubLoadGen: 0
     property bool readingTextMode: false
+    // PDF/text page memory: false while pages load, so the reader's reset
+    // to page 0 never overwrites the saved page.
+    property bool readingPosReady: false
     property var pdfTextCache: ({})
     property int pdfTextGen: 0
     property int textFontSize: 17
@@ -753,6 +756,26 @@ Item {
         })
     }
 
+    // PDFs and text files remember their page (EPUBs keep chapter + block).
+    function setReadingPages(work, pages) {
+        root.readingPosReady = false
+        root.readingPages = pages
+        if (!work || !root.isOpen(root.reading, work) || root.readingEpub) return
+        var n = root.readingPages.length
+        if (!n) return
+        var saved = library.savedReadingPosition(work.cid)
+        var target = saved ? Math.max(0, Math.min(n - 1, saved.chapter)) : 0
+        if (target > 0 && reader.page !== target)
+            reader.page = target
+        root.readingPosReady = true
+    }
+
+    function savePagePosition(page) {
+        if (!root.readingPosReady || !root.reading || !root.reading.cid || root.readingEpub) return
+        if (!root.readingPages.length) return
+        library.saveReadingPosition(root.reading.cid, Math.max(0, page), 0)
+    }
+
     function open(work) {
         root.notice = ""
         if (library && typeof library.filledWork === "function")
@@ -778,6 +801,7 @@ Item {
             root.clearReaderPdfUrl()
             readingPath = ""
             readingEpub = Catalog.isEpub(work.filename)
+            readingPosReady = false
             readingEpubInfo = null
             readingChapter = 0
             readingChapterCache = ({})
@@ -969,7 +993,7 @@ Item {
 
         onTextReady: function (work, text) {
             if (!root.isOpen(root.reading, work)) return
-            root.readingPages = Catalog.paginate(text, Catalog.PAGE_CHARS)
+            root.setReadingPages(work, Catalog.paginate(text, Catalog.PAGE_CHARS))
             root.readingNote = root.readingPages.length ? "" : "This file is empty."
         }
 
@@ -981,7 +1005,7 @@ Item {
                 return
             }
             root.readingPdf = pdf
-            root.readingPages = Catalog.isPdf(pdf) ? Catalog.pdfPages(pdf) : Catalog.paginate(pdf, Catalog.PAGE_CHARS)
+            root.setReadingPages(work, Catalog.isPdf(pdf) ? Catalog.pdfPages(pdf) : Catalog.paginate(pdf, Catalog.PAGE_CHARS))
             if (!root.readingPages.length) {
                 root.readingNote = "Could not fetch this book. Logos Storage returned an empty file."
                 return
@@ -1031,7 +1055,7 @@ Item {
                 if (root.readingEpub) return
                 if (root.readingPages.length) return
                 if (String(root.readingPdf).indexOf("%PDF-") === 0) {
-                    root.readingPages = Catalog.pdfPages(root.readingPdf)
+                    root.setReadingPages(work, Catalog.pdfPages(root.readingPdf))
                     root.readingNote = root.readingPages.length ? ""
                         : "Could not fetch this book. Logos Storage returned an empty file."
                     return
@@ -1507,6 +1531,8 @@ Item {
                 root.readingNote = ""
         }
         onPageChanged: {
+            if (!root.readingTextMode)
+                root.savePagePosition(reader.page)
             if (root.reading && Catalog.isPdf(root.readingPdf) && !root.readingTextMode)
                 root.paintCorePage(root.reading, reader.page)
         }
@@ -1522,8 +1548,13 @@ Item {
                 root.loadEpubChapter(root.reading, chapterIndex, 0, goToEnd)
         }
         onTextPositionChanged: function (chapterIndex, blockIndex) {
-            if (root.reading && root.reading.cid && root.readingEpub)
+            if (root.reading && root.reading.cid && root.readingEpub) {
                 library.saveReadingPosition(root.reading.cid, chapterIndex, blockIndex)
+            } else if (root.reading && root.readingTextMode && Catalog.isPdf(root.readingPdf)) {
+                var cachedText = root.pdfTextCache && root.pdfTextCache[root.reading.cid]
+                if (cachedText && cachedText.pageBlocks && cachedText.pageBlocks.length)
+                    root.savePagePosition(Catalog.blockToPdfPage(cachedText.pageBlocks, blockIndex))
+            }
         }
     }
 

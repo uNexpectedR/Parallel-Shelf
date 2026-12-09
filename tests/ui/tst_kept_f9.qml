@@ -190,6 +190,7 @@ Item {
             compare(ben2.shelf.shownMine.length, 1)
 
             // Confirm removes the hold, deletes local copy, and moves book back to Parallel Shelf.
+            waitForRendering(rp2.removeFromShelfButton)
             mouseClick(rp2.removeFromShelfButton)
             tryVerify(function () { return confirmBox.visible }, 2000)
             waitForRendering(rp2.confirmRemoveKeptButton)

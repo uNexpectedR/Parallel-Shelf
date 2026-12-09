@@ -759,7 +759,9 @@ Rectangle {
                 objectName: "readerRemoveFromShelfButton"
                 pal: panel.pal
                 compact: true
-                visible: panel.isKept && !panel.confirmingRemoveKept
+                visible: panel.isKept
+                enabled: !panel.confirmingRemoveKept
+                active: panel.confirmingRemoveKept
                 text: "Remove from my shelf"
                 onClicked: {
                     panel.confirmingRemoveKept = true

@@ -206,9 +206,11 @@ Item {
     property int catalogFailures: 0
     property int catalogGen: 0
     property int catalogChunkGen: 0
+    property int catalogShareGen: 0
     property int catalogChunkTimeoutMs: 30000
     property int catalogTimeoutMs: 30000
     property int shareGen: 0
+    property int sharePublishGen: 0
     property string shareStage: ""
     property int shareTimeoutMs: 60000
 
@@ -315,6 +317,13 @@ Item {
         saved.withdrawn = Catalog.addWithdrawn(saved.withdrawn, cid)
     }
 
+    function forgetWithdrawn(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return
+        if (isWithdrawnCid(cid))
+            saved.withdrawn = Catalog.removeWithdrawn(saved.withdrawn, cid)
+    }
+
     onHostChanged: if (lib.host && !lib.bridge) lib.findBridge()
 
     Timer { id: bridgeSearch; interval: 100; running: true; repeat: true; onTriggered: lib.findBridge() }
@@ -340,7 +349,7 @@ Item {
     Timer { id: jobPoll; interval: Math.max(20, lib.fetchPollIntervalMs); repeat: true; onTriggered: lib.pollJob() }
     Timer { id: jobGrace; interval: 800; onTriggered: lib.jobStreamClosed() }
     Timer { id: bgRetry; interval: 20000; repeat: true; onTriggered: lib.runBgRetry() }
-    Timer { id: republish; onTriggered: if (lib.works.length > lib.largestCatalog) lib.publishCatalog() }
+    Timer { id: republish; onTriggered: if (!lib.sharing && !lib.stoppingShare && lib.works.length > lib.largestCatalog) lib.publishCatalog() }
     Timer { id: saveShelf; interval: 500; onTriggered: lib.persistShelf() }
     Timer { id: openWatch; interval: 1800; onTriggered: lib.openTimedOut() }
     Timer { id: chainFallbackWatch; interval: Math.max(50, lib.chainFallbackMs); repeat: false; onTriggered: lib.onChainFallbackTimeout() }
@@ -1047,13 +1056,17 @@ Item {
     }
 
     function stampLocals(list) {
+        var locals = readLocals()
         var i
         for (i = 0; i < (list || []).length; i++) {
             var w = list[i]
             if (!w || !w.cid) continue
-            if (shelfOwned[w.cid] || w.mine) {
+            var cid = Catalog.cleanText(w.cid, 200)
+            if (!cid) continue
+            if (shelfOwned[cid] || w.mine || Catalog.safeSource(locals[cid])) {
                 w.mine = true
-                ownCid(w.cid)
+                if (w.kept) delete w.kept
+                if (!shelfOwned[cid]) ownCid(cid)
             }
         }
         return list
@@ -1644,7 +1657,7 @@ Item {
             }
         }
         var before = works.length
-        works = Catalog.filterWithdrawn(Catalog.merge(works, listed), saved.withdrawn)
+        works = stampLocals(Catalog.filterWithdrawn(Catalog.merge(works, listed), saved.withdrawn))
         var names = []
         for (i = 0; i < listed.length; i++) {
             if (listed[i] && listed[i].title)
@@ -3806,7 +3819,7 @@ Item {
     }
 
     function shelfSettled() {
-        if (works.length > largestCatalog && !catalogBusy && !republish.running && catalogFailures < 5) {
+        if (!sharing && !stoppingShare && works.length > largestCatalog && !catalogBusy && !republish.running && catalogFailures < 5) {
             republish.interval = 2000 + Math.floor(Math.random() * 4000)
             republish.start()
         }
@@ -4281,12 +4294,13 @@ Item {
         var stage = shareStage
         log("share timeout stage=" + stage)
         if (fileSession) call("storage_module", "uploadCancel", [fileSession], function () {})
-        if (catalogBusy) {
+        if (catalogBusy && catalogShareGen > 0 && catalogShareGen === shareGen) {
             if (catalogSession) call("storage_module", "uploadCancel", [catalogSession], function () {})
             catalogBusy = false
             catalogSession = ""
             catalogGen++
             catalogChunkGen = 0
+            catalogShareGen = 0
             catalogWatch.stop()
             catalogChunkWatch.stop()
         }
@@ -4333,7 +4347,9 @@ Item {
             chain: chainCid,
             name: lnsName
         }
+        republish.stop()
         sharing = true
+        sharePublishGen = 0
         shareProgress = 0.03
         fileProgressBytes = 0
         fileSession = ""
@@ -4492,6 +4508,12 @@ Item {
         }
         function putCard() {
             if (gen !== shareGen || !sharing) return
+            forgetWithdrawn(cid)
+            if (Catalog.isKeptCid(saved.kept, cid)) {
+                saved.kept = Catalog.removeKept(saved.kept, cid)
+                keptRev++
+            }
+            ownCid(cid)
             var sharedWork = {
                 id: Catalog.newId(),
                 title: draft.title,
@@ -4504,8 +4526,9 @@ Item {
             }
             if (draft.chain) sharedWork.chain = draft.chain
             if (draft.name) sharedWork.name = draft.name
-            works = Catalog.keepShare(works, sharedWork)
+            works = stampLocals(Catalog.keepShare(works, sharedWork))
             persistShelf()
+            sharePublishGen = gen
             publishCatalog()
         }
         function afterHold(ok, holdPath) {
@@ -4618,12 +4641,13 @@ Item {
 
     function cancelShare() {
         if (fileSession) call("storage_module", "uploadCancel", [fileSession], function () {})
-        if (catalogBusy) {
+        if (catalogBusy && catalogShareGen > 0 && catalogShareGen === shareGen) {
             if (catalogSession) call("storage_module", "uploadCancel", [catalogSession], function () {})
             catalogBusy = false
             catalogSession = ""
             catalogGen++
             catalogChunkGen = 0
+            catalogShareGen = 0
             catalogWatch.stop()
             catalogChunkWatch.stop()
         }
@@ -4642,6 +4666,7 @@ Item {
         shareWatch.stop()
         sharePullWatch.stop()
         shareGen++
+        sharePublishGen = 0
         shareStage = ""
         sharing = false
         fileSession = ""
@@ -4664,8 +4689,9 @@ Item {
     }
 
     function publishCatalog(allowEmpty) {
+        var forThisShare = sharing && sharePublishGen > 0 && sharePublishGen === shareGen
         if (storageState !== "running" || (!works.length && !allowEmpty)) {
-            if (sharing)
+            if (forThisShare)
                 failShare("Logos Storage is not running, so nothing can be added.")
             var stopCb = _stopPublishDone
             _stopPublishDone = null
@@ -4675,20 +4701,21 @@ Item {
         if (catalogBusy) {
             catalogStale = true
             if (allowEmpty) catalogStaleAllowEmpty = true
-            if (sharing) armShareWatch("catalog")
+            if (forThisShare) armShareWatch("catalog")
             return
         }
         catalogBusy = true
         catalogStale = false
         catalogStaleAllowEmpty = false
+        catalogShareGen = forThisShare ? shareGen : 0
         catalogCount = works.length
         catalogParts = Catalog.split(Catalog.catalogDocument(works), 60000)
         catalogPart = 0
         var initGen = ++catalogGen
-        var stepMs = Math.max(200, sharing ? lib.shareTimeoutMs : lib.catalogTimeoutMs)
+        var stepMs = Math.max(200, forThisShare ? lib.shareTimeoutMs : lib.catalogTimeoutMs)
         catalogWatch.interval = stepMs
         catalogWatch.restart()
-        if (sharing) armShareWatch("catalog")
+        if (forThisShare) armShareWatch("catalog")
         call("storage_module", "uploadInit", ["parallel-shelf.json", Catalog.BLOCK, true], function (opened) {
             if (initGen !== catalogGen || !catalogBusy) return
             catalogWatch.stop()
@@ -4705,12 +4732,13 @@ Item {
     function sendCatalogPart() {
         if (!catalogBusy || catalogPart >= catalogParts.length) return
         var gen = ++catalogGen
+        var forThisShare = sharing && catalogShareGen > 0 && catalogShareGen === shareGen
         // Arm before the call: the progress event can beat the RPC answer.
         catalogChunkGen = gen
-        var chunkMs = Math.max(200, sharing ? lib.shareTimeoutMs : lib.catalogChunkTimeoutMs)
+        var chunkMs = Math.max(200, forThisShare ? lib.shareTimeoutMs : lib.catalogChunkTimeoutMs)
         catalogChunkWatch.interval = chunkMs
         catalogChunkWatch.restart()
-        if (sharing) armShareWatch("catalog")
+        if (forThisShare) armShareWatch("catalog")
         call("storage_module", "uploadChunk", [catalogSession, catalogParts[catalogPart]], function (sent) {
             if (gen !== catalogGen || !catalogBusy) return
             if (!sent.ok) {
@@ -4759,10 +4787,11 @@ Item {
         var session = catalogSession
         catalogSession = ""
         var finGen = ++catalogGen
-        var stepMs = Math.max(200, sharing ? lib.shareTimeoutMs : lib.catalogTimeoutMs)
+        var forThisShare = sharing && catalogShareGen > 0 && catalogShareGen === shareGen
+        var stepMs = Math.max(200, forThisShare ? lib.shareTimeoutMs : lib.catalogTimeoutMs)
         catalogWatch.interval = stepMs
         catalogWatch.restart()
-        if (sharing) armShareWatch("catalog")
+        if (forThisShare) armShareWatch("catalog")
         call("storage_module", "uploadFinalize", [session], function (finished) {
             if (finGen !== catalogGen || !catalogBusy) return
             catalogWatch.stop()
@@ -4781,6 +4810,8 @@ Item {
         catalogFailures = 0
         catalogBusy = false
         catalogGen++
+        var forThisShare = sharing && catalogShareGen > 0 && catalogShareGen === shareGen
+        catalogShareGen = 0
         rememberFetchedCatalog(cid)
         largestCatalog = Math.max(largestCatalog, catalogCount)
         saved.catalog = cid
@@ -4790,8 +4821,8 @@ Item {
         unannounced = cid
         announcePending = true
         announce(true)
-        if (sharing) {
-            var title = draft.title
+        if (forThisShare) {
+            var title = draft ? draft.title : ""
             endShare()
             shared(title, deliveryState === "running")
         }
@@ -4814,11 +4845,15 @@ Item {
         catalogSession = ""
         catalogGen++
         catalogChunkGen = 0
+        var forThisShare = sharing && catalogShareGen > 0 && catalogShareGen === shareGen
+        var retryForShare = !forThisShare && sharing && sharePublishGen > 0 && sharePublishGen === shareGen
+        var retryAllow = catalogStaleAllowEmpty
+        catalogShareGen = 0
         catalogStale = false
         catalogStaleAllowEmpty = false
         catalogWatch.stop()
         catalogChunkWatch.stop()
-        if (sharing) {
+        if (forThisShare) {
             if (timedOut || Catalog.isTimeoutError(why)) {
                 failShare("Logos Storage did not answer. Try again.")
             } else {
@@ -4826,6 +4861,9 @@ Item {
                 endShare()
                 shared(title, false)
             }
+        } else if (retryForShare) {
+            publishCatalog(retryAllow)
+            return
         }
         var stopCb = _stopPublishDone
         _stopPublishDone = null

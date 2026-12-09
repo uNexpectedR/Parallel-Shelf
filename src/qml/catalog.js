@@ -408,6 +408,16 @@ function takeWork(map, order, work, keepSource) {
     if (existing) {
         if (addedAt > 0 && (!existing.addedAt || addedAt < existing.addedAt))
             existing.addedAt = addedAt
+        if (keepSource) {
+            var exSource = safeSource(work.source)
+            if (exSource && !existing.source) existing.source = exSource
+            var exHold = safeSource(work.holdPath)
+            if (exHold && !existing.holdPath) existing.holdPath = exHold
+            if (work.mine || exSource || exHold) {
+                existing.mine = true
+                delete existing.kept
+            }
+        }
         return
     }
     if (order.length >= WORKS_MAX) return
@@ -440,20 +450,23 @@ function takeWork(map, order, work, keepSource) {
 
 // Union of two shelves. A work that is already listed keeps its first entry,
 // so a later catalog cannot rewrite or point an existing title somewhere else.
-// Once the shelf is full nothing new is taken, so it cannot push works off.
+// Local ownership (`mine`, `source`, `holdPath`) on `works` is never cleared by
+// merging incoming catalogs (when `extra` is null and `keepSource` is false,
+// `merge(raw, null, false)` acts as a sanitizer for untrusted catalog JSON).
 function merge(works, extra, keepSource) {
     var map = {}
     var order = []
     var i
-    var keepFirst = keepSource === undefined ? true : !!keepSource
+    var hasExtra = extra !== null && extra !== undefined
+    var keepFirst = (keepSource === undefined || hasExtra) ? true : !!keepSource
     if (works) {
         for (i = 0; i < works.length; i++) takeWork(map, order, works[i], keepFirst)
     }
-    if (extra) {
+    if (hasExtra) {
         if (extra.length !== undefined) {
             for (i = 0; i < extra.length; i++) takeWork(map, order, extra[i], !!keepSource)
         } else {
-            takeWork(map, order, extra, keepFirst)
+            takeWork(map, order, extra, keepSource === undefined ? true : !!keepSource)
         }
     }
     var next = []
@@ -1644,6 +1657,18 @@ function addWithdrawn(raw, cid) {
     if (list.length > WITHDRAWN_MAX)
         list = list.slice(list.length - WITHDRAWN_MAX)
     return JSON.stringify(list)
+}
+
+function removeWithdrawn(raw, cid) {
+    var key = cleanText(cid, 200)
+    var list = readWithdrawn(raw)
+    if (!key) return JSON.stringify(list)
+    var out = []
+    var i
+    for (i = 0; i < list.length; i++) {
+        if (list[i] !== key) out.push(list[i])
+    }
+    return JSON.stringify(out)
 }
 
 function isWithdrawn(rawOrList, cid) {

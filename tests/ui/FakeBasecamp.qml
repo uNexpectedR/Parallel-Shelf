@@ -53,6 +53,8 @@ Item {
     property var heldRenderSteps: []
     property string renderPageError: ""             // force renderPage error reply
     property bool hangUploadDone: false             // uploadUrl opens session, storageUploadDone never arrives
+    property bool holdUploadDone: false             // hold storageUploadDone until flushUploadDone()
+    property var heldUploadDoneSteps: []
     property bool hangCatalogInit: false            // catalog uploadInit never replies
     property bool hangRemoveDone: false             // remove() never emits storageRemoveDone
     property bool failRemoveDone: false             // remove() emits storageRemoveDone { success: false }
@@ -162,6 +164,18 @@ Item {
             fake.watchers[key] = list.concat([cb])
         }
         return true
+    }
+
+    function flushUploadDone(count) {
+        if (count === undefined || count <= 0 || count >= heldUploadDoneSteps.length) {
+            var all = heldUploadDoneSteps
+            heldUploadDoneSteps = []
+            pending = pending.concat(all)
+            return
+        }
+        var take = heldUploadDoneSteps.slice(0, count)
+        heldUploadDoneSteps = heldUploadDoneSteps.slice(count)
+        pending = pending.concat(take)
     }
 
     function flushRenderPage() {
@@ -707,10 +721,14 @@ Item {
         // Muster waits on storageUploadDone for the CID. Real Storage always
         // emits it, even when Basecamp drops progress events.
         if (!fake.hangUploadDone) {
-            events.push(function () {
+            var doneStep = function () {
                 if (cancelled[session]) return
                 storageEvent("storageUploadDone", { success: true, sessionId: session, cid: cid })
-            })
+            }
+            if (fake.holdUploadDone)
+                heldUploadDoneSteps = heldUploadDoneSteps.concat([doneStep])
+            else
+                events.push(doneStep)
         }
         return ok(session)
     }

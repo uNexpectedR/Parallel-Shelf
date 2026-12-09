@@ -440,7 +440,8 @@ Item {
 
     function refresh() {
         var visibleWorks = library.displayWorks(Catalog.filterWithdrawn(library.works, library.savedWithdrawn))
-        var mine = []
+        var ownMine = []
+        var keptMine = []
         var others = []
         var i
         for (i = 0; i < visibleWorks.length; i++) {
@@ -448,19 +449,29 @@ Item {
             if (!Catalog.matches(w, query))
                 continue
             if (root.isOwn(w)) {
-                mine.push(w)
+                if (w.kept) {
+                    var ownCopy = {}
+                    var ok
+                    for (ok in w) ownCopy[ok] = w[ok]
+                    delete ownCopy.kept
+                    ownMine.push(ownCopy)
+                } else {
+                    ownMine.push(w)
+                }
             } else if (root.isKept(w)) {
                 var keptCopy = {}
                 var k
                 for (k in w) keptCopy[k] = w[k]
                 keptCopy.kept = true
-                mine.push(keptCopy)
+                keptMine.push(keptCopy)
             } else {
                 others.push(w)
             }
         }
-        // A book you shared or kept that also comes back from the catalog
-        // history stands on Your Shelf only.
+        // Own books always win over kept books for the same CID, and a book
+        // you shared or kept that also comes back from catalog history stands
+        // on Your Shelf only.
+        var mine = ownMine.concat(keptMine)
         var mineCids = {}
         for (i = 0; i < mine.length; i++)
             if (mine[i] && mine[i].cid) mineCids[String(mine[i].cid)] = true
@@ -865,7 +876,7 @@ Item {
             : work
         if (library && typeof library.displayWork === "function")
             target = library.displayWork(target) || target
-        if (!target || !target.cid || root.isKept(target)) return
+        if (!target || !target.cid || (!root.isOwn(target) && root.isKept(target))) return
         editingWork = target
         editDialog.openFor(target)
     }
@@ -990,6 +1001,14 @@ Item {
         files: disk
 
         onWorksChanged: root.refresh()
+
+        onShelfOwnedChanged: {
+            root.refresh()
+            if (root.reading && root.reading.cid)
+                root.reading = library.displayWork(library.filledWork(root.reading) || root.reading)
+            if (root.listening && root.listening.cid)
+                root.listening = library.displayWork(library.filledWork(root.listening) || root.listening)
+        }
 
         onOverridesRevChanged: {
             root.refresh()
@@ -1587,8 +1606,8 @@ Item {
         textChapters: (root.readingEpubInfo && root.readingEpubInfo.chapters) ? root.readingEpubInfo.chapters : []
         textChapter: root.readingChapter
         textFontSize: root.textFontSize
-        isKept: (library.keptRev >= 0) && root.reading !== null && root.isKept(root.reading)
-        canEdit: (library.keptRev >= 0) && root.reading !== null && !root.isKept(root.reading)
+        isKept: (library.keptRev >= 0) && root.reading !== null && !root.isOwn(root.reading) && root.isKept(root.reading)
+        canEdit: (library.keptRev >= 0) && root.reading !== null && (root.isOwn(root.reading) || !root.isKept(root.reading))
         canStopSharing: root.reading !== null && root.isOwn(root.reading)
         canRetry: root.readingFailed
         stoppingShare: library.stoppingShare

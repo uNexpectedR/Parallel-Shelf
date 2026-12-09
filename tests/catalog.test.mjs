@@ -1338,3 +1338,72 @@ test("catalogPointer puts own shared works first, F9 kept works second, then oth
   const errObj = { messageHash: "0xabc", kind: "NotPropagated", error: "not propagated" }
   same(c.eventPayload(errObj), errObj)
 })
+
+test("merge keeps mine:true across incoming catalogs with the same CID and promotes trusted local shares", () => {
+  const own = {
+    id: "own-1",
+    title: "Farewell to Westphalia Foss Edition",
+    author: "Jarrad Hope and Peter Ludlow",
+    filename: "farewell-to-westphalia-foss-edition.pdf",
+    cid: "zDvSameFarewell",
+    size: 2276462,
+    addedAt: 200,
+    mine: true,
+  }
+  const remoteSameCid = {
+    id: "remote-1",
+    title: "Farewell to Westphalia Foss Edition",
+    author: "Someone Else",
+    filename: "farewell-to-westphalia-foss-edition.pdf",
+    cid: "zDvSameFarewell",
+    size: 2276462,
+    addedAt: 100,
+  }
+  const remoteOther = {
+    id: "remote-2",
+    title: "Farewell to Westphalia Foss Edition",
+    author: "Another Copy",
+    filename: "farewell-to-westphalia-foss-edition.pdf",
+    cid: "zDvOtherFarewell",
+    size: 2276462,
+    addedAt: 150,
+  }
+
+  // Merging remote catalogs into local shelf never clears mine:true (default or explicit false).
+  const mergedDefault = c.merge([own], [remoteSameCid, remoteOther])
+  assert.equal(mergedDefault.length, 2)
+  const ownAfterDefault = mergedDefault.find((w) => w.cid === "zDvSameFarewell")
+  assert.equal(ownAfterDefault.mine, true)
+  assert.equal(ownAfterDefault.addedAt, 100)
+  assert.equal(mergedDefault.find((w) => w.cid === "zDvOtherFarewell").mine, undefined)
+
+  const mergedExplicitFalse = c.merge([own], [remoteSameCid, remoteOther], false)
+  assert.equal(mergedExplicitFalse.find((w) => w.cid === "zDvSameFarewell").mine, true)
+  assert.equal(mergedExplicitFalse.find((w) => w.cid === "zDvOtherFarewell").mine, undefined)
+
+  // Remote catalog already on shelf + trusted local work with same CID upgrades to mine:true.
+  const promoted = c.merge([remoteSameCid, remoteOther], [own], true)
+  assert.equal(promoted.length, 2)
+  assert.equal(promoted.find((w) => w.cid === "zDvSameFarewell").mine, true)
+  assert.equal(promoted.find((w) => w.cid === "zDvOtherFarewell").mine, undefined)
+
+  // Untrusted remote catalog still cannot forge mine:true on another CID.
+  const forged = { ...remoteOther, mine: true, source: "/etc/passwd" }
+  const safe = c.merge([own], [forged])
+  const otherEntry = safe.find((w) => w.cid === "zDvOtherFarewell")
+  assert.equal(otherEntry.mine, undefined)
+  assert.equal(otherEntry.source, undefined)
+
+  // keepShare upgrades an existing remote/kept entry with the same CID to mine:true without kept.
+  const existingKept = { ...remoteSameCid, kept: true }
+  const afterShare = c.keepShare([existingKept, remoteOther], own)
+  const sharedEntry = afterShare.find((w) => w.cid === "zDvSameFarewell")
+  assert.equal(sharedEntry.mine, true)
+  assert.equal(sharedEntry.kept, undefined)
+
+  // removeWithdrawn un-hides a CID if the user re-shares it later.
+  const w1 = c.addWithdrawn("", "zDvSameFarewell")
+  assert.equal(c.isWithdrawn(w1, "zDvSameFarewell"), true)
+  const w2 = c.removeWithdrawn(w1, "zDvSameFarewell")
+  assert.equal(c.isWithdrawn(w2, "zDvSameFarewell"), false)
+})

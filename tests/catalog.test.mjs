@@ -810,6 +810,12 @@ test("font size clamping, reading position persistence, and PDF page/block mappi
   same(c.positionFor(raw, "zDvBook"), { chapter: 1, block: 7, part: 2 })
   raw = c.savePosition(raw, "zDvBook", 1, 7, 4000, 0)
   same(c.positionFor(raw, "zDvBook"), { chapter: 1, block: 7 })
+  raw = c.savePosition(raw, "zDvBook", 1, 7, 5000, 2, 4, 560)
+  same(c.positionFor(raw, "zDvBook"), { chapter: 1, block: 7, part: 2, screen: 4, width: 560 })
+  raw = c.savePosition(raw, "zDvBook", 0, 0, 6000, 0, 0, 330)
+  same(c.positionFor(raw, "zDvBook"), { chapter: 0, block: 0, screen: 0, width: 330 })
+  raw = c.savePosition(raw, "zDvBook", 2, 3, 7000, 0, 5, 0)
+  same(c.positionFor(raw, "zDvBook"), { chapter: 2, block: 3 })
   assert.equal(c.positionFor("not-json", "zDvBook"), null)
 
   const pageBlocks = [0, 4, 9, 15]

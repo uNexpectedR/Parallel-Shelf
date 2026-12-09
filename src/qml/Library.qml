@@ -232,8 +232,8 @@ Item {
         return Catalog.positionFor(saved.readingPositions, cid)
     }
 
-    function saveReadingPosition(cid, chapter, block, part) {
-        saved.readingPositions = Catalog.savePosition(saved.readingPositions, cid, chapter, block, undefined, part)
+    function saveReadingPosition(cid, chapter, block, part, screen, width) {
+        saved.readingPositions = Catalog.savePosition(saved.readingPositions, cid, chapter, block, undefined, part, screen, width)
     }
 
     function forgetReadingPosition(cid) {

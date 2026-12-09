@@ -31,15 +31,47 @@ Item {
                                                               Math.round(fontSize * 34)))
     readonly property int pageHeight: Math.max(80, height - verticalPad * 2)
 
+    property int layoutWidth: Math.round(width)
+    readonly property bool layoutReady: _layoutReady
+    readonly property bool restoring: _restoreActive
+
     property int _pendingBlock: 0
     property int _pendingPart: 0
+    property int _pendingScreen: -1
+    property int _pendingWidth: 0
     property bool _pendingEnd: false
+    property bool _restoreActive: false
+    property bool _emitAfterRestore: false
+    property int _lastLayoutWidth: 0
     property bool _suppressPositionEmit: false
     property bool _layoutReady: false
 
     signal positionChanged(int blockIndex, int screenIndex, int screenCount, int blockPart)
     signal requestNextChapter()
     signal requestPrevChapter()
+
+    Timer {
+        id: restoreTimer
+        interval: 50
+        repeat: false
+        onTriggered: reader._finishRestore(true)
+    }
+
+    function _finishRestore(emitNow) {
+        restoreTimer.stop()
+        if (!reader._restoreActive)
+            return
+        reader._restoreActive = false
+        reader._pendingScreen = -1
+        reader._pendingWidth = 0
+        var shouldEmit = emitNow && reader._emitAfterRestore
+        reader._emitAfterRestore = false
+        if (shouldEmit && reader.screens.length > 0 && reader._layoutReady) {
+            reader._pendingBlock = reader.currentBlockIndex
+            reader._pendingPart = reader.currentBlockPart
+            reader.positionChanged(reader.currentBlockIndex, reader.screenIndex, reader.screens.length, reader.currentBlockPart)
+        }
+    }
 
     function styleFor(kind) {
         var fs = Math.max(12, Math.min(28, Number(reader.fontSize) || 17))
@@ -304,9 +336,16 @@ Item {
         return best
     }
 
-    function repaginate(keepBlock, goToEnd, keepPart) {
+    function repaginate(keepBlock, goToEnd, keepPart, keepScreen, keepWidth, suppressEmit) {
         var list = reader.blocks || []
         if (!list.length) {
+            restoreTimer.stop()
+            reader._restoreActive = false
+            reader._emitAfterRestore = false
+            reader._layoutReady = false
+            reader._pendingScreen = -1
+            reader._pendingWidth = 0
+            reader._lastLayoutWidth = 0
             reader._suppressPositionEmit = true
             reader.screens = []
             reader.screenIndex = 0
@@ -318,6 +357,10 @@ Item {
                 reader._pendingBlock = Math.max(0, Math.floor(Number(keepBlock) || 0))
             if (keepPart !== undefined && keepPart !== null)
                 reader._pendingPart = Math.max(0, Math.floor(Number(keepPart) || 0))
+            if (keepScreen !== undefined && keepScreen !== null && Number(keepScreen) >= 0)
+                reader._pendingScreen = Math.floor(Number(keepScreen))
+            if (keepWidth !== undefined && keepWidth !== null && Number(keepWidth) > 0)
+                reader._pendingWidth = Math.round(Number(keepWidth))
             if (goToEnd !== undefined)
                 reader._pendingEnd = !!goToEnd
             return
@@ -329,10 +372,18 @@ Item {
         var anchorPart = (keepPart !== undefined && keepPart !== null)
                          ? Math.max(0, Math.floor(Number(keepPart) || 0))
                          : (keepBlock !== undefined && keepBlock !== null ? 0 : reader.currentBlockPart)
+        var anchorScreen = (keepScreen !== undefined && keepScreen !== null && Number(keepScreen) >= 0)
+                           ? Math.floor(Number(keepScreen)) : -1
+        var anchorWidth = (keepWidth !== undefined && keepWidth !== null && Number(keepWidth) > 0)
+                          ? Math.round(Number(keepWidth)) : 0
         var wantEnd = goToEnd !== undefined ? !!goToEnd : reader._pendingEnd
-        reader._pendingEnd = false
-        reader._pendingBlock = anchor
-        reader._pendingPart = anchorPart
+        if (!suppressEmit) {
+            reader._pendingEnd = false
+            reader._pendingBlock = anchor
+            reader._pendingPart = anchorPart
+            reader._pendingScreen = -1
+            reader._pendingWidth = 0
+        }
 
         var maxH = reader.pageHeight
         var built = []
@@ -402,31 +453,56 @@ Item {
         }
         pushScreen()
 
-        var nextIdx = wantEnd
-            ? Math.max(0, built.length - 1)
-            : screenForBlock(built, anchor, anchorPart)
+        var curLayoutW = Math.round(reader.layoutWidth)
+        var nextIdx
+        if (wantEnd) {
+            nextIdx = Math.max(0, built.length - 1)
+        } else if (anchorScreen >= 0 && anchorWidth > 0 && curLayoutW === anchorWidth) {
+            nextIdx = Math.max(0, Math.min(built.length - 1, anchorScreen))
+        } else {
+            nextIdx = screenForBlock(built, anchor, anchorPart)
+        }
 
         reader._layoutReady = true
+        reader._lastLayoutWidth = curLayoutW
         reader._suppressPositionEmit = true
         reader.screens = built
         reader.screenIndex = nextIdx
         reader._suppressPositionEmit = false
+        if (suppressEmit) {
+            restoreTimer.restart()
+            return
+        }
         reader._pendingBlock = reader.currentBlockIndex
         reader._pendingPart = reader.currentBlockPart
         if (built.length > 0)
             reader.positionChanged(reader.currentBlockIndex, reader.screenIndex, built.length, reader.currentBlockPart)
     }
 
-    function setBlocks(newBlocks, targetBlock, goToEnd, targetPart) {
+    function setBlocks(newBlocks, targetBlock, goToEnd, targetPart, targetScreen, targetWidth) {
+        restoreTimer.stop()
+        var list = newBlocks || []
         reader._pendingBlock = Math.max(0, Math.floor(Number(targetBlock) || 0))
         reader._pendingPart = Math.max(0, Math.floor(Number(targetPart) || 0))
         reader._pendingEnd = !!goToEnd
-        reader.blocks = newBlocks || []
-        reader.repaginate(reader._pendingBlock, reader._pendingEnd, reader._pendingPart)
+        reader._pendingScreen = (targetScreen !== undefined && targetScreen !== null && Number(targetScreen) >= 0)
+                                ? Math.floor(Number(targetScreen)) : -1
+        reader._pendingWidth = (targetWidth !== undefined && targetWidth !== null && Number(targetWidth) > 0)
+                               ? Math.round(Number(targetWidth)) : 0
+        reader._restoreActive = list.length > 0
+        reader._emitAfterRestore = list.length > 0
+        reader.blocks = list
+        if (!list.length) {
+            reader.repaginate(0, false, 0, -1, 0, true)
+            return
+        }
+        reader.repaginate(reader._pendingBlock, reader._pendingEnd, reader._pendingPart,
+                          reader._pendingScreen, reader._pendingWidth, true)
     }
 
     function goToScreen(index) {
         if (!reader.screens.length) return false
+        reader._finishRestore(false)
         var target = Math.max(0, Math.min(reader.screens.length - 1, Math.floor(Number(index) || 0)))
         if (target === reader.screenIndex) return false
         reader.screenIndex = target
@@ -434,6 +510,7 @@ Item {
     }
 
     function goToBlock(blockIdx, part) {
+        reader._finishRestore(false)
         reader._pendingBlock = Math.max(0, Math.floor(Number(blockIdx) || 0))
         reader._pendingPart = Math.max(0, Math.floor(Number(part) || 0))
         reader._pendingEnd = false
@@ -454,6 +531,7 @@ Item {
 
     function nextScreen() {
         if (!reader.screens.length) return false
+        reader._finishRestore(false)
         if (reader.screenIndex < reader.screens.length - 1) {
             reader.screenIndex = reader.screenIndex + 1
             return true
@@ -467,6 +545,7 @@ Item {
 
     function prevScreen() {
         if (!reader.screens.length) return false
+        reader._finishRestore(false)
         if (reader.screenIndex > 0) {
             reader.screenIndex = reader.screenIndex - 1
             return true
@@ -480,6 +559,7 @@ Item {
 
     function firstScreen() {
         if (!reader.screens.length) return false
+        reader._finishRestore(false)
         if (reader.screenIndex === 0) return false
         reader.screenIndex = 0
         return true
@@ -487,6 +567,7 @@ Item {
 
     function lastScreen() {
         if (!reader.screens.length) return false
+        reader._finishRestore(false)
         var last = reader.screens.length - 1
         if (reader.screenIndex === last) return false
         reader.screenIndex = last
@@ -502,18 +583,37 @@ Item {
     }
 
     onFontSizeChanged: {
+        reader._finishRestore(false)
         if (reader.blocks && reader.blocks.length)
             reader.repaginate(reader.currentBlockIndex, false, reader.currentBlockPart)
     }
 
     onWidthChanged: {
-        if (reader.blocks && reader.blocks.length)
-            reader.repaginate(reader.currentBlockIndex, reader._pendingEnd, reader.currentBlockPart)
+        if (reader.blocks && reader.blocks.length) {
+            if (reader._restoreActive)
+                reader.repaginate(reader._pendingBlock, reader._pendingEnd, reader._pendingPart,
+                                  reader._pendingScreen, reader._pendingWidth, true)
+            else
+                reader.repaginate(reader.currentBlockIndex, reader._pendingEnd, reader.currentBlockPart)
+        }
     }
 
     onHeightChanged: {
-        if (reader.blocks && reader.blocks.length)
-            reader.repaginate(reader.currentBlockIndex, reader._pendingEnd, reader.currentBlockPart)
+        if (reader.blocks && reader.blocks.length) {
+            if (reader._restoreActive)
+                reader.repaginate(reader._pendingBlock, reader._pendingEnd, reader._pendingPart,
+                                  reader._pendingScreen, reader._pendingWidth, true)
+            else
+                reader.repaginate(reader.currentBlockIndex, reader._pendingEnd, reader.currentBlockPart)
+        }
+    }
+
+    onLayoutWidthChanged: {
+        if (reader._restoreActive && reader.blocks && reader.blocks.length
+                && Math.round(reader.layoutWidth) !== reader._lastLayoutWidth) {
+            reader.repaginate(reader._pendingBlock, reader._pendingEnd, reader._pendingPart,
+                              reader._pendingScreen, reader._pendingWidth, true)
+        }
     }
 
     // Hidden measurement probe using the exact StyledText layout engine.

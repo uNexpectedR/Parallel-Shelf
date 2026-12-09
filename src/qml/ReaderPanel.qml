@@ -55,7 +55,7 @@ Rectangle {
     signal textModeToggled(bool enabled)
     signal fontSizeChangeRequested(int newSize)
     signal chapterRequested(int chapterIndex, bool goToEnd)
-    signal textPositionChanged(int chapterIndex, int blockIndex, int blockPart)
+    signal textPositionChanged(int chapterIndex, int blockIndex, int blockPart, int screenIndex, int layoutWidth)
     signal editRequested(var work)
     signal downloadRequested(var work)
     signal stopSharingRequested(var work)
@@ -125,9 +125,9 @@ Rectangle {
             panel.forceActiveFocus()
     }
 
-    function setTextBlocks(blocks, targetBlock, goToEnd, targetPart) {
+    function setTextBlocks(blocks, targetBlock, goToEnd, targetPart, targetScreen, targetWidth) {
         panel.resetWheelState()
-        textReader.setBlocks(blocks || [], targetBlock || 0, !!goToEnd, targetPart || 0)
+        textReader.setBlocks(blocks || [], targetBlock || 0, !!goToEnd, targetPart || 0, targetScreen, targetWidth)
         if (panel.inTextReader)
             jump.text = textReader.screenCount ? String(textReader.screenIndex + 1) : ""
     }
@@ -138,6 +138,14 @@ Rectangle {
 
     function currentTextPart() {
         return textReader.currentBlockPart
+    }
+
+    function currentTextScreen() {
+        return textReader.screenIndex
+    }
+
+    function currentLayoutWidth() {
+        return Math.round(panel.width)
     }
 
     function decreaseFontSize() {
@@ -1032,12 +1040,28 @@ Rectangle {
             anchors.fill: parent
             pal: panel.pal
             fontSize: panel.textFontSize
+            layoutWidth: Math.round(panel.width)
             hasPrevChapter: panel.showingEpub && panel.textChapter > 0
             hasNextChapter: panel.showingEpub && panel.textChapter + 1 < panel.textChapters.length
+            onScreenIndexChanged: {
+                if (panel.inTextReader)
+                    jump.text = textReader.screenCount > 0 ? String(textReader.screenIndex + 1) : ""
+            }
+            onScreenCountChanged: {
+                if (panel.inTextReader)
+                    jump.text = textReader.screenCount > 0 ? String(textReader.screenIndex + 1) : ""
+            }
             onPositionChanged: function (blockIndex, screenIndex, screenCount, blockPart) {
                 if (panel.inTextReader) {
                     jump.text = screenCount > 0 ? String(screenIndex + 1) : ""
-                    panel.textPositionChanged(panel.showingEpub ? panel.textChapter : 0, blockIndex, blockPart || 0)
+                    if (panel.visible && textReader.layoutReady)
+                        panel.textPositionChanged(
+                            panel.showingEpub ? panel.textChapter : 0,
+                            blockIndex,
+                            blockPart || 0,
+                            screenIndex,
+                            Math.round(panel.width)
+                        )
                 }
             }
             onRequestNextChapter: {

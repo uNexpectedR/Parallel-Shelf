@@ -1311,6 +1311,11 @@ function readPositions(raw) {
         var at = Math.max(0, Math.floor(Number(rec.updatedAt) || 0))
         var entry = { chapter: ch, block: blk, updatedAt: at }
         if (part > 0) entry.part = part
+        var w = Math.max(0, Math.round(Number(rec.width) || 0))
+        if (w > 0 && rec.screen !== undefined && rec.screen !== null && Number(rec.screen) >= 0) {
+            entry.screen = Math.max(0, Math.floor(Number(rec.screen) || 0))
+            entry.width = w
+        }
         out[cid] = entry
     }
     return out
@@ -1323,10 +1328,14 @@ function positionFor(raw, cid) {
     if (!Object.prototype.hasOwnProperty.call(map, key)) return null
     var pos = { chapter: map[key].chapter, block: map[key].block }
     if (map[key].part > 0) pos.part = map[key].part
+    if (map[key].width > 0 && map[key].screen !== undefined) {
+        pos.screen = map[key].screen
+        pos.width = map[key].width
+    }
     return pos
 }
 
-function savePosition(raw, cid, chapter, block, nowMs, part) {
+function savePosition(raw, cid, chapter, block, nowMs, part, screen, width) {
     var key = cleanText(cid, 200)
     var map = readPositions(raw)
     if (!key) return JSON.stringify(map)
@@ -1336,6 +1345,11 @@ function savePosition(raw, cid, chapter, block, nowMs, part) {
     var ts = (nowMs !== undefined && nowMs !== null) ? Math.floor(Number(nowMs) || 0) : Date.now()
     var rec = { chapter: ch, block: blk, updatedAt: ts }
     if (p > 0) rec.part = p
+    var w = (width !== undefined && width !== null) ? Math.max(0, Math.round(Number(width) || 0)) : 0
+    if (w > 0 && screen !== undefined && screen !== null && Number(screen) >= 0) {
+        rec.screen = Math.max(0, Math.floor(Number(screen) || 0))
+        rec.width = w
+    }
     map[key] = rec
     var keys = Object.keys(map)
     if (keys.length > POSITIONS_MAX) {

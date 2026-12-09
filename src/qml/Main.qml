@@ -52,6 +52,7 @@ Item {
     // PDF/text page memory: false while pages load, so the reader's reset
     // to page 0 never overwrites the saved page.
     property bool readingPosReady: false
+    property bool closingReader: false
     property var pdfTextCache: ({})
     property int pdfTextGen: 0
     property int textFontSize: 17
@@ -688,11 +689,14 @@ Item {
                 : 0
             var startBlock = savedPos ? Math.max(0, savedPos.block) : 0
             var startPart = savedPos ? Math.max(0, savedPos.part || 0) : 0
-            root.loadEpubChapter(work, startChapter, startBlock, false, startPart)
+            var startScreen = (savedPos && savedPos.screen !== undefined && savedPos.width > 0)
+                ? Math.max(0, savedPos.screen) : -1
+            var startWidth = (savedPos && savedPos.width > 0) ? savedPos.width : 0
+            root.loadEpubChapter(work, startChapter, startBlock, false, startPart, startScreen, startWidth)
         })
     }
 
-    function loadEpubChapter(work, chapterIdx, targetBlock, goToEnd, targetPart) {
+    function loadEpubChapter(work, chapterIdx, targetBlock, goToEnd, targetPart, targetScreen, targetWidth) {
         if (!work || !root.isOpen(root.reading, work) || !root.readingEpubInfo) return
         var chapters = root.readingEpubInfo.chapters || []
         if (chapterIdx < 0 || chapterIdx >= chapters.length) return
@@ -701,7 +705,7 @@ Item {
         var cached = root.readingChapterCache[chapterIdx]
         if (cached && cached.length) {
             root.readingNote = ""
-            reader.setTextBlocks(cached, targetBlock || 0, !!goToEnd, targetPart || 0)
+            reader.setTextBlocks(cached, targetBlock || 0, !!goToEnd, targetPart || 0, targetScreen, targetWidth)
             return
         }
         root.readingNote = "Loading chapter…"
@@ -716,7 +720,7 @@ Item {
             nextCache[chapterIdx] = ch.blocks
             root.readingChapterCache = nextCache
             root.readingNote = ""
-            reader.setTextBlocks(ch.blocks, targetBlock || 0, !!goToEnd, targetPart || 0)
+            reader.setTextBlocks(ch.blocks, targetBlock || 0, !!goToEnd, targetPart || 0, targetScreen, targetWidth)
         })
     }
 
@@ -879,29 +883,42 @@ Item {
     }
 
     function closeReader() {
-        if (reading && reading.cid && readingEpub && reader && reader.textReader.screenCount > 0)
-            library.saveReadingPosition(reading.cid, readingChapter, reader.currentTextBlock())
+        if (reading && reading.cid && readingEpub && reader
+                && reader.textReader.screenCount > 0
+                && reader.textReader.layoutReady
+                && !(reader.textReader.restoring && reader.textReader._pendingScreen >= 0)) {
+            library.saveReadingPosition(
+                reading.cid,
+                readingChapter,
+                reader.currentTextBlock(),
+                reader.currentTextPart(),
+                reader.currentTextScreen(),
+                reader.currentLayoutWidth()
+            )
+        }
+        root.closingReader = true
         paintWatch.stop()
         paintWait.stop()
         paintGen++
         paintFailed = false
         epubLoadGen++
         pdfTextGen++
-        reader.fullScreen = false
-        reader.chaptersOpen = false
-        reader.setTextBlocks([], 0, false)
         reading = null
+        readingEpub = false
         readingPages = []
         readingPdf = ""
         root.clearReaderPdfUrl()
         readingPath = ""
         readingNote = ""
-        readingEpub = false
         readingEpubInfo = null
         readingChapter = 0
         readingChapterCache = ({})
         readingTextMode = false
         pdfTextCache = ({})
+        reader.fullScreen = false
+        reader.chaptersOpen = false
+        reader.setTextBlocks([], 0, false)
+        root.closingReader = false
         root.forceActiveFocus()
     }
 
@@ -1567,9 +1584,11 @@ Item {
             if (root.reading && root.readingEpub)
                 root.loadEpubChapter(root.reading, chapterIndex, 0, goToEnd)
         }
-        onTextPositionChanged: function (chapterIndex, blockIndex, blockPart) {
+        onTextPositionChanged: function (chapterIndex, blockIndex, blockPart, screenIndex, layoutWidth) {
+            if (root.closingReader)
+                return
             if (root.reading && root.reading.cid && root.readingEpub) {
-                library.saveReadingPosition(root.reading.cid, chapterIndex, blockIndex, blockPart)
+                library.saveReadingPosition(root.reading.cid, chapterIndex, blockIndex, blockPart, screenIndex, layoutWidth)
             } else if (root.reading && root.readingTextMode && Catalog.isPdf(root.readingPdf)) {
                 var cachedText = root.pdfTextCache && root.pdfTextCache[root.reading.cid]
                 if (cachedText && cachedText.pageBlocks && cachedText.pageBlocks.length)

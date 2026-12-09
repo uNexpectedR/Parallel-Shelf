@@ -441,7 +441,8 @@ Item {
                     done({ ok: true, value: r.value, error: "" })
                     return
                 }
-                if (labeled.indexOf("No hold") >= 0 || labeled.indexOf("No source") >= 0) {
+                if (labeled.indexOf("No hold") >= 0 || labeled.indexOf("No source") >= 0
+                        || labeled.indexOf("No local copy") >= 0) {
                     done(r)
                     return
                 }

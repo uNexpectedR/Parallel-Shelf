@@ -348,6 +348,21 @@ int main(int argc, char **argv)
     }
 
     qunsetenv("PARALLEL_SHELF_NO_PDFTOPPM");
+
+    // Unknown CID (no cached PNG and no local PDF) reports "No local copy of this book."
+    {
+        const QString noCid = QStringLiteral("zDvNoSuchBook-%1").arg(QCoreApplication::applicationPid());
+        QString noLocalErr;
+        const QString noLocalUrl = parallelShelfRenderPageDataUrl(noCid, 0, 800, &noLocalErr);
+        if (!noLocalUrl.isEmpty() || noLocalErr != QLatin1String("No local copy of this book.")) {
+            std::fprintf(stderr, "NOLOCAL_FAIL url=%s err=%s\n",
+                         qPrintable(noLocalUrl.left(80)), qPrintable(noLocalErr));
+            QFile::remove(path);
+            return 1;
+        }
+        std::printf("NOLOCAL_OK err=%s\n", qPrintable(noLocalErr));
+    }
+
     QFile::remove(path);
     return 0;
 }

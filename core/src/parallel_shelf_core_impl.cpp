@@ -298,6 +298,9 @@ std::string ParallelShelfCoreImpl::renderPage(const std::string& cid, int64_t pa
             || !path.endsWith(QLatin1String(".png"))
             || !parallelShelfAllowDiskRead(path)
             || parallelShelfFileSize(path) < 32) {
+        if (parallelShelfPdfForCid(qcid.trimmed()).isEmpty())
+            return reply(false, QJsonValue(),
+                         QStringLiteral("No local copy of this book."));
         if (parallelShelfPdftoppmBin().isEmpty())
             return reply(false, QJsonValue(),
                          QStringLiteral("pdftoppm is missing from this install."));
@@ -316,6 +319,9 @@ std::string ParallelShelfCoreImpl::renderPageDataUrl(const std::string& cid, int
     if (dataUrl.isEmpty() || !dataUrl.startsWith(QLatin1String("data:image/png;base64,"))) {
         if (!err.isEmpty())
             return reply(false, QJsonValue(), err);
+        if (parallelShelfPdfForCid(qcid.trimmed()).isEmpty())
+            return reply(false, QJsonValue(),
+                         QStringLiteral("No local copy of this book."));
         if (parallelShelfPdftoppmBin().isEmpty())
             return reply(false, QJsonValue(),
                          QStringLiteral("pdftoppm is missing from this install."));

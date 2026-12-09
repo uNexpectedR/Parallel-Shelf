@@ -580,6 +580,8 @@ Item {
                 root.paintFailed = true
                 if (msg.indexOf("Could not draw") === 0)
                     root.readingNote = msg
+                else if (msg.indexOf("No local copy") >= 0)
+                    root.readingNote = "Could not draw this page."
                 else if (msg)
                     root.readingNote = "Could not draw this page. " + msg
                 else
@@ -614,6 +616,8 @@ Item {
             root.paintFailed = true
             if (msg.indexOf("Could not draw") === 0)
                 root.readingNote = msg
+            else if (msg.indexOf("No local copy") >= 0)
+                root.readingNote = "Could not draw this page."
             else if (msg)
                 root.readingNote = "Could not draw this page. " + msg
             else
@@ -632,6 +636,8 @@ Item {
             root.paintFailed = true
             if (msg.indexOf("Could not draw") === 0)
                 root.readingNote = msg
+            else if (msg.indexOf("No local copy") >= 0)
+                root.readingNote = "Could not draw this page."
             else
                 root.readingNote = "Could not draw this page. " + msg
         })

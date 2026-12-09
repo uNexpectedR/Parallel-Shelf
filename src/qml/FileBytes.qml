@@ -908,7 +908,8 @@ Item {
                 return
             }
             var err = r && r.error ? String(r.error) : "Could not draw this page."
-            console.log("parallel-shelf: renderPageDataUrl core fail " + err)
+            if (err.indexOf("No local copy") < 0)
+                console.log("parallel-shelf: renderPageDataUrl core fail " + err)
             settleEntry("", err)
         }
 

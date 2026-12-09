@@ -60,6 +60,7 @@ Rectangle {
     signal downloadRequested(var work)
     signal stopSharingRequested(var work)
     property bool fullScreen: false
+    readonly property bool narrow: panel.width < 480
     property real zoom: 1
     property bool zoomFit: true
 
@@ -472,8 +473,27 @@ Rectangle {
         })
     }
 
+    function rowNaturalWidth(container, spacing) {
+        if (!container)
+            return 0
+        var kids = container.children
+        var total = 0
+        var count = 0
+        var i
+        for (i = 0; i < kids.length; i++) {
+            var c = kids[i]
+            if (!c || !c.visible)
+                continue
+            total += c.implicitWidth
+            count++
+        }
+        if (count > 1)
+            total += spacing * (count - 1)
+        return count > 0 ? total + 0.25 : 0
+    }
+
     width: panel.fullScreen && parent ? parent.width : Math.min(parent ? parent.width - 32 : 720, 720)
-    height: panel.fullScreen && parent ? parent.height : Math.min(parent ? parent.height - 32 : 620, 620)
+    height: panel.fullScreen && parent ? parent.height : Math.min(parent ? parent.height - 32 : 620, panel.narrow ? 1000 : 620)
     radius: panel.fullScreen ? 0 : 10
     color: pal.white
     border.color: pal.line
@@ -484,11 +504,13 @@ Rectangle {
         onWheel: function (wheel) { wheel.accepted = true }
     }
 
-    Row {
+    Flow {
         id: tools
-        anchors.top: parent.top
+        width: panel.narrow ? panel.width - 36 : panel.rowNaturalWidth(tools, 8)
         anchors.right: parent.right
-        anchors.margins: 18
+        anchors.rightMargin: 18
+        anchors.top: panel.narrow ? heading.bottom : parent.top
+        anchors.topMargin: panel.narrow ? 10 : 18
         spacing: 8
 
         ShelfButton {
@@ -592,7 +614,7 @@ Rectangle {
         id: heading
         anchors.top: parent.top
         anchors.left: parent.left
-        anchors.right: tools.left
+        anchors.right: panel.narrow ? parent.right : tools.left
         anchors.margins: 22
         spacing: 2
 
@@ -619,33 +641,41 @@ Rectangle {
             text: panel.work ? panel.work.author : ""
         }
 
-        Row {
+        Flow {
+            id: actionsRow
             spacing: 8
             visible: panel.work !== null
             topPadding: 4
+            width: panel.narrow ? heading.width : panel.rowNaturalWidth(actionsRow, 8)
 
-            Rectangle {
+            Item {
                 id: readerLezMark
                 objectName: "readerLezMark"
                 visible: !!(panel.work && panel.work.chain)
-                anchors.verticalCenter: readerEditBtn.verticalCenter
-                width: readerLezText.implicitWidth + 12
-                height: 22
-                radius: 4
-                color: panel.pal.paperDeep
-                border.width: 1
-                border.color: panel.pal.teal
+                implicitWidth: readerLezText.implicitWidth + 12
+                width: implicitWidth
+                height: 44
 
-                Text {
-                    id: readerLezText
-                    objectName: "readerLezMarkText"
-                    anchors.centerIn: parent
-                    text: "on LEZ"
-                    textFormat: Text.PlainText
-                    color: panel.pal.tealDeep
-                    font.pixelSize: 11
-                    font.family: "Avenir Next"
-                    font.bold: true
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width
+                    height: 22
+                    radius: 4
+                    color: panel.pal.paperDeep
+                    border.width: 1
+                    border.color: panel.pal.teal
+
+                    Text {
+                        id: readerLezText
+                        objectName: "readerLezMarkText"
+                        anchors.centerIn: parent
+                        text: "on LEZ"
+                        textFormat: Text.PlainText
+                        color: panel.pal.tealDeep
+                        font.pixelSize: 11
+                        font.family: "Avenir Next"
+                        font.bold: true
+                    }
                 }
             }
 
@@ -707,7 +737,7 @@ Rectangle {
 
     Rectangle {
         id: rule
-        anchors.top: heading.bottom
+        anchors.top: panel.narrow ? tools.bottom : heading.bottom
         anchors.topMargin: 14
         anchors.left: parent.left
         anchors.right: parent.right
@@ -1165,12 +1195,16 @@ Rectangle {
         anchors.left: rule.left
         anchors.right: rule.right
         anchors.bottomMargin: 18
-        height: 38
+        height: panel.narrow ? 124 : 44
         visible: panel.hasActiveContent
 
         ShelfButton {
             id: prevBtn
             objectName: "prevButton"
+            anchors.left: parent.left
+            anchors.verticalCenter: panel.narrow ? undefined : parent.verticalCenter
+            anchors.top: panel.narrow ? parent.top : undefined
+            anchors.topMargin: panel.narrow ? 22 : 0
             pal: panel.pal
             text: "Previous"
             enabled: panel.canPrev()
@@ -1182,10 +1216,15 @@ Rectangle {
 
         Row {
             id: skipRow
-            anchors.centerIn: parent
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.horizontalCenterOffset: panel.narrow ? 0 : -(pageIndicator.implicitWidth + 8) / 2
+            anchors.verticalCenter: panel.narrow ? undefined : parent.verticalCenter
+            anchors.top: panel.narrow ? parent.top : undefined
+            anchors.topMargin: panel.narrow ? 76 : 0
             spacing: 8
 
             Text {
+                visible: !panel.narrow
                 anchors.verticalCenter: parent.verticalCenter
                 color: panel.pal.mute
                 font.pixelSize: 12
@@ -1195,6 +1234,7 @@ Rectangle {
             ShelfField {
                 id: jump
                 objectName: "pageJump"
+                anchors.verticalCenter: parent.verticalCenter
                 width: 56
                 height: 36
                 pal: panel.pal
@@ -1221,20 +1261,27 @@ Rectangle {
                     panel.focusReader()
                 }
             }
+        }
 
-            Text {
-                objectName: "pageIndicator"
-                anchors.verticalCenter: parent.verticalCenter
-                color: panel.pal.mute
-                font.pixelSize: 12
-                text: {
-                    if (panel.inTextReader) {
-                        if (panel.showingEpub && panel.textChapters.length > 1)
-                            return "Chapter " + (panel.textChapter + 1) + " · page " + (textReader.screenIndex + 1) + " of " + textReader.screenCount
-                        return "Page " + (textReader.screenIndex + 1) + " of " + textReader.screenCount
-                    }
-                    return "Page " + (panel.page + 1) + " of " + panel.pages.length
+        Text {
+            id: pageIndicator
+            objectName: "pageIndicator"
+            anchors.left: panel.narrow ? parent.left : skipRow.right
+            anchors.leftMargin: panel.narrow ? 0 : 8
+            anchors.right: panel.narrow ? parent.right : undefined
+            anchors.verticalCenter: panel.narrow ? undefined : parent.verticalCenter
+            anchors.top: panel.narrow ? parent.top : undefined
+            horizontalAlignment: panel.narrow ? Text.AlignHCenter : Text.AlignLeft
+            elide: panel.narrow ? Text.ElideRight : Text.ElideNone
+            color: panel.pal.mute
+            font.pixelSize: 12
+            text: {
+                if (panel.inTextReader) {
+                    if (panel.showingEpub && panel.textChapters.length > 1)
+                        return "Chapter " + (panel.textChapter + 1) + " · page " + (textReader.screenIndex + 1) + " of " + textReader.screenCount
+                    return "Page " + (textReader.screenIndex + 1) + " of " + textReader.screenCount
                 }
+                return "Page " + (panel.page + 1) + " of " + panel.pages.length
             }
         }
 
@@ -1242,6 +1289,9 @@ Rectangle {
             id: nextBtn
             objectName: "nextButton"
             anchors.right: parent.right
+            anchors.verticalCenter: panel.narrow ? undefined : parent.verticalCenter
+            anchors.top: panel.narrow ? parent.top : undefined
+            anchors.topMargin: panel.narrow ? 22 : 0
             pal: panel.pal
             text: "Next"
             enabled: panel.canNext()

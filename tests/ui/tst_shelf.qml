@@ -1315,7 +1315,7 @@ Item {
             tryVerify(function () { return savedPath.length > 0 }, 20000, "book view Download wrote the file")
             verify(savedPath.indexOf("/Downloads/Parallel Shelf/") >= 0)
             compare(Bytes.readFile(savedPath), body)
-            var note = findNamed(ana.shelf.readerPanel, "readerSaveNote")
+            var note = findChild(ana.shelf.readerPanel, "readerSaveNote")
             tryVerify(function () {
                 return note && note.visible && String(note.text).indexOf("Saved to Downloads/Parallel Shelf/") === 0
             }, 3000, "book view says where it was saved")

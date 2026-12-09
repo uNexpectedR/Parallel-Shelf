@@ -1095,6 +1095,10 @@ test("LNS resolve, fetch_cid_blob parsing, missing-module detection, and type ch
   assert.equal(missing.ok, false)
   assert.equal(missing.error, c.CHAIN_MODULES_MISSING)
 
+  const slowBlob = c.readCidBlob({ ok: false, value: null, error: "timeout" })
+  assert.equal(slowBlob.ok, false)
+  assert.equal(slowBlob.error, c.BROWSER_SLOW)
+
   const unreg = c.readNameResolve({ ok: true, value: "null", error: "" }, "ghost")
   assert.equal(unreg.ok, false)
   assert.match(unreg.error, /not registered/)

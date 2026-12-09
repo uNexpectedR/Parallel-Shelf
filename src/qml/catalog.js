@@ -32,7 +32,8 @@ var B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 // lez-chunk CIDv1 prefix: varint(1) || varint(0x300c01) || sha2-256 (0x12, 0x20)
 var LEZ_CHUNK_CID_PREFIX = [0x01, 0x81, 0x98, 0xc0, 0x01, 0x12, 0x20]
 var CHAIN_MODULES_MISSING = "Adding from a name or CID needs the Names and LNS Browser apps in Basecamp."
-var BROWSER_NOT_OPEN = "Reading from LEZ goes through the LNS Browser. Open the LNS Browser app once in Basecamp, then press Fetch again."
+var BROWSER_NOT_OPEN = "The LNS Browser did not answer. If it is closed, open the LNS Browser app once in Basecamp; if it is still starting, wait a moment. Then press Fetch again."
+var BROWSER_SLOW = "The LNS Browser did not answer in time. Press Fetch again."
 var NAMES_NOT_OPEN = "Looking up a name goes through Names Wallet. Open Names Wallet once in Basecamp, then press Fetch again."
 
 /// A call to an app module that is installed but not started never answers: Basecamp starts a module
@@ -1794,7 +1795,7 @@ function readCidBlob(result) {
         if (isModuleMissingError(err))
             return { ok: false, error: CHAIN_MODULES_MISSING }
         if (isNoAnswerError(err))
-            return { ok: false, error: BROWSER_NOT_OPEN }
+            return { ok: false, error: BROWSER_SLOW }
         return { ok: false, error: err || "Could not fetch from LEZ." }
     }
     var val = unwrapJson(result.value)

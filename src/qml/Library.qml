@@ -3556,15 +3556,34 @@ Item {
     }
 
     // Basecamp starts lns_browser_core only with the LNS Browser app; a call to it before then never
-    // answers. A quick config_get tells us within a few seconds instead of after the long fetch wait.
+    // answers, and a busy core during startup can also time out. Probe up to chainProbeAttempts times.
     property int chainProbeTimeoutMs: 6000
+    property int chainProbeAttempts: 3
     function probeBrowserCore(done) {
-        call("lns_browser_core", "config_get", [], function (r) {
-            var err = r && !r.ok ? String(r.error || "") : ""
-            if (Catalog.isNoAnswerError(err)) done(Catalog.BROWSER_NOT_OPEN)
-            else if (Catalog.isModuleMissingError(err)) done(Catalog.CHAIN_MODULES_MISSING)
-            else done("")
-        }, chainProbeTimeoutMs)
+        var gen = chainFetchGen
+        var maxAttempts = Math.max(1, Number(chainProbeAttempts) || 1)
+        function attempt(n) {
+            if (gen !== chainFetchGen || !fetchingChain) return
+            call("lns_browser_core", "config_get", [], function (r) {
+                if (gen !== chainFetchGen || !fetchingChain) return
+                var err = r && !r.ok ? String(r.error || "") : ""
+                if (Catalog.isModuleMissingError(err)) {
+                    done(Catalog.CHAIN_MODULES_MISSING)
+                    return
+                }
+                if (Catalog.isNoAnswerError(err)) {
+                    if (n < maxAttempts) {
+                        chainFetchStatus = "Waiting for the LNS Browser to answer…"
+                        attempt(n + 1)
+                    } else {
+                        done(Catalog.BROWSER_NOT_OPEN)
+                    }
+                    return
+                }
+                done("")
+            }, chainProbeTimeoutMs)
+        }
+        attempt(1)
     }
 
     function fetchLezForAdd(gen, lezCid, lnsName) {

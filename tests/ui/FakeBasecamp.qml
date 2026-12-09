@@ -24,6 +24,7 @@ Item {
     property bool hangDownloadToUrl: false          // downloadToUrl returns ok but never sends progress/done
     property bool holdChainCalls: false             // hold names.resolve / fetch_cid_blob until flushChainCalls()
     property bool lnsBrowserCoreNotStarted: false   // installed but its app not opened: calls never answer (as in Basecamp)
+    property int lnsBrowserCoreTimeouts: 0          // fail first N lns_browser_core calls with timeout after timeoutMs
     property var heldChainSteps: []
     readonly property string defaultPdfChainCid: "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
     readonly property string defaultEpubChainCid: Catalog.cidFromLezChunkHash("cb0d439ee71c4a14f18249759ad5bf1f753b201a298ccb0b10b53536bf5818b6")
@@ -189,8 +190,10 @@ Item {
 
     function callModuleAsync(module, method, args, callback, timeoutMs) {
         calls = calls.concat([{ module: module, method: method, args: args }])
-        if (module === "lns_browser_core" && fake.lnsBrowserCoreNotStarted) {
-            // Basecamp answers a call to a module that never started with "timeout" once the wait runs out.
+        if (module === "lns_browser_core" && (fake.lnsBrowserCoreNotStarted || fake.lnsBrowserCoreTimeouts > 0)) {
+            if (!fake.lnsBrowserCoreNotStarted && fake.lnsBrowserCoreTimeouts > 0)
+                fake.lnsBrowserCoreTimeouts--
+            // Basecamp answers a call to a module that never started (or is busy) with "timeout" once the wait runs out.
             var t = Qt.createQmlObject("import QtQuick; Timer { repeat: false }", fake)
             t.interval = timeoutMs > 0 ? timeoutMs : 30000
             t.triggered.connect(function () { callback(JSON.stringify(failed("timeout"))); t.destroy() })

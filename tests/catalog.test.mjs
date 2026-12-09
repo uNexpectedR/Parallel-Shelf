@@ -33,11 +33,17 @@ test("text is trimmed, flattened to one line and capped", () => {
 test("the file extension decides book or audiobook", () => {
   assert.equal(c.kindOf("notes.MD"), "book")
   assert.equal(c.kindOf("scan.pdf"), "book")
+  assert.equal(c.kindOf("novel.epub"), "book")
+  assert.equal(c.kindOf("NOVEL.EPUB"), "book")
   assert.equal(c.kindOf("talk.mp3"), "audiobook")
   assert.equal(c.kindOf("setup.exe"), "")
   assert.equal(c.kindOf("no-extension"), "")
   assert.equal(c.isText("a.txt"), true)
   assert.equal(c.isText("a.pdf"), false)
+  assert.equal(c.isText("a.epub"), false)
+  assert.equal(c.isEpub("novel.epub"), true)
+  assert.equal(c.isEpub("NOVEL.EPUB"), true)
+  assert.equal(c.isEpub("scan.pdf"), false)
 })
 
 test("a file address becomes an absolute path", () => {
@@ -395,6 +401,94 @@ test("a pointer is read from text or from base64", () => {
   assert.equal(c.readPointer('{"kind":"other","cid":"z"}'), "")
 })
 
+test("0.2.0 announcement carries inline entries, stays small, and is 0.1.x compatible", () => {
+  const localRiver = {
+    ...river,
+    title: "Књига о реци",
+    source: "/Users/me/Downloads/river.txt",
+    holdPath: "/Users/me/hold",
+    mine: true,
+  }
+  const msg = c.catalogPointer("zDvCatalog", [localRiver, night])
+  // Pure ASCII and strictly under Delivery's 150 KiB limit (capped at 32 KiB)
+  assert.match(msg, /^[\x00-\x7e]*$/)
+  assert.ok(msg.length <= c.DELIVERY_BYTES_MAX)
+  // No local paths or mine flags leak into Delivery messages
+  assert.equal(msg.indexOf("/Users/me"), -1)
+  assert.equal(msg.indexOf("source"), -1)
+  assert.equal(msg.indexOf("holdPath"), -1)
+  assert.equal(msg.indexOf("mine"), -1)
+  // 0.1.x readPointer still extracts the catalog CID
+  assert.equal(c.readPointer(msg), "zDvCatalog")
+  // 0.2.0 readAnnouncement extracts both CID and works (plain and base64)
+  const ann = c.readAnnouncement(msg)
+  assert.equal(ann.cid, "zDvCatalog")
+  assert.equal(ann.works.length, 2)
+  assert.equal(ann.works[0].title, "Књига о реци")
+  assert.equal(ann.works[1].title, "Night")
+  const annB64 = c.readAnnouncement(base64(msg))
+  assert.equal(annB64.cid, "zDvCatalog")
+  assert.equal(annB64.works.length, 2)
+  // 0.2.0 still accepts old 0.1.x pointer-only messages
+  const oldAnn = c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvOld" }))
+  assert.equal(oldAnn.cid, "zDvOld")
+  same(oldAnn.works, [])
+})
+
+test("0.2.0 announcement caps entries and byte size for Delivery limits", () => {
+  const many = []
+  for (let i = 0; i < 200; i++) {
+    many.push({
+      id: "w" + i,
+      title: "Book number " + i + " " + "x".repeat(40),
+      author: "Author " + i,
+      filename: "book-" + i + ".pdf",
+      cid: "zDvCid" + i,
+      size: 1000 + i,
+      addedAt: i + 1,
+    })
+  }
+  const msg = c.catalogPointer("zDvBigCat", many)
+  assert.ok(msg.length <= c.DELIVERY_BYTES_MAX)
+  const ann = c.readAnnouncement(msg)
+  assert.equal(ann.cid, "zDvBigCat")
+  assert.ok(ann.works.length > 0 && ann.works.length <= c.DELIVERY_WORKS_MAX)
+  // Most recent entries are kept
+  assert.equal(ann.works[ann.works.length - 1].id, "w199")
+})
+
+test("readAnnouncement returns empty works when inline catalog is missing, empty or unparsable", () => {
+  const missing = c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvMissing" }))
+  assert.equal(missing.cid, "zDvMissing")
+  same(missing.works, [])
+
+  const empty = c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvEmpty", works: [] }))
+  assert.equal(empty.cid, "zDvEmpty")
+  same(empty.works, [])
+
+  const nonArray = c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvStr", works: "not-an-array" }))
+  assert.equal(nonArray.cid, "zDvStr")
+  same(nonArray.works, [])
+
+  const objWorks = c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvObj", works: { bad: true } }))
+  assert.equal(objWorks.cid, "zDvObj")
+  same(objWorks.works, [])
+
+  const badEntries = c.readAnnouncement(JSON.stringify({
+    kind: "shelf",
+    cid: "zDvBad",
+    works: [null, "garbage", { id: "", title: "" }, { id: "p1", title: "Prog", filename: "run.sh", cid: "z1" }],
+  }))
+  assert.equal(badEntries.cid, "zDvBad")
+  same(badEntries.works, [])
+
+  assert.equal(c.readAnnouncement("not json"), null)
+})
+
+test("OFFLINE_BOOK uses the plain offline message", () => {
+  assert.equal(c.OFFLINE_BOOK, "Nobody who has this book is online right now. Try again later.")
+})
+
 test("splitting cuts text into pieces that join back", () => {
   same(c.split("abcdefg", 3), ["abc", "def", "g"])
   same(c.split("", 3), [""])
@@ -417,6 +511,17 @@ test("module answers come in three shapes", () => {
   same(c.readResult({ success: true, value: 7 }), { ok: true, value: 7, error: "" })
   same(c.readResult(true), { ok: true, value: true, error: "" })
   same(c.readResult(false), { ok: false, value: false, error: "" })
+  // Basecamp 0.4.1: core reply JSON inside the transport envelope
+  same(c.readResult({ success: true, value: '{"error":"","success":true,"value":"/a/hold.bin"}' }),
+       { ok: true, value: "/a/hold.bin", error: "" })
+  same(c.readResult({ success: true, value: '{"error":"pdftoppm could not be run.","success":false,"value":null}' }),
+       { ok: false, value: null, error: "pdftoppm could not be run." })
+  // the core reply JSON-quoted as a bare string
+  same(c.readResult(JSON.stringify('{"error":"","success":true,"value":"/a/hold.bin"}')),
+       { ok: true, value: "/a/hold.bin", error: "" })
+  // a JSON value without the core shape stays as it is
+  same(c.readResult({ success: true, value: '{"requestId":"x","messages":[]}' }),
+       { ok: true, value: '{"requestId":"x","messages":[]}', error: "" })
   same(c.readResult("session-1"), { ok: true, value: "session-1", error: "" })
   assert.equal(c.readResult(null).ok, false)
   assert.equal(c.readResult(undefined).ok, false)
@@ -436,6 +541,17 @@ test("already started is not treated as a failure", () => {
   assert.equal(c.storageNoise({ value: "Context already initialized" }, ""), true)
   assert.equal(c.storageNoise({ error: "" }, "storage_module.downloadChunks: Context already initialized"), true)
   assert.equal(c.storageNoise({ error: "not found" }, "not found"), false)
+})
+
+test("isTimeoutError detects timeout errors and ignores real errors", () => {
+  assert.equal(c.isTimeoutError("parallel_shelf_core.renderPage: timeout"), true)
+  assert.equal(c.isTimeoutError("parallel_shelf_core.fileSize: timeout"), true)
+  assert.equal(c.isTimeoutError("async callMethod timed out"), true)
+  assert.equal(c.isTimeoutError("Timeout"), true)
+  assert.equal(c.isTimeoutError("pdftoppm could not be run."), false)
+  assert.equal(c.isTimeoutError("File not found."), false)
+  assert.equal(c.isTimeoutError(""), false)
+  assert.equal(c.isTimeoutError(null), false)
 })
 
 test("base64 decodes to bytes, with or without padding", () => {
@@ -483,4 +599,523 @@ test("sizes and times are short labels", () => {
   assert.equal(c.clock(65000), "1:05")
   assert.equal(c.clock(3725000), "1:02:05")
   assert.equal(c.clock(NaN), "0:00")
+})
+
+test("isPageStub spots the page-count placeholder and nothing else", () => {
+  const stub = n => "%PDF-1.4\n" + "/Type/Page\n".repeat(n)
+  assert.equal(c.isPageStub(stub(1)), true)
+  assert.equal(c.isPageStub(stub(381)), true)
+  assert.equal(c.isPageStub("%PDF-1.4\n"), false)
+  assert.equal(c.isPageStub(stub(3) + "trailer\n"), false)
+  assert.equal(c.isPageStub("%PDF-1.7\n1 0 obj\n<< /Type /Page >>\nendobj\n"), false)
+  assert.equal(c.isPageStub(""), false)
+  assert.equal(c.isPageStub("hello"), false)
+})
+
+test("picker kindLabel maps supported extensions to Book or Audiobook", () => {
+  assert.equal(c.kindLabel("book.pdf"), "Book")
+  assert.equal(c.kindLabel("notes.MD"), "Book")
+  assert.equal(c.kindLabel("story.txt"), "Book")
+  assert.equal(c.kindLabel("chapter.mp3"), "Audiobook")
+  assert.equal(c.kindLabel("talk.m4a"), "Audiobook")
+  assert.equal(c.kindLabel("radio.ogg"), "Audiobook")
+  assert.equal(c.kindLabel("archive.zip"), "")
+  assert.equal(c.kindLabel("photo.png"), "")
+})
+
+test("formatFileDate formats today, same year, and older years", () => {
+  const now = new Date(2026, 11, 6, 18, 0, 0).getTime() // Dec 6, 2026 6:00 PM local
+  const todayPm = new Date(2026, 11, 6, 16, 51, 0).getTime()
+  const todayMidnight = new Date(2026, 11, 6, 0, 5, 0).getTime()
+  const todayNoon = new Date(2026, 11, 6, 12, 0, 0).getTime()
+  const sameYear = new Date(2026, 11, 3, 9, 30, 0).getTime()
+  const olderYear = new Date(2025, 6, 14, 10, 0, 0).getTime()
+
+  assert.equal(c.formatFileDate(todayPm, now), "Today 4:51 PM")
+  assert.equal(c.formatFileDate(todayMidnight, now), "Today 12:05 AM")
+  assert.equal(c.formatFileDate(todayNoon, now), "Today 12:00 PM")
+  assert.equal(c.formatFileDate(sameYear, now), "Dec 3")
+  assert.equal(c.formatFileDate(olderYear, now), "2025-07-14")
+  assert.equal(c.formatFileDate(new Date(olderYear), now), "2025-07-14")
+  assert.equal(c.formatFileDate(0, now), "")
+  assert.equal(c.formatFileDate(null, now), "")
+})
+
+test("pickerRows puts supported files first newest-first, hides others, folders A-Z below", () => {
+  const now = new Date(2026, 11, 6, 18, 0, 0).getTime()
+  const entries = [
+    { name: "Zeta", path: "/d/Zeta", dir: true },
+    { name: "Alpha", path: "/d/Alpha", dir: true },
+    { name: "alpha-old.txt", path: "/d/alpha-old.txt", dir: false, size: 1200,
+      modified: new Date(2025, 6, 14, 10, 0, 0).getTime() },
+    { name: "zebra-new.pdf", path: "/d/zebra-new.pdf", dir: false, size: 2400000,
+      modified: new Date(2026, 11, 6, 16, 51, 0).getTime() },
+    { name: "mid.mp3", path: "/d/mid.mp3", dir: false, size: 500000,
+      modified: new Date(2026, 11, 3, 9, 0, 0).getTime() },
+    { name: "ignore.exe", path: "/d/ignore.exe", dir: false, size: 999, modified: now },
+    { name: "photo.jpg", path: "/d/photo.jpg", dir: false, size: 999, modified: now },
+  ]
+  const rows = c.pickerRows(entries, "", now)
+  same(rows.map((r) => r.rowType + ":" + r.name), [
+    "file:zebra-new.pdf",
+    "file:mid.mp3",
+    "file:alpha-old.txt",
+    "heading:Folders",
+    "folder:Alpha",
+    "folder:Zeta",
+  ])
+  assert.equal(rows[0].kind, "Book")
+  assert.equal(rows[0].sizeText, "2.4 MB")
+  assert.equal(rows[0].dateText, "Today 4:51 PM")
+  assert.equal(rows[1].kind, "Audiobook")
+  assert.equal(rows[1].dateText, "Dec 3")
+  assert.equal(rows[2].dateText, "2025-07-14")
+})
+
+test("pickerRows sorts files A-Z when dates are absent and omits Folders heading when none", () => {
+  const entries = [
+    { name: "zebra.pdf", path: "/d/zebra.pdf", dir: false, size: 100 },
+    { name: "Alpha.txt", path: "/d/Alpha.txt", dir: false, size: 50 },
+    { name: "mid.ogg", path: "/d/mid.ogg", dir: false, size: 75 },
+  ]
+  const rows = c.pickerRows(entries, "")
+  same(rows.map((r) => r.name), ["Alpha.txt", "mid.ogg", "zebra.pdf"])
+  assert.equal(rows.some((r) => r.rowType === "heading"), false)
+  assert.equal(rows[0].dateText, "")
+})
+
+test("pickerRows filters by case-insensitive substring and pickerEmptyText formats empty state", () => {
+  const entries = [
+    { name: "Farewell.pdf", path: "/d/Farewell.pdf", dir: false, size: 10, modified: 1000 },
+    { name: "Notes.md", path: "/d/Notes.md", dir: false, size: 10, modified: 2000 },
+    { name: "WestBooks", path: "/d/WestBooks", dir: true },
+  ]
+  same(c.pickerRows(entries, "WELL").map((r) => r.name), ["Farewell.pdf"])
+  same(c.pickerRows(entries, "west").map((r) => r.rowType + ":" + r.name), [
+    "heading:Folders",
+    "folder:WestBooks",
+  ])
+  same(c.pickerRows(entries, "nothing"), [])
+  assert.equal(c.pickerEmptyText("xyz", false), "Nothing here matches \u201cxyz\u201d")
+  assert.equal(c.pickerEmptyText("  ", false), "Nothing to choose here.")
+  assert.equal(c.pickerEmptyText("xyz", true), "Looking for files\u2026")
+})
+
+test("recentPickerRows merges folders, dedupes, caps at 30 newest, and keeps folderLabel", () => {
+  const now = new Date(2026, 11, 6, 18, 0, 0).getTime()
+  const entries = []
+  for (let i = 1; i <= 35; i++) {
+    entries.push({
+      name: "book-" + i + ".pdf",
+      path: "/u/Downloads/book-" + i + ".pdf",
+      dir: false,
+      size: 1000 * i,
+      modified: now - (36 - i) * 60000,
+      folderLabel: "Downloads",
+    })
+  }
+  // Duplicate path and a directory and an unsupported file
+  entries.push({ ...entries[34] })
+  entries.push({ name: "Subdir", path: "/u/Downloads/Subdir", dir: true })
+  entries.push({ name: "script.sh", path: "/u/Desktop/script.sh", dir: false, modified: now })
+  // One newest file on Desktop without explicit folderLabel
+  entries.push({
+    name: "fresh.md",
+    path: "/u/Desktop/fresh.md",
+    dir: false,
+    size: 500,
+    modified: now,
+  })
+  const recent = c.recentPickerRows(entries, "", 30, now)
+  assert.equal(recent.length, 30)
+  assert.equal(recent[0].name, "fresh.md")
+  assert.equal(recent[0].folderLabel, "Desktop")
+  assert.equal(recent[1].name, "book-35.pdf")
+  assert.equal(recent[1].folderLabel, "Downloads")
+  assert.equal(recent[29].name, "book-7.pdf")
+  // Search inside recent
+  const found = c.recentPickerRows(entries, "FRESH", 30, now)
+  same(found.map((r) => r.name), ["fresh.md"])
+})
+
+test("nextSelectableRow skips Folders heading and respects boundaries", () => {
+  const rows = [
+    { rowType: "file", name: "a.pdf" },
+    { rowType: "file", name: "b.pdf" },
+    { rowType: "heading", name: "Folders" },
+    { rowType: "folder", name: "Docs" },
+  ]
+  assert.equal(c.nextSelectableRow(rows, -1, 1), 0)
+  assert.equal(c.nextSelectableRow(rows, 0, 1), 1)
+  assert.equal(c.nextSelectableRow(rows, 1, 1), 3)
+  assert.equal(c.nextSelectableRow(rows, 3, 1), 3)
+  assert.equal(c.nextSelectableRow(rows, 3, -1), 1)
+  assert.equal(c.nextSelectableRow(rows, 0, -1), 0)
+  assert.equal(c.nextSelectableRow(rows, -1, -1), 3)
+  assert.equal(c.nextSelectableRow([], -1, 1), -1)
+})
+
+test("epub works are accepted, checked by shareHit, and ignored cleanly by old clients", () => {
+  assert.equal(c.kindLabel("pride.epub"), "Book")
+  assert.equal(c.destFileName({ id: "ep1", filename: "pride.epub" }), "ep1.epub")
+  const zipStub = "PK\x03\x04" + "x".repeat(30)
+  assert.equal(c.isEpubBytes(zipStub), true)
+  assert.equal(c.isEpubBytes("%PDF-1.4"), false)
+  assert.equal(c.shareHit(zipStub, 34, "pride.epub"), true)
+  assert.equal(c.shareHit(zipStub, 40, "pride.epub"), false)
+  assert.equal(c.shareHit("not-a-zip-at-all-really", 10, "pride.epub"), false)
+
+  const epubWork = { id: "e1", title: "Pride and Prejudice", author: "Jane Austen",
+                     filename: "pride.epub", cid: "zDvPride", size: 600000, addedAt: 3 }
+  const doc = c.catalogDocument([river, epubWork, night])
+  const parsed = c.readCatalog(doc)
+  assert.equal(parsed.length, 3)
+  assert.equal(parsed[2].kind, "book")
+  assert.equal(parsed[2].filename, "pride.epub")
+
+  // Simulate an older client whose BOOK_EXT does not include "epub"
+  const oldSandbox = {}
+  vm.runInNewContext(source, oldSandbox)
+  oldSandbox.BOOK_EXT = ["txt", "md", "pdf"]
+  const oldParsed = oldSandbox.readCatalog(doc)
+  assert.equal(oldParsed.length, 2)
+  same(oldParsed.map((w) => w.id), ["a1", "b2"])
+
+  const ann = c.catalogPointer("zDvCatWithEpub", [river, epubWork])
+  const oldAnn = oldSandbox.readAnnouncement(ann)
+  assert.equal(oldAnn.cid, "zDvCatWithEpub")
+  assert.equal(oldAnn.works.length, 1)
+  assert.equal(oldAnn.works[0].id, "a1")
+
+  // Announcement containing only an epub still returns the catalog CID without breaking
+  const epubOnlyAnn = c.catalogPointer("zDvEpubOnlyCat", [epubWork])
+  const oldEpubOnly = oldSandbox.readAnnouncement(epubOnlyAnn)
+  assert.equal(oldEpubOnly.cid, "zDvEpubOnlyCat")
+  same(oldEpubOnly.works, [])
+})
+
+test("font size clamping, reading position persistence, and PDF page/block mapping", () => {
+  assert.equal(c.clampFontSize(17), 17)
+  assert.equal(c.clampFontSize(6), c.TEXT_FONT_MIN)
+  assert.equal(c.clampFontSize(99), c.TEXT_FONT_MAX)
+  assert.equal(c.clampFontSize("bad"), c.TEXT_FONT_DEFAULT)
+
+  let raw = ""
+  assert.equal(c.positionFor(raw, "zDvBook"), null)
+  raw = c.savePosition(raw, "zDvBook", 3, 14, 1000)
+  same(c.positionFor(raw, "zDvBook"), { chapter: 3, block: 14 })
+  raw = c.savePosition(raw, "zDvBook", 5, 2, 2000)
+  same(c.positionFor(raw, "zDvBook"), { chapter: 5, block: 2 })
+  assert.equal(c.positionFor("not-json", "zDvBook"), null)
+
+  const pageBlocks = [0, 4, 9, 15]
+  assert.equal(c.pdfPageToBlock(pageBlocks, 0), 0)
+  assert.equal(c.pdfPageToBlock(pageBlocks, 2), 9)
+  assert.equal(c.pdfPageToBlock(pageBlocks, 99), 15)
+  assert.equal(c.blockToPdfPage(pageBlocks, 0), 0)
+  assert.equal(c.blockToPdfPage(pageBlocks, 3), 0)
+  assert.equal(c.blockToPdfPage(pageBlocks, 4), 1)
+  assert.equal(c.blockToPdfPage(pageBlocks, 11), 2)
+  assert.equal(c.blockToPdfPage(pageBlocks, 20), 3)
+})
+
+test("picker lists an Apple Books .epub folder as a book", () => {
+  const rows = c.pickerRows([
+    { name: "Stillness.epub", path: "/Users/a/Library/Mobile Documents/iCloud~com~apple~iBooks/Documents/Stillness.epub", dir: true },
+    { name: "Notes", path: "/Users/a/Notes", dir: true }
+  ], "", 0)
+  const book = rows.find(r => r.name === "Stillness.epub")
+  assert.equal(book.rowType, "file")
+  assert.equal(book.dir, false)
+  assert.equal(book.kind, "Book")
+  assert.equal(rows.find(r => r.name === "Notes").rowType, "folder")
+})
+
+test("test runs can move the catalog to a test topic, nothing else", () => {
+  assert.equal(c.topicFor(""), "/parallel-shelf/1/catalog/json")
+  assert.equal(c.topicFor("/parallel-shelf-test/mini/catalog/json"), "/parallel-shelf-test/mini/catalog/json")
+  assert.equal(c.topicFor("/other/1/catalog/json"), "/parallel-shelf/1/catalog/json")
+  assert.equal(c.topicFor("/parallel-shelf-test/../catalog/json"), "/parallel-shelf/1/catalog/json")
+})
+
+test("titleFromFilename cleans filenames, drops Gutenberg noise, and Title Cases only all-lowercase", () => {
+  assert.equal(c.titleFromFilename("pride-and-prejudice-pg1342-noimages.epub"), "Pride and Prejudice")
+  assert.equal(c.titleFromFilename("farewell-to-westphalia-foss-edition.pdf"), "Farewell to Westphalia Foss Edition")
+  assert.equal(c.titleFromFilename("My_Book__v2.txt"), "My Book v2")
+  assert.equal(c.titleFromFilename("THE-ODYSSEY.epub"), "THE ODYSSEY")
+  assert.equal(c.titleFromFilename("/Users/me/Books/the-old-man-and-the-sea-12345.epub"), "The Old Man and the Sea")
+  assert.equal(c.titleFromFilename("a-tale-of-two-cities-pg98-images.epub"), "A Tale of Two Cities")
+  assert.equal(c.titleFromFilename("in-the-middle-of-a-story.md"), "In the Middle of a Story")
+  assert.equal(c.titleFromFilename("1984.epub"), "1984")
+  assert.equal(c.titleFromFilename("/Users/me/Books/stillness-in-storm.epub/"), "Stillness in Storm")
+})
+
+test("local overrides apply, clean, remove, affect saveName, and cap at 500 dropping oldest", () => {
+  let raw = ""
+  raw = c.setOverride(raw, river.cid, "  New\tTitle\x01  ", "  New   Author  ")
+  const applied = c.applyOverrides([river, night], raw)
+  assert.equal(applied.length, 2)
+  assert.equal(applied[0].title, "New Title")
+  assert.equal(applied[0].author, "New Author")
+  assert.equal(applied[0].edited, true)
+  assert.equal(applied[0].originalTitle, river.title)
+  assert.equal(applied[0].originalAuthor, river.author)
+  assert.equal(applied[1].title, night.title)
+  assert.equal(applied[1].edited, undefined)
+  // Original work object is not mutated.
+  assert.equal(river.title, "River")
+  // Downloads file name suggestion uses the edited title with original extension.
+  assert.equal(c.saveName(applied[0]), "New Title.txt")
+  assert.equal(c.saveName(applied[1]), "night.mp3")
+
+  // Length limits via cleanText (TITLE_MAX / AUTHOR_MAX = 80).
+  const longRaw = c.setOverride("", river.cid, "T".repeat(120), "A".repeat(120))
+  const longMap = c.readOverrides(longRaw)
+  assert.equal(longMap[river.cid].title.length, c.TITLE_MAX)
+  assert.equal(longMap[river.cid].author.length, c.AUTHOR_MAX)
+
+  // Removing restores original.
+  const removed = c.removeOverride(raw, river.cid)
+  const restored = c.applyOverrides([river], removed)
+  assert.equal(restored[0].title, river.title)
+  assert.equal(restored[0].edited, undefined)
+
+  // Cap at 500 entries, dropping oldest.
+  let capped = ""
+  for (let i = 0; i < 510; i++) {
+    capped = c.setOverride(capped, "zDvCap" + i, "Title " + i, "Author " + i)
+  }
+  const map = c.readOverrides(capped)
+  const keys = Object.keys(map)
+  assert.equal(keys.length, c.OVERRIDES_MAX)
+  assert.equal(map["zDvCap0"], undefined)
+  assert.equal(map["zDvCap9"], undefined)
+  assert.equal(map["zDvCap10"].title, "Title 10")
+  assert.equal(map["zDvCap509"].title, "Title 509")
+})
+
+test("withdrawn CIDs filter works everywhere, cap at 500 dropping oldest, and removePosition clears", () => {
+  let raw = ""
+  raw = c.addWithdrawn(raw, river.cid)
+  assert.equal(c.isWithdrawn(raw, river.cid), true)
+  assert.equal(c.isWithdrawn(raw, night.cid), false)
+  const kept = c.filterWithdrawn([river, night], raw)
+  same(kept.map((w) => w.cid), [night.cid])
+
+  let capped = ""
+  for (let i = 0; i < 508; i++) {
+    capped = c.addWithdrawn(capped, "zDvW" + i)
+  }
+  const list = c.readWithdrawn(capped)
+  assert.equal(list.length, c.WITHDRAWN_MAX)
+  assert.equal(c.isWithdrawn(capped, "zDvW0"), false)
+  assert.equal(c.isWithdrawn(capped, "zDvW7"), false)
+  assert.equal(c.isWithdrawn(capped, "zDvW8"), true)
+  assert.equal(c.isWithdrawn(capped, "zDvW507"), true)
+
+  let pos = c.savePosition("", river.cid, 2, 10, 1000)
+  assert.ok(c.positionFor(pos, river.cid) !== null)
+  pos = c.removePosition(pos, river.cid)
+  assert.equal(c.positionFor(pos, river.cid), null)
+})
+
+test("lez-chunk CID decode accepts good CIDs and rejects wrong codec, bad base58, and wrong length", () => {
+  const realCid = "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
+  const hash = c.lezChunkHashFromCid(realCid)
+  assert.match(hash, /^[0-9a-f]{64}$/)
+  assert.equal(c.cidFromLezChunkHash(hash), realCid)
+
+  // Edge-case hashes (leading/trailing 0x00, all 0x00, all 0xff) round-trip cleanly.
+  for (const hex of [
+    "00" + "ab".repeat(30) + "00",
+    "00".repeat(32),
+    "ff".repeat(32),
+    "718c742072f31f5f2cf26f834c6feea52aa2deee86117aaff6b81f08944310c2",
+  ]) {
+    const cid = c.cidFromLezChunkHash(hex)
+    assert.equal(cid[0], "z")
+    assert.equal(c.lezChunkHashFromCid(cid), hex)
+  }
+
+  // Wrong codec (same 39-byte length, different multicodec byte).
+  const wrongCodecBytes = [0x01, 0x82, 0x98, 0xc0, 0x01, 0x12, 0x20, ...new Array(32).fill(0x11)]
+  const wrongCodecCid = "z" + c.base58Encode(wrongCodecBytes)
+  assert.equal(c.lezChunkHashFromCid(wrongCodecCid), "")
+
+  // Wrong codec (raw 0x55 CIDv1).
+  const rawCid = "z" + c.base58Encode([0x01, 0x55, 0x12, 0x20, ...new Array(32).fill(0x22)])
+  assert.equal(c.lezChunkHashFromCid(rawCid), "")
+
+  // Bad base58 characters (0, O, I, l) and missing "z" multibase prefix.
+  assert.equal(c.lezChunkHashFromCid("z" + "0".repeat(50)), "")
+  assert.equal(c.lezChunkHashFromCid("z" + "O".repeat(50)), "")
+  assert.equal(c.lezChunkHashFromCid("z" + "I".repeat(50)), "")
+  assert.equal(c.lezChunkHashFromCid("z" + "l".repeat(50)), "")
+  assert.equal(c.lezChunkHashFromCid("b" + realCid.slice(1)), "")
+  assert.equal(c.lezChunkHashFromCid("zDvZRwzkzrrYB6sS1rRpRLt4gBhc1pWoyTSjkfszfmj1seaYYLCZ"), "")
+
+  // Wrong length (31-byte digest, 33-byte digest, empty, non-string, > 80 chars).
+  const shortBytes = [0x01, 0x81, 0x98, 0xc0, 0x01, 0x12, 0x20, ...new Array(31).fill(0x33)]
+  const longBytes = [0x01, 0x81, 0x98, 0xc0, 0x01, 0x12, 0x20, ...new Array(33).fill(0x33)]
+  assert.equal(c.lezChunkHashFromCid("z" + c.base58Encode(shortBytes)), "")
+  assert.equal(c.lezChunkHashFromCid("z" + c.base58Encode(longBytes)), "")
+  assert.equal(c.lezChunkHashFromCid(""), "")
+  assert.equal(c.lezChunkHashFromCid("z"), "")
+  assert.equal(c.lezChunkHashFromCid("z" + "2".repeat(85)), "")
+  assert.equal(c.lezChunkHashFromCid(null), "")
+  assert.equal(c.lezChunkHashFromCid(123), "")
+})
+
+test("LNS name validation and add-input classification", () => {
+  const realCid = "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
+  assert.equal(c.isValidLnsName("farewell-to-westphalia-foss-ed"), true)
+  assert.equal(c.isValidLnsName("a"), true)
+  assert.equal(c.isValidLnsName("0-9"), true)
+  assert.equal(c.isValidLnsName("a" + "b".repeat(62) + "c"), true)
+
+  assert.equal(c.isValidLnsName(""), false)
+  assert.equal(c.isValidLnsName("a".repeat(65)), false)
+  assert.equal(c.isValidLnsName("Farewell"), false)
+  assert.equal(c.isValidLnsName("bad_name"), false)
+  assert.equal(c.isValidLnsName("bad.name"), false)
+  assert.equal(c.isValidLnsName("bad name"), false)
+  assert.equal(c.isValidLnsName("-leading"), false)
+  assert.equal(c.isValidLnsName("trailing-"), false)
+  assert.equal(c.isValidLnsName(null), false)
+  assert.equal(c.isValidLnsName(42), false)
+
+  same(c.classifyAddInput(realCid), { kind: "lez", cid: realCid })
+  same(c.classifyAddInput("farewell-to-westphalia-foss-ed"), { kind: "name", name: "farewell-to-westphalia-foss-ed" })
+  same(c.classifyAddInput("zebra"), { kind: "name", name: "zebra" })
+  same(c.classifyAddInput("zDvZRwzkzrrYB6sS1rRpRLt4gBhc1pWoyTSjkfszfmj1seaYYLCZ"),
+       { kind: "storage", cid: "zDvZRwzkzrrYB6sS1rRpRLt4gBhc1pWoyTSjkfszfmj1seaYYLCZ" })
+  same(c.classifyAddInput("zDvStorageBook1"), { kind: "storage", cid: "zDvStorageBook1" })
+  same(c.classifyAddInput("   "), { kind: "empty", value: "" })
+  assert.equal(c.classifyAddInput("bad name!").kind, "invalid")
+})
+
+test("takeWork keeps valid chain and name, drops invalid ones, and old clients parse the catalog", () => {
+  const realCid = "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
+  const goodWork = {
+    id: "fw1",
+    title: "Farewell to Westphalia",
+    author: "Jarrad Hope and Peter Ludlow",
+    filename: "farewell-to-westphalia-foss-edition.pdf",
+    cid: "zDvStorageFarewell",
+    size: 2276462,
+    addedAt: 10,
+    chain: realCid,
+    name: "farewell-to-westphalia-foss-ed",
+  }
+  const badMetaWork = {
+    id: "bad1",
+    title: "Plain Book",
+    author: "Ana",
+    filename: "plain.txt",
+    cid: "zDvPlain",
+    size: 12,
+    addedAt: 20,
+    chain: "zDvNotALezChunkCid",
+    name: "Invalid_Name_With_Caps",
+  }
+  const longNameWork = {
+    id: "bad2",
+    title: "Too Long Name",
+    author: "Ben",
+    filename: "long.txt",
+    cid: "zDvLong",
+    size: 12,
+    addedAt: 30,
+    chain: "not-a-cid",
+    name: "a".repeat(65),
+  }
+
+  const merged = c.merge([goodWork, badMetaWork, longNameWork], null)
+  assert.equal(merged.length, 3)
+  assert.equal(merged[0].chain, realCid)
+  assert.equal(merged[0].name, "farewell-to-westphalia-foss-ed")
+  assert.equal(merged[1].chain, undefined)
+  assert.equal(merged[1].name, undefined)
+  assert.equal(merged[2].chain, undefined)
+  assert.equal(merged[2].name, undefined)
+
+  // Catalog document, shelf document, and Delivery announcement preserve valid chain/name.
+  const doc = c.catalogDocument(merged)
+  assert.match(doc, /^[\x00-\x7e]*$/)
+  const parsedDoc = c.readCatalog(doc)
+  assert.equal(parsedDoc[0].chain, realCid)
+  assert.equal(parsedDoc[0].name, "farewell-to-westphalia-foss-ed")
+  assert.equal(parsedDoc[1].chain, undefined)
+  assert.equal(parsedDoc[1].name, undefined)
+
+  const shelfDoc = c.shelfDocument([{ ...goodWork, mine: true }])
+  const parsedShelf = c.readCatalog(shelfDoc, true)
+  assert.equal(parsedShelf[0].chain, realCid)
+  assert.equal(parsedShelf[0].name, "farewell-to-westphalia-foss-ed")
+  assert.equal(parsedShelf[0].mine, true)
+
+  const ann = c.catalogPointer("zDvCatChain", merged)
+  const parsedAnn = c.readAnnouncement(ann)
+  assert.equal(parsedAnn.cid, "zDvCatChain")
+  assert.equal(parsedAnn.works.length, 3)
+  assert.equal(parsedAnn.works[0].chain, realCid)
+  assert.equal(parsedAnn.works[0].name, "farewell-to-westphalia-foss-ed")
+
+  // Simulate an older client whose takeWork does not know about chain or name.
+  const oldSource = source
+    .replace(/var chain = validChainCid\(work\.chain\)\n\s*if \(chain\) item\.chain = chain\n\s*var name = isValidLnsName\(work\.name\) \? work\.name : ""\n\s*if \(name\) item\.name = name/, "")
+  const oldSandbox = {}
+  vm.runInNewContext(oldSource, oldSandbox)
+  const oldCatalog = oldSandbox.readCatalog(doc)
+  assert.equal(oldCatalog.length, 3)
+  assert.equal(oldCatalog[0].id, "fw1")
+  assert.equal(oldCatalog[0].title, "Farewell to Westphalia")
+  assert.equal(oldCatalog[0].cid, "zDvStorageFarewell")
+  assert.equal(oldCatalog[0].chain, undefined)
+  assert.equal(oldCatalog[0].name, undefined)
+
+  const oldAnn = oldSandbox.readAnnouncement(ann)
+  assert.equal(oldAnn.cid, "zDvCatChain")
+  assert.equal(oldAnn.works.length, 3)
+  assert.equal(oldAnn.works[0].id, "fw1")
+  assert.equal(oldAnn.works[0].chain, undefined)
+  assert.equal(oldAnn.works[0].name, undefined)
+})
+
+test("LNS resolve, fetch_cid_blob parsing, missing-module detection, and type checks", () => {
+  assert.equal(c.isModuleMissingError("module not loaded: names"), true)
+  assert.equal(c.isModuleMissingError("lns_browser_core.fetch_cid_blob: module not found"), true)
+  assert.equal(c.isModuleMissingError("CID not found on LEZ"), false)
+
+  const missing = c.readNameResolve({ ok: false, value: null, error: "module not loaded: names" }, "my-book")
+  assert.equal(missing.ok, false)
+  assert.equal(missing.error, c.CHAIN_MODULES_MISSING)
+
+  const unreg = c.readNameResolve({ ok: true, value: "null", error: "" }, "ghost")
+  assert.equal(unreg.ok, false)
+  assert.match(unreg.error, /not registered/)
+
+  const lapsed = c.readNameResolve({
+    ok: true,
+    value: JSON.stringify({ name: "old", lapsed: true, texts: { cid: "zDvX" } }),
+    error: "",
+  }, "old")
+  assert.equal(lapsed.ok, false)
+  assert.match(lapsed.error, /lapsed/)
+
+  const noCid = c.readNameResolve({
+    ok: true,
+    value: JSON.stringify({ name: "empty", lapsed: false, texts: {} }),
+    error: "",
+  }, "empty")
+  assert.equal(noCid.ok, false)
+  assert.match(noCid.error, /no cid record/)
+
+  assert.equal(c.resolveFetchedFilename("book.pdf", "application/pdf", ""), "book.pdf")
+  assert.equal(c.resolveFetchedFilename("", "application/epub+zip", "pride"), "pride.epub")
+  assert.equal(c.resolveFetchedFilename("notes", "text/markdown; charset=utf-8", ""), "notes.md")
+  assert.equal(c.resolveFetchedFilename("script.exe", "application/octet-stream", ""), "")
+  assert.equal(c.sniffExtension("%PDF-1.7\n"), "pdf")
+  assert.equal(c.sniffExtension("PK\x03\x04epub"), "epub")
+  assert.equal(c.sniffExtension("Hello plain book\n"), "txt")
 })

@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import "palette.js" as Palette
 import "catalog.js" as Catalog
+import "sandbox_images.js" as SandboxImg
 
 // The shelf screen. Everything that touches Logos is in Library.qml.
 Item {
@@ -32,24 +33,46 @@ Item {
     property string notice: ""
 
     property bool adding: false
+    // Below this width the two bookcases stack and the header wraps.
+    readonly property bool narrow: width < 700
     property var saving: null
+    property string readerSaveNote: ""
     property var reading: null
     property var readingPages: []
     property string readingNote: ""
     property string readingPdf: ""
     property string readingPdfUrl: ""
     property string readingPath: ""
+    property bool readingEpub: false
+    property var readingEpubInfo: null
+    property int readingChapter: 0
+    property var readingChapterCache: ({})
+    property int epubLoadGen: 0
+    property bool readingTextMode: false
+    // PDF/text page memory: false while pages load, so the reader's reset
+    // to page 0 never overwrites the saved page.
+    property bool readingPosReady: false
+    property var pdfTextCache: ({})
+    property int pdfTextGen: 0
+    property int textFontSize: 17
     property var listening: null
     property string listeningNote: ""
     property string listeningPath: ""
+    property var editingWork: null
+    property var stoppingWork: null
+    property bool stopFinished: false
+    property string stopResultText: ""
+    property bool stopResultOk: true
 
-    readonly property var player: audio.status === Loader.Ready ? audio.item : null
+    readonly property var player: null
     property alias library: library
     property alias addButton: add
     property alias uploadPanel: upload
     property alias savePicker: saveBrowse
     property alias readerPanel: reader
     property alias fetchBar: reader.fetchBar
+    property alias editDialog: editDialog
+    property alias stopDialog: stopDialog
 
     function findNamed(node, name) {
         if (!node)
@@ -78,20 +101,268 @@ Item {
     // from parallel_shelf_core via logos.callModuleAsync. nativeFilesSource is
     // tests-only and must stay empty in the Share proof.
     property var logosHost: null
+    property var sandboxImagesHost: null
     property url nativeFilesSource: ""
+    property var sandboxImageRegistry: null
+    property var sandboxImageInFlight: null
+    property string activeReaderSandboxUrl: ""
+    readonly property bool sandboxImagesActive: {
+        var _h = root.sandboxImagesHost
+        var _l = root.logosHost
+        var _s = _l ? _l.sandboxImages : null
+        return root.hasSandboxImagesApi()
+    }
+
+    signal coverRefreshRequested(string cid)
+
+    function sandboxImagesApi() {
+        var api = root.sandboxImagesHost
+        if (!api && root.logosHost && root.logosHost.sandboxImages)
+            api = root.logosHost.sandboxImages
+        if (!api) {
+            try {
+                if (typeof SandboxImages !== "undefined" && SandboxImages !== null)
+                    api = SandboxImages
+            } catch (e) {}
+        }
+        return SandboxImg.hasSandboxImagesApi(api) ? api : null
+    }
+
+    function hasSandboxImagesApi() {
+        return root.sandboxImagesApi() !== null
+    }
+
+    function ensureSandboxRegistry() {
+        if (!root.sandboxImageRegistry)
+            root.sandboxImageRegistry = SandboxImg.createSandboxImageRegistry()
+        if (!root.sandboxImageInFlight)
+            root.sandboxImageInFlight = SandboxImg.createSafeMap()
+        return root.sandboxImageRegistry
+    }
+
+    function retainSandboxImageUrl(sandboxUrl) {
+        if (!SandboxImg.isSandboxImageUrl(sandboxUrl)) return 0
+        return SandboxImg.retainSandboxImage(root.ensureSandboxRegistry(), sandboxUrl)
+    }
+
+    function releaseSandboxImageUrl(sandboxUrl) {
+        if (!SandboxImg.isSandboxImageUrl(sandboxUrl)) return false
+        if (!root.sandboxImageRegistry) return false
+        return SandboxImg.releaseSandboxImage(root.sandboxImageRegistry, sandboxUrl, function (urlToFree) {
+            var api = root.sandboxImagesApi()
+            if (api) {
+                try { api.release(urlToFree) } catch (e) {}
+            }
+        })
+    }
+
+    function releaseAllSandboxImages() {
+        root.activeReaderSandboxUrl = ""
+        root.sandboxImageInFlight = SandboxImg.createSafeMap()
+        if (!root.sandboxImageRegistry) return 0
+        return SandboxImg.releaseAllSandboxImages(root.sandboxImageRegistry, function (urlToFree) {
+            var api = root.sandboxImagesApi()
+            if (api) {
+                try { api.release(urlToFree) } catch (e) {}
+            }
+        })
+    }
+
+    function clearReaderPdfUrl() {
+        var prev = root.activeReaderSandboxUrl
+        root.activeReaderSandboxUrl = ""
+        root.readingPdfUrl = ""
+        if (prev)
+            root.releaseSandboxImageUrl(prev)
+    }
+
+    function requestSandboxPage(cid, page, width, onDone) {
+        cid = Catalog.cleanText(cid, 200)
+        var n = Math.max(0, Math.floor(Number(page) || 0))
+        var w = Math.max(400, Math.min(800, Math.floor(Number(width) || 640)))
+        var api = root.sandboxImagesApi()
+        if (!cid || !api) {
+            if (typeof onDone === "function")
+                onDone({ ok: false, source: "", code: "error", reason: "Could not draw this page." })
+            return
+        }
+        var reg = root.ensureSandboxRegistry()
+        var key = SandboxImg.pageCacheKey(cid, n, w)
+        var cached = SandboxImg.lookupCachedSandboxImage(reg, key)
+        if (cached) {
+            root.retainSandboxImageUrl(cached)
+            if (typeof onDone === "function")
+                onDone({ ok: true, source: cached, code: "ok", reason: "" })
+            return
+        }
+        var existing = SandboxImg.safeMapGet(root.sandboxImageInFlight, key)
+        if (existing) {
+            if (typeof onDone === "function")
+                existing.push(onDone)
+            return
+        }
+        var waiters = typeof onDone === "function" ? [onDone] : []
+        SandboxImg.safeMapSet(root.sandboxImageInFlight, key, waiters)
+
+        function deliver(resolved) {
+            var list = SandboxImg.safeMapGet(root.sandboxImageInFlight, key) || waiters
+            SandboxImg.safeMapDelete(root.sandboxImageInFlight, key)
+            if (!list.length) return
+            if (resolved && resolved.ok && resolved.source) {
+                var r
+                for (r = 0; r < list.length; r++)
+                    root.retainSandboxImageUrl(resolved.source)
+            }
+            var i
+            for (i = 0; i < list.length; i++) {
+                try {
+                    list[i](resolved)
+                } catch (e) {
+                    if (resolved && resolved.ok && resolved.source)
+                        root.releaseSandboxImageUrl(resolved.source)
+                }
+            }
+        }
+
+        disk.renderPageDataUrl(cid, n, w, function (dataUrl, err) {
+            var liveApi = root.sandboxImagesApi()
+            if (!liveApi) {
+                deliver({ ok: false, source: "", code: "error", reason: "Could not draw this page." })
+                return
+            }
+            var hit = SandboxImg.lookupCachedSandboxImage(reg, key)
+            if (hit) {
+                deliver({ ok: true, source: hit, code: "ok", reason: "" })
+                return
+            }
+            if (!dataUrl) {
+                deliver({ ok: false, source: "", code: "error", reason: String(err || "") })
+                return
+            }
+            var curList = SandboxImg.safeMapGet(root.sandboxImageInFlight, key) || waiters
+            if (!curList.length) {
+                SandboxImg.safeMapDelete(root.sandboxImageInFlight, key)
+                return
+            }
+            var res = SandboxImg.resolveSandboxDataUrl(dataUrl, function (u) {
+                return liveApi.sourceFor(u)
+            })
+            if (res.ok && res.source)
+                SandboxImg.registerSandboxImage(reg, key, res.source)
+            deliver(res)
+        })
+    }
+
+    function requestSandboxEpubCover(cid, onDone) {
+        cid = Catalog.cleanText(cid, 200)
+        var api = root.sandboxImagesApi()
+        if (!cid || !api) {
+            if (typeof onDone === "function")
+                onDone({ ok: false, source: "", code: "error", reason: "cover unavailable" })
+            return
+        }
+        var reg = root.ensureSandboxRegistry()
+        var key = SandboxImg.epubCoverCacheKey(cid)
+        var cached = SandboxImg.lookupCachedSandboxImage(reg, key)
+        if (cached) {
+            root.retainSandboxImageUrl(cached)
+            if (typeof onDone === "function")
+                onDone({ ok: true, source: cached, code: "ok", reason: "" })
+            return
+        }
+        var existing = SandboxImg.safeMapGet(root.sandboxImageInFlight, key)
+        if (existing) {
+            if (typeof onDone === "function")
+                existing.push(onDone)
+            return
+        }
+        var waiters = typeof onDone === "function" ? [onDone] : []
+        SandboxImg.safeMapSet(root.sandboxImageInFlight, key, waiters)
+
+        function deliver(resolved) {
+            var list = SandboxImg.safeMapGet(root.sandboxImageInFlight, key) || waiters
+            SandboxImg.safeMapDelete(root.sandboxImageInFlight, key)
+            if (!list.length) return
+            if (resolved && resolved.ok && resolved.source) {
+                var r
+                for (r = 0; r < list.length; r++)
+                    root.retainSandboxImageUrl(resolved.source)
+            }
+            var i
+            for (i = 0; i < list.length; i++) {
+                try {
+                    list[i](resolved)
+                } catch (e) {
+                    if (resolved && resolved.ok && resolved.source)
+                        root.releaseSandboxImageUrl(resolved.source)
+                }
+            }
+        }
+
+        disk.epubInfo(cid, function (info, err) {
+            var liveApi = root.sandboxImagesApi()
+            if (!liveApi) {
+                deliver({ ok: false, source: "", code: "error", reason: "cover unavailable" })
+                return
+            }
+            var hit = SandboxImg.lookupCachedSandboxImage(reg, key)
+            if (hit) {
+                deliver({ ok: true, source: hit, code: "ok", reason: "" })
+                return
+            }
+            var dataUrl = (info && typeof info.coverDataUrl === "string") ? info.coverDataUrl : ""
+            if (!dataUrl) {
+                deliver({ ok: false, source: "", code: "not_found", reason: String(err || "") })
+                return
+            }
+            var curList = SandboxImg.safeMapGet(root.sandboxImageInFlight, key) || waiters
+            if (!curList.length) {
+                SandboxImg.safeMapDelete(root.sandboxImageInFlight, key)
+                return
+            }
+            var res = SandboxImg.resolveSandboxDataUrl(dataUrl, function (u) {
+                return liveApi.sourceFor(u)
+            })
+            if (res.ok && res.source)
+                SandboxImg.registerSandboxImage(reg, key, res.source)
+            deliver(res)
+        })
+    }
 
     Component.onCompleted: {
         if (!root.logosHost) {
             try { root.logosHost = logos } catch (e) {}
         }
+        if (library && typeof library.savedTextFontSize === "function")
+            root.textFontSize = library.savedTextFontSize()
+    }
+
+    Component.onDestruction: {
+        root.readingPdfUrl = ""
+        root.releaseAllSandboxImages()
     }
 
     Keys.onEscapePressed: {
-        if (reading) closeReader()
-        else if (saveBrowse.picking) {
+        if (editingWork) {
+            closeEdit()
+        } else if (stoppingWork) {
+            if (!library.stoppingShare) closeStopSharing()
+        } else if (reading) {
+            if (reader.chaptersOpen) {
+                reader.chaptersOpen = false
+                reader.focusReader()
+            } else if (reader.fullScreen) {
+                reader.fullScreen = false
+                reader.focusReader()
+            } else {
+                closeReader()
+            }
+        } else if (saveBrowse.picking) {
             saveBrowse.close()
             saving = null
-        } else if (adding && !library.sharing) adding = false
+        } else if (adding && upload.picking) {
+            if (upload.picker) upload.picker.close()
+        } else if (adding && !library.sharing && !library.fetchingChain) adding = false
     }
 
     // Basecamp PluginLoader used to call this. ui_qml Mac 0.3.2 delivers
@@ -129,7 +400,13 @@ Item {
 
     function paintCover(cid) {
         cid = Catalog.cleanText(cid, 200)
-        if (!cid || !disk || typeof disk.renderPage !== "function")
+        if (!cid || !disk)
+            return
+        if (root.hasSandboxImagesApi()) {
+            root.coverRefreshRequested(cid)
+            return
+        }
+        if (typeof disk.renderPage !== "function")
             return
         var key = Catalog.holdName(cid)
         if (key)
@@ -141,7 +418,9 @@ Item {
         var i
         for (i = 0; i < library.works.length; i++) {
             var w = library.works[i]
-            if (w && w.cid && w.kind !== "audiobook")
+            if (!w || !w.cid) continue
+            var ext = Catalog.extensionOf(w.filename)
+            if (ext === "pdf" || (ext === "epub" && root.hasSandboxImagesApi()))
                 root.paintCover(w.cid)
         }
     }
@@ -151,11 +430,12 @@ Item {
     }
 
     function refresh() {
+        var visibleWorks = library.displayWorks(Catalog.filterWithdrawn(library.works, library.savedWithdrawn))
         var mine = []
         var others = []
         var i
-        for (i = 0; i < library.works.length; i++) {
-            var w = library.works[i]
+        for (i = 0; i < visibleWorks.length; i++) {
+            var w = visibleWorks[i]
             if (!Catalog.matches(w, query))
                 continue
             if (root.isOwn(w))
@@ -163,6 +443,12 @@ Item {
             else
                 others.push(w)
         }
+        // A book you shared that also comes back from the catalog history
+        // stands on Your Shelf only.
+        var mineCids = {}
+        for (i = 0; i < mine.length; i++)
+            if (mine[i] && mine[i].cid) mineCids[String(mine[i].cid)] = true
+        others = others.filter(function (o) { return !(o && o.cid && mineCids[String(o.cid)]) })
         shownMine = Catalog.byAddTime(Catalog.uniqueCid(mine))
         shownOthers = Catalog.byAddTime(Catalog.uniqueCid(others))
         shown = mine.concat(others)
@@ -171,7 +457,20 @@ Item {
 
     function networkLine() {
         var words = { starting: "starting", running: "running", down: "not running" }
-        return "Logos Storage: " + words[library.storageState] + " · Logos Delivery: " + words[library.deliveryState]
+        var prefix = root.narrow ? "" : "Logos "
+        return prefix + "Storage: " + words[library.storageState] + " · " + prefix + "Delivery: " + words[library.deliveryState]
+    }
+
+    function mineEmptyLine() {
+        if (root.query) return "Nothing of yours matches that search."
+        return "Nothing here yet. Use Add to the shelf to share a book."
+    }
+
+    function othersEmptyLine() {
+        if (root.query) return "Nothing from others matches that search."
+        if (library.deliveryState === "starting") return "Looking for books from others…"
+        if (library.deliveryState === "down") return "Logos Delivery is not running, so books from others cannot load."
+        return "No books from others yet."
     }
 
     function bookCountLine() {
@@ -200,11 +499,12 @@ Item {
     }
 
     property int paintGen: 0
-    property int paintTimeoutMs: 12000
+    property int paintTimeoutMs: 30000
+    property bool paintFailed: false
 
     Timer {
         id: paintWatch
-        interval: 12000
+        interval: 30000
         repeat: false
         property int gen: 0
         onTriggered: {
@@ -212,14 +512,16 @@ Item {
             var url = String(root.readingPdfUrl)
             var item = root.readerPanel && root.readerPanel.pdfEngine
                        && root.readerPanel.pdfEngine.item
-            var ready = url.indexOf("page-") === 0
-                    && url.indexOf(".png") > 0
-                    && url.indexOf(":") < 0
-                    && url.indexOf("/") < 0
-                    && item
-                    && item.status === Image.Ready
+            var validUrl = root.hasSandboxImagesApi()
+                    ? SandboxImg.isSandboxImageUrl(url)
+                    : (url.indexOf("page-") === 0
+                       && url.indexOf(".png") > 0
+                       && url.indexOf(":") < 0
+                       && url.indexOf("/") < 0)
+            var ready = validUrl && item && item.status === Image.Ready
             if (ready)
                 return
+            root.paintFailed = true
             root.readingNote = "Could not draw this page."
         }
     }
@@ -250,9 +552,41 @@ Item {
     function startCorePaint(work, page, gen, item) {
         if (gen !== root.paintGen) return
         if (!work || !root.isOpen(root.reading, work)) return
+        disk.paintPdfCid = work.cid || ""
         disk.paintPdfPath = ""
         if (library && typeof library.destPath === "function")
             disk.paintPdfPath = library.destPath(work) || ""
+        if (root.hasSandboxImagesApi()) {
+            root.requestSandboxPage(work.cid, page, 640, function (res) {
+                var gotUrl = (res && res.ok && res.source) ? String(res.source) : ""
+                if (gen !== root.paintGen || !root || !root.isOpen(root.reading, work)) {
+                    if (gotUrl)
+                        root.releaseSandboxImageUrl(gotUrl)
+                    return
+                }
+                if (gotUrl && SandboxImg.isSandboxImageUrl(gotUrl)) {
+                    var prev = root.activeReaderSandboxUrl
+                    root.activeReaderSandboxUrl = gotUrl
+                    root.readingNote = ""
+                    root.readingPdfUrl = gotUrl
+                    if (prev)
+                        root.releaseSandboxImageUrl(prev)
+                    return
+                }
+                var msg = String((res && res.reason) || "")
+                if (Catalog.isTimeoutError(msg) && paintWatch.running)
+                    return
+                paintWatch.stop()
+                root.paintFailed = true
+                if (msg.indexOf("Could not draw") === 0)
+                    root.readingNote = msg
+                else if (msg)
+                    root.readingNote = "Could not draw this page. " + msg
+                else
+                    root.readingNote = "Could not draw this page."
+            })
+            return
+        }
         disk.renderPage(work.cid, page, 640, function (url, err) {
             if (gen !== root.paintGen) return
             if (!root || !root.isOpen(root.reading, work)) return
@@ -273,20 +607,44 @@ Item {
                 })
                 return
             }
-            paintWatch.stop()
             var msg = String(err || "")
+            if (Catalog.isTimeoutError(msg) && paintWatch.running)
+                return
+            paintWatch.stop()
+            root.paintFailed = true
             if (msg.indexOf("Could not draw") === 0)
                 root.readingNote = msg
             else if (msg)
                 root.readingNote = "Could not draw this page. " + msg
             else
                 root.readingNote = "Could not draw this page."
-        }, item)
+        }, item, function (coreErr) {
+            if (gen !== root.paintGen) return
+            if (!root || !root.isOpen(root.reading, work)) return
+            var msg = String(coreErr || "")
+            if (!msg || Catalog.isTimeoutError(msg))
+                return
+            var curItem = root.readerPanel && root.readerPanel.pdfEngine
+                          && root.readerPanel.pdfEngine.item
+            if (curItem && curItem.status === Image.Ready)
+                return
+            paintWatch.stop()
+            root.paintFailed = true
+            if (msg.indexOf("Could not draw") === 0)
+                root.readingNote = msg
+            else
+                root.readingNote = "Could not draw this page. " + msg
+        })
     }
 
     function paintCorePage(work, page) {
         if (!work || !Catalog.isPdf(root.readingPdf)) return
         var gen = ++root.paintGen
+        root.paintFailed = false
+        if (String(root.readingNote).indexOf("Could not draw") === 0)
+            root.readingNote = ""
+        if (root.hasSandboxImagesApi())
+            root.clearReaderPdfUrl()
         paintWatch.gen = gen
         paintWatch.interval = Math.max(400, root.paintTimeoutMs)
         paintWatch.restart()
@@ -297,50 +655,247 @@ Item {
         paintWait.tries = 0
         var engine = root.readerPanel ? root.readerPanel.pdfEngine : null
         var item = engine && engine.status === Loader.Ready ? engine.item : null
-        if (item) {
+        if (item || root.hasSandboxImagesApi()) {
             root.startCorePaint(work, page, gen, item)
             return
         }
         paintWait.start()
     }
 
+    function loadEpubBook(work) {
+        if (!work || !root.isOpen(root.reading, work)) return
+        var gen = ++root.epubLoadGen
+        root.readingNote = "Opening…"
+        disk.epubInfo(work.cid, function (info, err) {
+            if (gen !== root.epubLoadGen || !root.isOpen(root.reading, work))
+                return
+            if (!info || !info.chapters || !info.chapters.length) {
+                root.readingNote = err || "Could not open this EPUB."
+                return
+            }
+            root.readingEpubInfo = info
+            if (info.coverDataUrl && root.hasSandboxImagesApi())
+                root.paintCover(work.cid)
+            var savedPos = library.savedReadingPosition(work.cid)
+            var startChapter = savedPos
+                ? Math.max(0, Math.min(info.chapters.length - 1, savedPos.chapter))
+                : 0
+            var startBlock = savedPos ? Math.max(0, savedPos.block) : 0
+            root.loadEpubChapter(work, startChapter, startBlock, false)
+        })
+    }
+
+    function loadEpubChapter(work, chapterIdx, targetBlock, goToEnd) {
+        if (!work || !root.isOpen(root.reading, work) || !root.readingEpubInfo) return
+        var chapters = root.readingEpubInfo.chapters || []
+        if (chapterIdx < 0 || chapterIdx >= chapters.length) return
+        var gen = ++root.epubLoadGen
+        root.readingChapter = chapterIdx
+        var cached = root.readingChapterCache[chapterIdx]
+        if (cached && cached.length) {
+            root.readingNote = ""
+            reader.setTextBlocks(cached, targetBlock || 0, !!goToEnd)
+            return
+        }
+        root.readingNote = "Loading chapter…"
+        disk.epubChapter(work.cid, chapterIdx, function (ch, err) {
+            if (gen !== root.epubLoadGen || !root.isOpen(root.reading, work))
+                return
+            if (!ch || !ch.blocks || !ch.blocks.length) {
+                root.readingNote = err || "Could not load this chapter."
+                return
+            }
+            var nextCache = root.readingChapterCache || ({})
+            nextCache[chapterIdx] = ch.blocks
+            root.readingChapterCache = nextCache
+            root.readingNote = ""
+            reader.setTextBlocks(ch.blocks, targetBlock || 0, !!goToEnd)
+        })
+    }
+
+    function togglePdfTextMode(enabled) {
+        var work = root.reading
+        if (!work || !Catalog.isPdf(root.readingPdf)) return
+        if (!enabled) {
+            var cachedBack = root.pdfTextCache && root.pdfTextCache[work.cid]
+            if (cachedBack && cachedBack.pageBlocks && cachedBack.pageBlocks.length) {
+                var mapped = Catalog.blockToPdfPage(cachedBack.pageBlocks, reader.currentTextBlock())
+                mapped = Math.max(0, Math.min(root.readingPages.length - 1, mapped))
+                if (reader.page !== mapped)
+                    reader.page = mapped
+            }
+            root.readingTextMode = false
+            root.readingNote = ""
+            root.paintCorePage(work, reader.page)
+            return
+        }
+        root.readingTextMode = true
+        var pdfPage = reader.page
+        var cached = root.pdfTextCache && root.pdfTextCache[work.cid]
+        if (cached && cached.blocks && cached.blocks.length) {
+            var targetBlock = Catalog.pdfPageToBlock(cached.pageBlocks, pdfPage)
+            root.readingNote = ""
+            reader.setTextBlocks(cached.blocks, targetBlock, false)
+            return
+        }
+        var gen = ++root.pdfTextGen
+        reader.setTextBlocks([], 0, false)
+        root.readingNote = "Loading text…"
+        disk.pdfText(work.cid, function (data, err) {
+            if (gen !== root.pdfTextGen || !root.isOpen(root.reading, work) || !root.readingTextMode)
+                return
+            if (!data || !data.blocks || !data.blocks.length) {
+                root.readingNote = err || "Could not extract text from this PDF."
+                return
+            }
+            var nextCache = root.pdfTextCache || ({})
+            nextCache[work.cid] = data
+            root.pdfTextCache = nextCache
+            root.readingNote = ""
+            var target = Catalog.pdfPageToBlock(data.pageBlocks, reader.page)
+            reader.setTextBlocks(data.blocks, target, false)
+        })
+    }
+
+    // PDFs and text files remember their page (EPUBs keep chapter + block).
+    function setReadingPages(work, pages) {
+        root.readingPosReady = false
+        root.readingPages = pages
+        if (!work || !root.isOpen(root.reading, work) || root.readingEpub) return
+        var n = root.readingPages.length
+        if (!n) return
+        var saved = library.savedReadingPosition(work.cid)
+        var target = saved ? Math.max(0, Math.min(n - 1, saved.chapter)) : 0
+        if (target > 0 && reader.page !== target)
+            reader.page = target
+        root.readingPosReady = true
+    }
+
+    function savePagePosition(page) {
+        if (!root.readingPosReady || !root.reading || !root.reading.cid || root.readingEpub) return
+        if (!root.readingPages.length) return
+        library.saveReadingPosition(root.reading.cid, Math.max(0, page), 0)
+    }
+
     function open(work) {
         root.notice = ""
         if (library && typeof library.filledWork === "function")
             work = library.filledWork(work) || work
+        if (library && typeof library.displayWork === "function")
+            work = library.displayWork(work) || work
         if (work.kind === "audiobook") {
-            if (player) player.stop()
             listening = work
             listeningPath = ""
-            listeningNote = "Fetching from Logos Storage…"
-            audio.active = true
+            listeningNote = "Audio playback is not available in this Basecamp. Use Download to save it."
+            return
         } else {
+            paintWatch.stop()
+            paintWait.stop()
+            paintGen++
+            paintFailed = false
+            epubLoadGen++
+            pdfTextGen++
             reading = work
             readingPages = []
             readingNote = "Opening…"
             readingPdf = ""
-            readingPdfUrl = ""
+            root.clearReaderPdfUrl()
             readingPath = ""
+            readingEpub = Catalog.isEpub(work.filename)
+            readingPosReady = false
+            readerSaveNote = ""
+            readingEpubInfo = null
+            readingChapter = 0
+            readingChapterCache = ({})
+            readingTextMode = false
+            pdfTextCache = ({})
+            if (library && typeof library.savedTextFontSize === "function")
+                root.textFontSize = library.savedTextFontSize()
+            if (reader) {
+                reader.chaptersOpen = false
+                reader.setTextBlocks([], 0, false)
+            }
         }
         library.fetch(work)
     }
 
     function download(work) {
+        if (!work) return
+        if (library && typeof library.filledWork === "function")
+            work = library.filledWork(work) || work
+        if (library && typeof library.displayWork === "function")
+            work = library.displayWork(work) || work
         saving = work
-        var start = library.downloadsDir()
-        if (!start) start = library.homeDir
-        if (saveBrowse.pal !== root.pal) saveBrowse.pal = root.pal
-        saveBrowse.saveFolder = true
-        saveBrowse.openAt(start)
+        library.saveCopy(work)
+    }
+
+    function openEdit(work) {
+        if (!work) return
+        var target = (library && typeof library.filledWork === "function")
+            ? (library.filledWork(work) || work)
+            : work
+        if (library && typeof library.displayWork === "function")
+            target = library.displayWork(target) || target
+        if (!target || !target.cid) return
+        editingWork = target
+        editDialog.openFor(target)
+    }
+
+    function closeEdit() {
+        editingWork = null
+        if (reading && reader) reader.focusReader()
+        else root.forceActiveFocus()
+    }
+
+    function openStopSharing(work) {
+        if (!work) return
+        var target = (library && typeof library.filledWork === "function")
+            ? (library.filledWork(work) || work)
+            : work
+        if (library && typeof library.displayWork === "function")
+            target = library.displayWork(target) || target
+        if (!target || !target.cid || !root.isOwn(target)) return
+        stoppingWork = target
+        stopFinished = false
+        stopResultText = ""
+        stopResultOk = true
+    }
+
+    function closeStopSharing() {
+        if (library.stoppingShare) return
+        stoppingWork = null
+        stopFinished = false
+        stopResultText = ""
+        stopResultOk = true
+        if (reading && reader) reader.focusReader()
+        else root.forceActiveFocus()
     }
 
     function closeReader() {
+        if (reading && reading.cid && readingEpub && reader && reader.textReader.screenCount > 0)
+            library.saveReadingPosition(reading.cid, readingChapter, reader.currentTextBlock())
+        paintWatch.stop()
+        paintWait.stop()
+        paintGen++
+        paintFailed = false
+        epubLoadGen++
+        pdfTextGen++
+        reader.fullScreen = false
+        reader.chaptersOpen = false
+        reader.setTextBlocks([], 0, false)
         reading = null
         readingPages = []
         readingPdf = ""
-        readingPdfUrl = ""
+        root.clearReaderPdfUrl()
         readingPath = ""
         readingNote = ""
+        readingEpub = false
+        readingEpubInfo = null
+        readingChapter = 0
+        readingChapterCache = ({})
+        readingTextMode = false
+        pdfTextCache = ({})
+        root.forceActiveFocus()
     }
 
     function closePlayer() {
@@ -354,8 +909,27 @@ Item {
 
     FileBytes {
         id: disk
+        sandboxMode: root.sandboxImagesActive
         caller: function (module, method, args, done, timeoutMs) {
             library.call(module, method, args, done, timeoutMs)
+        }
+        onPageRendered: function (cid, page, rel) {
+            if (root.hasSandboxImagesApi()) return
+            if (!root.reading || String(root.reading.cid) !== String(cid)) return
+            if (!root.readerPanel || root.readerPanel.page !== page) return
+            var item = root.readerPanel.pdfEngine && root.readerPanel.pdfEngine.item
+            if (item && item.status === Image.Ready) return
+            root.paintFailed = false
+            if (String(root.readingNote).indexOf("Could not draw") === 0)
+                root.readingNote = ""
+            var gen = root.paintGen
+            root.readingPdfUrl = ""
+            Qt.callLater(function () {
+                if (gen !== root.paintGen) return
+                if (root.reading && String(root.reading.cid) === String(cid)
+                        && root.readerPanel && root.readerPanel.page === page)
+                    root.readingPdfUrl = rel
+            })
         }
     }
 
@@ -374,6 +948,26 @@ Item {
 
         onWorksChanged: root.refresh()
 
+        onOverridesRevChanged: {
+            root.refresh()
+            if (root.reading && root.reading.cid)
+                root.reading = library.displayWork(library.filledWork(root.reading) || root.reading)
+            if (root.listening && root.listening.cid)
+                root.listening = library.displayWork(library.filledWork(root.listening) || root.listening)
+        }
+
+        onStopShareDone: function (cid, title, ok, message) {
+            if (root.reading && root.reading.cid && String(root.reading.cid) === String(cid))
+                root.closeReader()
+            if (root.listening && root.listening.cid && String(root.listening.cid) === String(cid))
+                root.closePlayer()
+            root.stopFinished = true
+            root.stopResultOk = ok
+            root.stopResultText = message
+            root.notice = message
+            root.refresh()
+        }
+
         onShared: function (title, announced) {
             root.adding = false
             upload.reset()
@@ -386,9 +980,22 @@ Item {
             upload.note = why
         }
 
+        onChainFetchReady: function (stagedPath, size, chainCid, lnsName, sourceLabel) {
+            upload.applyChainFile(stagedPath, size, chainCid, lnsName, sourceLabel)
+        }
+
+        onChainFetchFailed: function (why) {
+            upload.note = why
+        }
+
+        onFetchStatusChanged: function (work, note) {
+            if (root.isOpen(root.reading, work))
+                root.readingNote = note
+        }
+
         onTextReady: function (work, text) {
             if (!root.isOpen(root.reading, work)) return
-            root.readingPages = Catalog.paginate(text, Catalog.PAGE_CHARS)
+            root.setReadingPages(work, Catalog.paginate(text, Catalog.PAGE_CHARS))
             root.readingNote = root.readingPages.length ? "" : "This file is empty."
         }
 
@@ -400,7 +1007,7 @@ Item {
                 return
             }
             root.readingPdf = pdf
-            root.readingPages = Catalog.isPdf(pdf) ? Catalog.pdfPages(pdf) : Catalog.paginate(pdf, Catalog.PAGE_CHARS)
+            root.setReadingPages(work, Catalog.isPdf(pdf) ? Catalog.pdfPages(pdf) : Catalog.paginate(pdf, Catalog.PAGE_CHARS))
             if (!root.readingPages.length) {
                 root.readingNote = "Could not fetch this book. Logos Storage returned an empty file."
                 return
@@ -411,12 +1018,29 @@ Item {
             // QFile-writes page-<cid>-N.png to PdfPages.pathFor (this Loader
             // document). Image.source is that relative name. Never file://,
             // never data:, never a QML XHR PUT. Never a guessed qml dir.
-            if (library.isMine(work)) {
+            if (library.isMine(work) && !Catalog.isPageStub(pdf)) {
                 var staged = library && library.lastShareFile
                              ? library.lastShareFile[work.cid] : ""
-                disk.persistHold(work.cid, pdf, function () {}, staged)
+                disk.persistHold(work.cid, pdf, function (ok, holdPath) {
+                    if (ok && holdPath) {
+                        library.rememberHold(work.cid, holdPath)
+                        library.dropCachedBytes(work.cid)
+                    }
+                    // Repaint after hold only when the first paint failed.
+                    if (root.isOpen(root.reading, work) && root.paintFailed)
+                        root.paintCorePage(work, root.readerPanel ? root.readerPanel.page : 0)
+                }, staged)
             }
             root.paintCorePage(work, root.readerPanel ? root.readerPanel.page : 0)
+            if (root.hasSandboxImagesApi())
+                root.paintCover(work.cid)
+        }
+
+        onEpubReady: function (work, path) {
+            if (!root.isOpen(root.reading, work)) return
+            root.readingPath = path || ""
+            root.readingEpub = true
+            root.loadEpubBook(work)
         }
 
         onFileReady: function (work, path) {
@@ -430,9 +1054,10 @@ Item {
                 }
             } else if (root.isOpen(root.reading, work)) {
                 root.readingPath = path
+                if (root.readingEpub) return
                 if (root.readingPages.length) return
                 if (String(root.readingPdf).indexOf("%PDF-") === 0) {
-                    root.readingPages = Catalog.pdfPages(root.readingPdf)
+                    root.setReadingPages(work, Catalog.pdfPages(root.readingPdf))
                     root.readingNote = root.readingPages.length ? ""
                         : "Could not fetch this book. Logos Storage returned an empty file."
                     return
@@ -448,8 +1073,23 @@ Item {
                 else if (root.isOpen(root.reading, work)) root.readingNote = Catalog.CHOOSE_AGAIN
                 return
             }
+            if (note === Catalog.OFFLINE_BOOK || note === Catalog.CHAIN_MODULES_MISSING) {
+                if (root.isOpen(root.listening, work)) root.listeningNote = note
+                else if (root.isOpen(root.reading, work)) root.readingNote = note
+                return
+            }
             if (root.isOpen(root.listening, work)) root.listeningNote = "Could not fetch this audiobook. " + why
             else if (root.isOpen(root.reading, work)) root.readingNote = "Could not fetch this book. " + why
+        }
+
+        onWorkAvailable: function (work) {
+            if (!work) return
+            var shownWork = library.displayWork(work) || work
+            if (root.isOpen(root.reading, work) && !(reader && reader.hasActiveContent)) {
+                root.open(shownWork)
+                return
+            }
+            root.notice = "“" + shownWork.title + "” is available now."
         }
 
         onFileChosen: function (path) {
@@ -458,27 +1098,20 @@ Item {
 
         onSaveReady: function (work, path) {
             root.saving = null
-            root.notice = "Saved “" + work.title + "” to " + path
+            var name = Catalog.fileNameOf(path) || Catalog.saveName(work)
+            var msg = "Saved to Downloads/Parallel Shelf/" + name
+            root.notice = msg
+            if (root.listening && work && root.listening.id === work.id)
+                root.listeningNote = msg
+            if (root.reading && work && root.reading.id === work.id)
+                root.readerSaveNote = msg
         }
 
         onSaveFailed: function (work, why) {
             root.saving = null
             root.notice = why
-        }
-    }
-
-    // Audio is loaded the first time an audiobook is opened. If this Basecamp
-    // has no audio playback the shelf still works; the file is saved instead.
-    Loader {
-        id: audio
-        active: false
-        source: "Player.qml"
-    }
-
-    Connections {
-        target: root.player
-        function onFailed(why) {
-            root.listeningNote = "Saved to " + root.listeningPath + ", but it could not be played here. " + why
+            if (root.reading && work && root.reading.id === work.id)
+                root.readerSaveNote = why
         }
     }
 
@@ -515,11 +1148,17 @@ Item {
         }
 
         Text {
+            id: statusText
+            objectName: "shelf.status"
             z: 8
             anchors.left: parent.left
             anchors.leftMargin: 18
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 16
+            anchors.bottomMargin: root.narrow ? 10 : 16
+            width: root.narrow
+                   ? Math.max(0, parent.width - 36)
+                   : Math.min(implicitWidth, Math.max(0, parent.width - 36 - countText.implicitWidth - 12))
+            elide: Text.ElideRight
             color: "#f5fbff"
             font.pixelSize: 12
             font.family: "Avenir Next"
@@ -529,11 +1168,13 @@ Item {
         }
 
         Text {
+            id: countText
+            objectName: "shelf.count"
             z: 8
             anchors.right: parent.right
             anchors.rightMargin: 18
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 16
+            anchors.bottomMargin: root.narrow ? Math.max(32, statusText.height + 14) : 16
             color: "#f5fbff"
             font.pixelSize: 12
             font.family: "Avenir Next"
@@ -550,13 +1191,13 @@ Item {
             library: root.library
             works: root.shownMine
             heading: "Your Shelf"
-            emptyLine: ""
-            anchors.left: parent.left
-            anchors.leftMargin: 18
-            anchors.top: parent.top
-            anchors.topMargin: 148
-            anchors.bottom: floor.top
-            width: (parent.width - 168) / 2
+            emptyLine: root.mineEmptyLine()
+            // Plain geometry, no anchors: switching anchors on and off at
+            // runtime left stale sizes when the window crossed 700 px.
+            x: 18
+            y: root.narrow ? search.y + search.height + 12 : 148
+            width: root.narrow ? parent.width - 36 : (parent.width - 168) / 2
+            height: root.narrow ? Math.max(0, (floor.y - y - 20) / 2) : Math.max(0, floor.y - y)
             z: 2
         }
 
@@ -568,19 +1209,18 @@ Item {
             library: root.library
             works: root.shownOthers
             heading: "Parallel Shelf"
-            emptyLine: ""
-            anchors.right: parent.right
-            anchors.rightMargin: 18
-            anchors.top: parent.top
-            anchors.topMargin: 148
-            anchors.bottom: floor.top
-            width: (parent.width - 168) / 2
+            emptyLine: root.othersEmptyLine()
+            x: parent.width - 18 - width
+            y: root.narrow ? leftCase.y + leftCase.height + 8 : 148
+            width: leftCase.width
+            height: Math.max(0, floor.y - y - (root.narrow ? 12 : 0))
             z: 2
         }
 
         Item {
             id: neon
             objectName: "neonLight"
+            visible: !root.narrow
             property bool lit: false
             width: 92
             height: 14
@@ -680,11 +1320,10 @@ Item {
 
         ShelfButton {
             id: add
+            objectName: "shelf.add"
             z: 9
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.topMargin: 16
-            anchors.rightMargin: 18
+            x: root.narrow ? 18 : parent.width - 18 - width
+            y: root.narrow ? heading.y + heading.height + 8 : 16
             pal: root.roomPal
             primary: true
             text: "Add to the shelf"
@@ -701,8 +1340,7 @@ Item {
             anchors.top: parent.top
             anchors.topMargin: 12
             anchors.leftMargin: 18
-            anchors.right: add.left
-            anchors.rightMargin: 12
+            width: root.narrow ? parent.width - 36 : add.x - 12 - 18
             spacing: 12
 
             Image {
@@ -745,11 +1383,12 @@ Item {
         }
 
         Text {
+            id: noticeText
+            objectName: "shelf.notice"
             z: 9
-            anchors.left: heading.left
-            anchors.top: heading.bottom
-            anchors.topMargin: 2
-            anchors.right: add.left
+            x: 18
+            y: root.narrow ? add.y + add.height + 6 : heading.y + heading.height + 2
+            width: root.narrow ? parent.width - 36 : add.x - 18
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
             color: "#f5fbff"
@@ -763,11 +1402,11 @@ Item {
 
         ShelfField {
             id: search
+            objectName: "shelf.search"
             z: 9
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.topMargin: 96
+            y: root.narrow ? (noticeText.visible ? noticeText.y + noticeText.height : add.y + add.height) + 10 : 96
             anchors.leftMargin: 18
             anchors.rightMargin: 18
             pal: root.roomPal
@@ -789,6 +1428,8 @@ Item {
             player: root.player
             note: root.listeningNote
             fetching: root.listeningPath ? 0 : library.fetchProgress
+            saving: !!(library.saveBusy && root.saving && root.listening && root.saving.id === root.listening.id)
+            onDownloadRequested: function (w) { if (w) root.download(w) }
             onClosed: root.closePlayer()
         }
     }
@@ -808,7 +1449,7 @@ Item {
                 else if (saveBrowse.picking) {
                     saveBrowse.close()
                     root.saving = null
-                } else if (!library.sharing) root.adding = false
+                } else if (!library.sharing && !library.fetchingChain) root.adding = false
             }
         }
     }
@@ -823,13 +1464,26 @@ Item {
         homeDir: library.homeDir
         busy: library.sharing
         progress: library.shareProgress
+        fetchingChain: library.fetchingChain
+        chainStatus: library.chainFetchStatus
+        chainProgress: library.chainFetchProgress
+        onFetchChainRequested: function (query) {
+            note = ""
+            library.fetchForAdd(query)
+        }
         onShare: function (title, author, source) {
             note = ""
-            library.share(title, author, source)
+            var meta = (upload.chainCid || upload.chainName)
+                ? { chain: upload.chainCid, name: upload.chainName }
+                : null
+            library.share(title, author, source, meta)
         }
         onCancel: {
             if (library.sharing) library.cancelShare()
+            if (library.fetchingChain) library.cancelChainFetch()
             root.adding = false
+            // Never keep a picked file around for the next Add.
+            upload.reset()
         }
         onPickRequested: {
             if (upload.hasDialog) {
@@ -866,11 +1520,106 @@ Item {
         pdfBytes: root.readingPdf
         progress: library.fetchProgress
         pdfUrl: root.readingPdfUrl
+        showingEpub: root.readingEpub
+        textMode: root.readingTextMode
+        textChapters: (root.readingEpubInfo && root.readingEpubInfo.chapters) ? root.readingEpubInfo.chapters : []
+        textChapter: root.readingChapter
+        textFontSize: root.textFontSize
+        canStopSharing: root.reading !== null && root.isOwn(root.reading)
+        stoppingShare: library.stoppingShare
         onClosed: root.closeReader()
+        onEditRequested: function (w) { root.openEdit(w) }
+        onDownloadRequested: function (w) {
+            root.readerSaveNote = ""
+            if (w) root.download(w)
+        }
+        saving: !!(root.saving && root.reading && root.saving.id === root.reading.id)
+        saveBusy: library.saveBusy
+        saveNote: root.readerSaveNote
+        onStopSharingRequested: function (w) { root.openStopSharing(w) }
+        onPdfPageReady: {
+            paintWatch.stop()
+            root.paintFailed = false
+            if (String(root.readingNote).indexOf("Could not draw") === 0)
+                root.readingNote = ""
+        }
         onPageChanged: {
-            if (root.reading && Catalog.isPdf(root.readingPdf))
+            if (!root.readingTextMode)
+                root.savePagePosition(reader.page)
+            if (root.reading && Catalog.isPdf(root.readingPdf) && !root.readingTextMode)
                 root.paintCorePage(root.reading, reader.page)
         }
+        onTextModeToggled: function (enabled) {
+            root.togglePdfTextMode(enabled)
+        }
+        onFontSizeChangeRequested: function (newSize) {
+            root.textFontSize = Catalog.clampFontSize(newSize)
+            library.setSavedTextFontSize(root.textFontSize)
+        }
+        onChapterRequested: function (chapterIndex, goToEnd) {
+            if (root.reading && root.readingEpub)
+                root.loadEpubChapter(root.reading, chapterIndex, 0, goToEnd)
+        }
+        onTextPositionChanged: function (chapterIndex, blockIndex) {
+            if (root.reading && root.reading.cid && root.readingEpub) {
+                library.saveReadingPosition(root.reading.cid, chapterIndex, blockIndex)
+            } else if (root.reading && root.readingTextMode && Catalog.isPdf(root.readingPdf)) {
+                var cachedText = root.pdfTextCache && root.pdfTextCache[root.reading.cid]
+                if (cachedText && cachedText.pageBlocks && cachedText.pageBlocks.length)
+                    root.savePagePosition(Catalog.blockToPdfPage(cachedText.pageBlocks, blockIndex))
+            }
+        }
+    }
+
+    Rectangle {
+        z: 25
+        anchors.fill: parent
+        color: "#aa1c2321"
+        visible: root.editingWork !== null || root.stoppingWork !== null
+
+        MouseArea {
+            anchors.fill: parent
+            onWheel: function (wheel) { wheel.accepted = true }
+            onClicked: {
+                if (root.editingWork) root.closeEdit()
+                else if (root.stoppingWork && !library.stoppingShare) root.closeStopSharing()
+            }
+        }
+    }
+
+    EditWorkDialog {
+        id: editDialog
+        z: 30
+        anchors.centerIn: parent
+        visible: root.editingWork !== null
+        pal: root.pal
+        onSaveRequested: function (cid, title, author) {
+            if (library.saveOverride(cid, title, author))
+                root.closeEdit()
+        }
+        onUseOriginalRequested: function (cid) {
+            library.clearOverride(cid)
+            root.closeEdit()
+        }
+        onCancelRequested: root.closeEdit()
+    }
+
+    StopSharingDialog {
+        id: stopDialog
+        z: 30
+        anchors.centerIn: parent
+        visible: root.stoppingWork !== null
+        pal: root.pal
+        work: root.stoppingWork
+        busy: library.stoppingShare
+        finished: root.stopFinished
+        resultText: root.stopResultText
+        resultOk: root.stopResultOk
+        onConfirmRequested: function (w) {
+            library.stopSharing(w)
+        }
+        onCancelRequested: root.closeStopSharing()
+        onCloseRequested: root.closeStopSharing()
     }
 
 }

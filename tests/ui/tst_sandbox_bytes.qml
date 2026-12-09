@@ -1,6 +1,6 @@
 import QtQuick 2.15
 import QtTest 1.2
-import Qt.labs.settings 1.0
+import QtCore
 import "../../src/qml"
 import "../../src/qml/catalog.js" as Catalog
 
@@ -13,7 +13,7 @@ Item {
     width: 960
     height: 680
 
-    readonly property string pdf: "/cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/internal/farewell-to-westphalia-foss-edition.pdf"
+    readonly property string pdf: "/tmp/parallel-shelf-tests/farewell-to-westphalia-foss-edition.pdf"
 
     Component { id: networkMaker; FakeNetwork {} }
     Component { id: memoryMaker; Settings { category: "parallel_shelf_v1" } }

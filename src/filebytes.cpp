@@ -1,6 +1,33 @@
 #include "filebytes.h"
+#include "epub.h"
+#include "file_meta.h"
 #include "file_read.h"
 #include "page_render.h"
+#include "pdf_text.h"
+
+#include <QByteArray>
+#include <QHash>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMutex>
+#include <QMutexLocker>
+#include <atomic>
+
+namespace {
+
+QMutex &sandboxStoreMutex()
+{
+    static QMutex m;
+    return m;
+}
+
+QHash<QString, QImage> &sandboxStore()
+{
+    static QHash<QString, QImage> store;
+    return store;
+}
+
+} // namespace
 
 FileBytes::FileBytes(QObject *parent)
     : QObject(parent)
@@ -30,6 +57,11 @@ QString FileBytes::mkdir(const QString &path) const
 QString FileBytes::fetchDest(const QString &id, const QString &ext) const
 {
     return parallelShelfFetchDest(id, ext);
+}
+
+QString FileBytes::downloadDest(const QString &filename) const
+{
+    return parallelShelfUniqueDownloadPath(filename);
 }
 
 QString FileBytes::holdFile(const QString &cid) const
@@ -67,6 +99,37 @@ QString FileBytes::stageShare(const QString &path) const
     return parallelShelfStageShare(path);
 }
 
+QString FileBytes::stageDest(const QString &filename) const
+{
+    return parallelShelfStageDest(filename);
+}
+
+qint64 FileBytes::writeBase64Piece(const QString &path, int offset, const QString &b64Piece) const
+{
+    qint64 newEnd = offset;
+    if (!parallelShelfWriteBase64Piece(path, offset, b64Piece, &newEnd))
+        return -1;
+    return newEnd;
+}
+
+QString FileBytes::sha256File(const QString &path) const
+{
+    return parallelShelfSha256File(path);
+}
+
+QString FileBytes::readBase64(const QString &path) const
+{
+    if (!parallelShelfAllowDiskRead(path))
+        return QString();
+    const QString resolved = parallelShelfResolvePath(path);
+    if (resolved.isEmpty() || !parallelShelfIsRegularFile(resolved))
+        return QString();
+    QFile f(resolved);
+    if (!f.open(QIODevice::ReadOnly))
+        return QString();
+    return QString::fromLatin1(f.readAll().toBase64());
+}
+
 bool FileBytes::rememberSource(const QString &cid, const QString &path) const
 {
     return parallelShelfRememberSource(cid, path);
@@ -82,7 +145,139 @@ bool FileBytes::copyFile(const QString &src, const QString &dest) const
     return parallelShelfCopyFile(src, dest);
 }
 
-QString FileBytes::renderPage(const QString &cid, int page, int width) const
+QString FileBytes::renderPage(const QString &cid, int page, int width, const QString &dest) const
 {
-    return parallelShelfRenderPage(cid, page, width);
+    return parallelShelfRenderPage(cid, page, width, dest);
+}
+
+QString FileBytes::renderPageDataUrl(const QString &cid, int page, int width) const
+{
+    return parallelShelfRenderPageDataUrl(cid, page, width);
+}
+
+int FileBytes::pdfPageCount(const QString &cid, const QString &path) const
+{
+    return parallelShelfPdfPageCount(cid, path);
+}
+
+static QString fileBytesCoreReply(bool ok, const QJsonValue &value, const QString &error)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("success"), ok);
+    o.insert(QStringLiteral("value"), value);
+    o.insert(QStringLiteral("error"), error);
+    return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
+}
+
+QString FileBytes::epubInfo(const QString &cid) const
+{
+    QString err;
+    const QJsonObject info = parallelShelfEpubInfo(cid, &err);
+    if (info.isEmpty())
+        return fileBytesCoreReply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not read EPUB.") : err);
+    return fileBytesCoreReply(true, QJsonValue(info), QString());
+}
+
+QString FileBytes::epubChapter(const QString &cid, int index) const
+{
+    QString err;
+    const QJsonObject ch = parallelShelfEpubChapter(cid, index, &err);
+    if (ch.isEmpty())
+        return fileBytesCoreReply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not read chapter.") : err);
+    return fileBytesCoreReply(true, QJsonValue(ch), QString());
+}
+
+QString FileBytes::pdfText(const QString &cid) const
+{
+    QString err;
+    const QJsonObject text = parallelShelfPdfText(cid, &err);
+    if (text.isEmpty())
+        return fileBytesCoreReply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not extract PDF text.") : err);
+    return fileBytesCoreReply(true, QJsonValue(text), QString());
+}
+
+QString FileBytes::fileMeta(const QString &path) const
+{
+    QString err;
+    const QJsonObject meta = parallelShelfFileMetaJson(path, &err);
+    if (meta.isEmpty())
+        return fileBytesCoreReply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("File not found.") : err);
+    return fileBytesCoreReply(true, QJsonValue(meta), QString());
+}
+
+QString FileBytes::forgetHold(const QString &cid) const
+{
+    const QJsonObject res = parallelShelfForgetHold(cid);
+    if (res.isEmpty())
+        return fileBytesCoreReply(false, QJsonValue(), QStringLiteral("Missing book CID."));
+    return fileBytesCoreReply(true, QJsonValue(res), QString());
+}
+
+QString FileBytes::commitVerifiedFile(const QString &src, const QString &dest,
+                                      const QString &expectedSha256) const
+{
+    QString err;
+    const QString committed = parallelShelfCommitVerifiedFile(src, dest, expectedSha256, &err);
+    if (committed.isEmpty())
+        return fileBytesCoreReply(false, QJsonValue(),
+                                  err.isEmpty() ? QStringLiteral("This file failed its SHA-256 check.") : err);
+    return fileBytesCoreReply(true, QJsonValue(committed), QString());
+}
+
+void FileBytes::setLegacyViewWrite(bool enabled) const
+{
+    parallelShelfSetLegacyViewWrite(enabled);
+}
+
+bool FileBytes::legacyViewWrite() const
+{
+    return parallelShelfLegacyViewWriteEnabled();
+}
+
+QString FileBytes::sandboxSourceFor(const QString &dataUrl) const
+{
+    static const QString kPngPrefix = QStringLiteral("data:image/png;base64,");
+    static const QString kJpgPrefix = QStringLiteral("data:image/jpeg;base64,");
+    const char *fmt = nullptr;
+    QString payload;
+    if (dataUrl.startsWith(kPngPrefix)) {
+        fmt = "PNG";
+        payload = dataUrl.mid(kPngPrefix.size());
+    } else if (dataUrl.startsWith(kJpgPrefix)) {
+        fmt = "JPG";
+        payload = dataUrl.mid(kJpgPrefix.size());
+    } else {
+        return QString();
+    }
+    const QByteArray bytes = QByteArray::fromBase64(payload.toLatin1());
+    if (bytes.isEmpty() || bytes.size() > kParallelShelfMaxSandboxImageBytes)
+        return QString();
+    const QImage img = QImage::fromData(bytes, fmt);
+    if (img.isNull() || img.width() <= 0 || img.height() <= 0
+            || img.width() > 4096 || img.height() > 4096)
+        return QString();
+
+    static std::atomic<quint64> nextId{0};
+    const QString id = QString::number(++nextId);
+    {
+        QMutexLocker lock(&sandboxStoreMutex());
+        sandboxStore().insert(id, img);
+    }
+    return QStringLiteral("image://sandbox-media/") + id;
+}
+
+bool FileBytes::sandboxRelease(const QString &url) const
+{
+    static const QString kPrefix = QStringLiteral("image://sandbox-media/");
+    if (!url.startsWith(kPrefix))
+        return false;
+    const QString id = url.mid(kPrefix.size());
+    QMutexLocker lock(&sandboxStoreMutex());
+    return sandboxStore().remove(id) > 0;
+}
+
+QImage FileBytes::sandboxImageLookup(const QString &id)
+{
+    QMutexLocker lock(&sandboxStoreMutex());
+    return sandboxStore().value(id);
 }

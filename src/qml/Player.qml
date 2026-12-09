@@ -1,41 +1,21 @@
-import QtQuick
-import QtMultimedia
+import QtQuick 2.15
 
-// Kept in its own file and loaded on demand. If this Basecamp build has no
-// audio playback, only this file fails and the shelf still opens.
+// In-app audio playback is unavailable on Basecamp 0.4.1 (outside the QML
+// module allowlist in AllowedQtModules.h). This stub is never loaded;
+// audiobook cards offer Download instead.
 Item {
     id: box
-
-    readonly property bool playing: media.playbackState === MediaPlayer.PlayingState
-    readonly property int position: media.position
-    readonly property int duration: media.duration
+    readonly property bool playing: false
+    readonly property int position: 0
+    readonly property int duration: 0
 
     signal failed(string why)
 
     function load(url) {
-        media.source = url
-        media.play()
+        failed("Audio playback is not available in this Basecamp.")
     }
 
-    function toggle() {
-        if (box.playing) media.pause()
-        else media.play()
-    }
-
-    function seek(ms) {
-        media.position = ms
-    }
-
-    function stop() {
-        media.stop()
-        media.source = ""
-    }
-
-    MediaPlayer {
-        id: media
-        audioOutput: AudioOutput {}
-        onErrorOccurred: function (error, errorString) {
-            box.failed(errorString)
-        }
-    }
+    function toggle() {}
+    function seek(ms) {}
+    function stop() {}
 }

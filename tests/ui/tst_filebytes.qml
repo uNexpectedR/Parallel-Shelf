@@ -42,7 +42,10 @@ Item {
             verify(files, "FileBytes plugin loaded in the view")
             var dir = files.mkdir("/tmp/parallel-shelf-tests/appdata/parallel-shelf/book.pdf")
             verify(dir.length > 0 && dir.charAt(0) === "/", "mkdir returns a path")
-            verify(files.writePiece("/tmp/parallel-shelf-tests/appdata/parallel-shelf/book.pdf", 0, ""))
+            verify(!files.writePiece("/tmp/parallel-shelf-tests/appdata/parallel-shelf/book.pdf", 0, ""),
+                   "writePiece outside core app folder is refused")
+            verify(files.writePiece(dir + "/book.pdf", 0, ""),
+                   "writePiece inside core app folder succeeds")
             console.log("MKDIR_QML dir=" + dir)
         }
     }

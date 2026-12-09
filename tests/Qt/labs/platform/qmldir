@@ -1,3 +1,2 @@
-module Qt.labs.platform
-singleton StandardPaths 1.0 StandardPaths.qml
-singleton StandardPaths 1.1 StandardPaths.qml
+# Retired stub: Parallel Shelf 0.2.0 uses QtCore StandardPaths instead of
+# Qt.labs.platform (blocked by Basecamp 0.4.1). Safe to remove with git rm.

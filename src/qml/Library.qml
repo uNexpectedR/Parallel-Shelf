@@ -1,6 +1,5 @@
 import QtQuick 2.15
-import Qt.labs.settings 1.0
-import Qt.labs.platform 1.1
+import QtCore
 import "catalog.js" as Catalog
 
 // The Logos side of Parallel Shelf. Nothing in here draws anything.
@@ -62,16 +61,36 @@ Item {
     property var saveAfter: null
     property string lastLocalMiss: ""
     property var shelfOwned: ({})
+    property int overridesRev: 0
+    property bool stoppingShare: false
+    property string stoppingCid: ""
+    property int stopShareGen: 0
+    property int stopRemoveTimeoutMs: 60000
+    property string stopRemoveError: ""
+    property var _stopFinish: null
+    property var _stopPublishDone: null
+    property bool fetchingChain: false
+    property string chainFetchStatus: ""
+    property real chainFetchProgress: 0
+    property int chainFetchGen: 0
+    property int chainReadGen: 0
+    property int chainFallbackMs: 20000
 
     signal shared(string title, bool announced)
     signal shareFailed(string why)
     signal textReady(var work, string text)
     signal fileReady(var work, string path)
     signal bytesReady(var work, string bytes)
+    signal epubReady(var work, string path)
     signal fetchFailed(var work, string why)
+    signal fetchStatusChanged(var work, string note)
     signal fileChosen(string path)
     signal saveReady(var work, string path)
     signal saveFailed(var work, string why)
+    signal workAvailable(var work)
+    signal stopShareDone(string cid, string title, bool ok, string message)
+    signal chainFetchReady(string stagedPath, int size, string chainCid, string lnsName, string sourceLabel)
+    signal chainFetchFailed(string why)
 
     onFetchFailed: {
         openWatch.stop()
@@ -87,8 +106,19 @@ Item {
     property bool fileDone: false
 
     property int deliveryTries: 0
+    property bool deliveryStartPending: false
+    property bool deliverySubscribed: false
+    property bool deliveryHistoryReceived: false
+    property int historyFallbackMs: 2000
+    property string lastDeliveryError: ""
+    property int deliveryProbeTries: 0
+    property int deliveryProbeMax: 40
+    property bool deliveryProbeBusy: false
+    property int deliveryStartGen: 0
     property int storePeer: 0
+    readonly property int seenCap: 2000
     property var seenMessages: ({})
+    property var seenMessageOrder: []
     property string unannounced: ""
 
     property var queue: []
@@ -96,10 +126,18 @@ Item {
     property string jobBytes: ""
     property int jobWant: 0
     property int jobSeen: 0
+    property int jobProgressBytes: 0
+    property int fileProgressBytes: 0
+    property int storageStartPolls: 0
+    property bool ignoreStandardPaths: false
+    property var retryWorks: ({})
+    property var retryCatalogs: ({})
+    property string bgManifestCid: ""
     property string lastCall: ""
     property string lastCallError: ""
     property bool lastStorageNoise: false
     property var fetchedCatalogs: ({})
+    property var fetchedCatalogOrder: []
     property int largestCatalog: 0
     property string lastEventKey: ""
 
@@ -125,6 +163,7 @@ Item {
     property string sharePullBytes: ""
     property var sharePullFinish: null
     property var byCid: ({})
+    property var destById: ({})
     readonly property string shelfEpoch: "1.0.0"
     property var openingWork: null
     property var pendingUpload: null
@@ -133,18 +172,31 @@ Item {
 
     property bool catalogBusy: false
     property bool catalogStale: false
+    property bool catalogStaleAllowEmpty: false
     property string catalogSession: ""
     property var catalogParts: []
     property int catalogPart: 0
     property int catalogCount: 0
     property int catalogFailures: 0
     property int catalogGen: 0
+    property int catalogChunkGen: 0
+    property int catalogChunkTimeoutMs: 30000
+    property int catalogTimeoutMs: 30000
+    property int shareGen: 0
+    property string shareStage: ""
+    property int shareTimeoutMs: 60000
 
+    // The logos.dev store nodes, copied from logos-delivery
+    // logos_delivery/waku/factory/networks_config.nim, LogosDevConf.storeNodes,
+    // at the revision Delivery 0.4.0 pins (686d3b78). The peer ids change when
+    // the fleet is redeployed: copy them again on every Delivery bump.
     readonly property var storePeers: [
-        "/dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby",
-        "/dns4/delivery-02.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmMK7PYygBtKUQ8EHp7EfaD3bCEsJrkFooK8RQ2PVpJprH",
-        "/dns4/delivery-01.gc-us-central1-a.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAm4S1JYkuzDKLKQvwgAhZKs9otxXqt8SCGtB4hoJP1S397",
-        "/dns4/delivery-02.gc-us-central1-a.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAm8Y9kgBNtjxvCnf1X6gnZJW5EGE4UwwCL3CCm55TwqBiH"
+        "/dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmQabBHENv6kgCHAT8Cic517WQqE6RRtrmKVRCDVfazVNj",
+        "/dns4/delivery-02.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmHCgyhHbfhoSdWcsU1ka7Dpx9ZEXfi2qDqSGL2RwnNv4t",
+        "/dns4/delivery-01.gc-us-central1-a.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAkwEoBh8ALMQDQbK2augCbpc4Ex8mt4e2JWpP9xnSPetoi",
+        "/dns4/delivery-02.gc-us-central1-a.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAm9FDUrL2iGDsEFYntjLAFrZEoENgEYjHvPvM14acFCZ3Z",
+        "/dns4/delivery-01.ac-cn-hongkong-c.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmGrh92YTu2UpCHeY8tWAfUhwCkzt48zcX2jjrimQrbEbq",
+        "/dns4/delivery-02.ac-cn-hongkong-c.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAm4e3iRT5XumvXDGy2Xa2XybTJsLtqkTiEQacjs2zq661K"
     ]
 
     Settings {
@@ -155,19 +207,107 @@ Item {
         property string locals: ""
         property string holds: ""
         property string epoch: ""
+        property string downloaded: ""
+        property int textFontSize: 17
+        property string readingPositions: ""
+        property string overrides: ""
+        property string withdrawn: ""
+        // Test runs set this to a /parallel-shelf-test/... topic (Catalog.topicFor).
+        property string topicOverride: ""
+    }
+
+    readonly property string catalogTopic: Catalog.topicFor(saved.topicOverride)
+    readonly property alias savedOverrides: saved.overrides
+    readonly property alias savedWithdrawn: saved.withdrawn
+
+    function savedTextFontSize() {
+        return Catalog.clampFontSize(saved.textFontSize)
+    }
+
+    function setSavedTextFontSize(px) {
+        saved.textFontSize = Catalog.clampFontSize(px)
+    }
+
+    function savedReadingPosition(cid) {
+        return Catalog.positionFor(saved.readingPositions, cid)
+    }
+
+    function saveReadingPosition(cid, chapter, block) {
+        saved.readingPositions = Catalog.savePosition(saved.readingPositions, cid, chapter, block)
+    }
+
+    function forgetReadingPosition(cid) {
+        saved.readingPositions = Catalog.removePosition(saved.readingPositions, cid)
+    }
+
+    function readOverridesMap() {
+        return Catalog.readOverrides(saved.overrides)
+    }
+
+    function displayWork(work) {
+        if (!work) return work
+        return Catalog.applyOverride(work, saved.overrides)
+    }
+
+    function displayWorks(list) {
+        return Catalog.applyOverrides(list || [], saved.overrides)
+    }
+
+    function hasOverride(cid) {
+        var key = Catalog.cleanText(cid, 200)
+        if (!key) return false
+        var map = readOverridesMap()
+        return Object.prototype.hasOwnProperty.call(map, key)
+    }
+
+    function saveOverride(cid, title, author) {
+        var key = Catalog.cleanText(cid, 200)
+        var t = Catalog.cleanText(title, Catalog.TITLE_MAX)
+        var a = Catalog.cleanText(author, Catalog.AUTHOR_MAX)
+        if (!key || !t) return false
+        saved.overrides = Catalog.setOverride(saved.overrides, key, t, a)
+        overridesRev++
+        return true
+    }
+
+    function clearOverride(cid) {
+        var key = Catalog.cleanText(cid, 200)
+        if (!key) return
+        saved.overrides = Catalog.removeOverride(saved.overrides, key)
+        overridesRev++
+    }
+
+    function isWithdrawnCid(cid) {
+        return Catalog.isWithdrawn(saved.withdrawn, cid)
+    }
+
+    function rememberWithdrawn(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return
+        saved.withdrawn = Catalog.addWithdrawn(saved.withdrawn, cid)
     }
 
     onHostChanged: if (lib.host && !lib.bridge) lib.findBridge()
 
     Timer { id: bridgeSearch; interval: 100; running: true; repeat: true; onTriggered: lib.findBridge() }
     Timer { id: giveUp; interval: 25000; onTriggered: lib.stopWaiting() }
+    Timer { id: storageStartPoll; interval: 1000; repeat: true; onTriggered: lib.pollStorageStart() }
     Timer { id: deliveryRetry; interval: 1500; onTriggered: lib.startDelivery() }
+    Timer { id: deliveryProbe; interval: 1500; repeat: true; onTriggered: lib.probeDelivery() }
+    Timer { id: historyFallback; interval: lib.historyFallbackMs; repeat: false; onTriggered: lib.onHistoryFallback() }
+    Timer { id: catalogChunkWatch; interval: lib.catalogChunkTimeoutMs; repeat: false; onTriggered: lib.catalogChunkTimedOut() }
+    Timer { id: catalogWatch; interval: lib.catalogTimeoutMs; repeat: false; onTriggered: lib.catalogStepTimedOut() }
+    Timer { id: shareWatch; interval: lib.shareTimeoutMs; repeat: false; onTriggered: lib.shareTimedOut() }
+    Timer { id: sharePullWatch; interval: 15000; repeat: false; onTriggered: lib.sharePullTimedOut() }
+    Timer { id: stopRemoveWatch; interval: Math.max(50, lib.stopRemoveTimeoutMs); repeat: false; onTriggered: lib.onStopRemoveTimeout() }
     Timer { id: jobWatch; interval: 60000; onTriggered: lib.jobTimedOut() }
     Timer { id: jobPoll; interval: 400; repeat: true; onTriggered: lib.pollJob() }
     Timer { id: jobGrace; interval: 800; onTriggered: lib.jobStreamClosed() }
+    Timer { id: bgRetry; interval: 20000; repeat: true; onTriggered: lib.runBgRetry() }
     Timer { id: republish; onTriggered: if (lib.works.length > lib.largestCatalog) lib.publishCatalog() }
     Timer { id: saveShelf; interval: 500; onTriggered: lib.persistShelf() }
     Timer { id: openWatch; interval: 1800; onTriggered: lib.openTimedOut() }
+    Timer { id: chainFallbackWatch; interval: Math.max(50, lib.chainFallbackMs); repeat: false; onTriggered: lib.onChainFallbackTimeout() }
 
     function log(line) {
         console.log("parallel-shelf: " + line)
@@ -236,21 +376,45 @@ Item {
             return
         if (s.indexOf("downloadCancel") >= 0)
             return
+        if (s.indexOf("parallel_shelf_core.renderPage") === 0
+                || s.indexOf("parallel_shelf_core.pdfPageCount") === 0
+                || s.indexOf("parallel_shelf_core.setLegacyViewWrite") === 0
+                || s.indexOf("parallel_shelf_core.epubInfo") === 0
+                || s.indexOf("parallel_shelf_core.epubChapter") === 0
+                || s.indexOf("parallel_shelf_core.pdfText") === 0
+                || s.indexOf("parallel_shelf_core.fileMeta") === 0
+                || s.indexOf("parallel_shelf_core.forgetHold") === 0
+                || s.indexOf("parallel_shelf_core.stageDest") === 0
+                || s.indexOf("parallel_shelf_core.writeBase64Piece") === 0
+                || s.indexOf("parallel_shelf_core.sha256File") === 0
+                || s.indexOf("parallel_shelf_core.commitVerifiedFile") === 0
+                || s.indexOf("names.") === 0
+                || s.indexOf("lns_browser_core.") === 0)
+            return
         lastCallError = msg
     }
 
     function readerWhy(why) {
         var s = String(why || "")
-        if (s.indexOf("no writable dest") >= 0 || s.indexOf("fetchDest") >= 0)
-            return "Logos Storage could not find it."
-        if (s.indexOf("no file at") >= 0)
-            return "Logos Storage could not find it."
-        if (s.indexOf("downloadCancel") >= 0)
-            return "Logos Storage could not find it."
-        if (s.indexOf("cannot open") >= 0 || s.indexOf("Failed to stream") >= 0
+        if (!s)
+            return Catalog.OFFLINE_BOOK
+        if (s === Catalog.OFFLINE_BOOK || s === Catalog.CHOOSE_AGAIN)
+            return s
+        var low = s.toLowerCase()
+        if (s.indexOf("no writable dest") >= 0 || s.indexOf("fetchDest") >= 0
+                || s.indexOf("no file at") >= 0 || s.indexOf("downloadCancel") >= 0
+                || s.indexOf("cannot open") >= 0 || s.indexOf("Failed to stream") >= 0
                 || s.indexOf("/Users/") >= 0 || s.indexOf("/Library/") >= 0
-                || s.indexOf("/home/") >= 0)
-            return "Logos Storage could not find it."
+                || s.indexOf("/home/") >= 0
+                || low.indexOf("manifest") >= 0 || low.indexOf("not found") >= 0
+                || low.indexOf("failed to start download") >= 0
+                || low.indexOf("failed to start chunk") >= 0
+                || low.indexOf("timeout") >= 0 || low.indexOf("timed out") >= 0
+                || low.indexOf("could not find") >= 0
+                || low.indexOf("did not answer") >= 0
+                || low.indexOf("no answer") >= 0
+                || low.indexOf("empty file") >= 0)
+            return Catalog.OFFLINE_BOOK
         return s
     }
 
@@ -342,8 +506,8 @@ Item {
         var events = {
             "storage_module": ["storageStart", "storageUploadProgress", "storageUploadDone",
                                "storageDownloadProgress", "storageDownloadDone",
-                               "storageDownloadManifestDone"],
-            "delivery_module": ["messageReceived"]
+                               "storageDownloadManifestDone", "storageRemoveDone"],
+            "delivery_module": ["messageReceived", "nodeStarted", "messageError"]
         }
         var module
         for (module in events) {
@@ -378,14 +542,32 @@ Item {
     }
 
     function handleEvent(module, event, data) {
-        var key = module + "." + event + ":" + String(data && data.length !== undefined ? data[0] : data).substring(0, 96)
+        var rawKey = ""
+        if (data && data.length !== undefined && typeof data !== "string") {
+            rawKey = String(data[0])
+            if (data.length > 1) rawKey += ":" + String(data[1])
+        } else if (data && typeof data === "object") {
+            try { rawKey = JSON.stringify(data) } catch (e) { rawKey = String(data) }
+        } else {
+            rawKey = String(data)
+        }
+        var key = module + "." + event + ":" + rawKey
         if (key && key === lastEventKey) return
         lastEventKey = key
+        Qt.callLater(function () {
+            if (lastEventKey === key) lastEventKey = ""
+        })
         if (module === "storage_module") {
             var payload = Catalog.eventPayload(data)
             if (payload) onStorage(event, payload)
-        } else if (module === "delivery_module" && event === "messageReceived") {
-            onMessage(part(data, 0), part(data, 1), part(data, 2), part(data, 4))
+        } else if (module === "delivery_module") {
+            if (event === "messageReceived") {
+                onMessage(part(data, 0), part(data, 1), part(data, 2), part(data, 4), part(data, 3))
+            } else if (event === "nodeStarted") {
+                onNodeStarted(data)
+            } else if (event === "messageError") {
+                onMessageError(data)
+            }
         }
     }
 
@@ -400,10 +582,70 @@ Item {
 
     function stopWaiting() {
         if (storageState === "starting") storageState = "down"
-        if (deliveryState === "starting") deliveryState = "down"
+        if (deliveryState === "starting" && !deliveryStartPending) deliveryState = "down"
     }
 
     // ---- Logos Storage ----------------------------------------------------
+
+    function ensureStorageNetwork(raw) {
+        var text = typeof raw === "string" ? raw : JSON.stringify(raw)
+        try {
+            var obj = JSON.parse(text)
+            if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+                var hasBootstrap = obj["bootstrap-node"] && obj["bootstrap-node"].length > 0
+                if (!obj["network"] && !hasBootstrap) {
+                    obj["network"] = "logos.test"
+                    text = JSON.stringify(obj)
+                }
+            }
+        } catch (e) {
+        }
+        return text
+    }
+
+    function pollStorageStart() {
+        if (storageState === "running") {
+            storageStartPoll.stop()
+            return
+        }
+        if (++storageStartPolls > 20) {
+            storageStartPoll.stop()
+            if (storageState === "starting") storageState = "down"
+            return
+        }
+        call("storage_module", "isRunning", [], function (running) {
+            if (running.ok && running.value === true) {
+                storageStartPoll.stop()
+                storageReady()
+            }
+        })
+    }
+
+    function dispatchStorageStart() {
+        call("storage_module", "start", [], function (started) {
+            if (storageState === "running") return
+            if (started.ok || Catalog.alreadyDone(started.error)) {
+                storageStartPolls = 0
+                storageStartPoll.start()
+                return
+            }
+            // In storage_module 3.1.0, start() returns bare bool false when
+            // the node is busy starting (e.g. another app started it).
+            call("storage_module", "isRunning", [], function (running) {
+                if (running.ok && running.value === true) {
+                    storageReady()
+                    return
+                }
+                if (!started.error) {
+                    storageStartPolls = 0
+                    storageStartPoll.start()
+                    return
+                }
+                log("storage start: " + started.error)
+                storageState = "down"
+            })
+        })
+    }
 
     function startStorage() {
         call("storage_module", "isRunning", [], function (running) {
@@ -412,34 +654,114 @@ Item {
                 return
             }
             call("storage_module", "loadConfigOrDefault", [], function (config) {
-                var text = typeof config.value === "string" ? config.value : JSON.stringify(config.value)
                 if (!config.ok || !config.value) {
                     log("storage config: " + config.error)
                     storageState = "down"
                     return
                 }
+                var text = ensureStorageNetwork(config.value)
                 call("storage_module", "init", [text], function (inited) {
-                    if (!inited.ok && !Catalog.alreadyDone(inited.error)) {
-                        log("storage init: " + inited.error)
-                        storageState = "down"
+                    if (inited.ok || Catalog.alreadyDone(inited.error)) {
+                        dispatchStorageStart()
                         return
                     }
-                    call("storage_module", "start", [], function (started) {
-                        if (!started.ok && !Catalog.alreadyDone(started.error)) {
-                            log("storage start: " + started.error)
-                            storageState = "down"
+                    // In storage_module 3.1.0, init() returns bare bool false
+                    // when another app already initialized the context. Check
+                    // isRunning() and try start() before marking down.
+                    call("storage_module", "isRunning", [], function (nowRunning) {
+                        if (nowRunning.ok && nowRunning.value === true) {
+                            storageReady()
+                            return
                         }
+                        if (!inited.error) {
+                            dispatchStorageStart()
+                            return
+                        }
+                        log("storage init: " + inited.error)
+                        storageState = "down"
                     })
                 })
             })
         })
     }
 
+    function readDownloaded() {
+        try {
+            var arr = JSON.parse(saved.downloaded || "[]")
+            return arr && arr.length !== undefined && typeof arr !== "string" ? arr : []
+        } catch (e) {
+            return []
+        }
+    }
+
+    function rememberDownloaded(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return
+        var list = readDownloaded()
+        if (list.indexOf(cid) >= 0) return
+        list.push(cid)
+        if (list.length > 500) list = list.slice(list.length - 500)
+        saved.downloaded = JSON.stringify(list)
+    }
+
+    function forgetDownloaded(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return
+        var list = readDownloaded()
+        var next = []
+        var i
+        for (i = 0; i < list.length; i++) {
+            if (Catalog.cleanText(list[i], 200) !== cid)
+                next.push(list[i])
+        }
+        saved.downloaded = JSON.stringify(next)
+    }
+
+    function wantedReadvertiseCids() {
+        var set = {}
+        var out = []
+        function add(cid) {
+            cid = Catalog.cleanText(cid, 200)
+            if (!cid || set[cid] || isWithdrawnCid(cid)) return
+            set[cid] = true
+            out.push(cid)
+        }
+        var mine = onlyMine(works)
+        var i
+        for (i = 0; i < mine.length; i++) add(mine[i].cid)
+        var dl = readDownloaded()
+        for (i = 0; i < dl.length; i++) add(dl[i])
+        if (saved.catalog) add(saved.catalog)
+        return out
+    }
+
+    function readvertiseLocalCids() {
+        var wanted = wantedReadvertiseCids()
+        if (!wanted.length) return
+        var wantSet = {}
+        var i
+        for (i = 0; i < wanted.length; i++) wantSet[wanted[i]] = true
+        call("storage_module", "manifests", [], function (listed) {
+            if (!listed || !listed.ok) return
+            var found = Catalog.listedCids(listed.value)
+            var seen = {}
+            for (i = 0; i < found.length; i++) {
+                var cid = Catalog.cleanText(found[i].cid, 200)
+                if (!cid || !wantSet[cid] || seen[cid]) continue
+                seen[cid] = true
+                call("storage_module", "setAdvertise", [cid, true], function () {})
+            }
+        })
+    }
+
     function storageReady() {
+        storageStartPoll.stop()
         if (storageState === "running") return
         storageState = "running"
         restoreShelf()
-        wantCatalog(saved.catalog)
+        readvertiseLocalCids()
+        if (saved.catalog && readDownloaded().indexOf(saved.catalog) >= 0)
+            wantCatalog(saved.catalog)
         next()
     }
 
@@ -528,6 +850,16 @@ Item {
         var next = Catalog.safeSource(path)
         if (next) map[cid] = next
         saved.holds = JSON.stringify(map)
+    }
+
+    function forgetHoldSetting(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return
+        var map = readHolds()
+        if (Object.prototype.hasOwnProperty.call(map, cid)) {
+            delete map[cid]
+            saved.holds = JSON.stringify(map)
+        }
     }
 
     function holdSaved(cid) {
@@ -628,7 +960,7 @@ Item {
                 restoreMine()
             return
         }
-        var listed = onlyMine(Catalog.readCatalog(saved.shelf, true) || [])
+        var listed = Catalog.filterWithdrawn(onlyMine(Catalog.readCatalog(saved.shelf, true) || []), saved.withdrawn)
         if (listed.length) {
             works = stampLocals(listed)
             persistShelf()
@@ -646,14 +978,28 @@ Item {
         return n > 1000
     }
 
+    function destEpubReady(n) {
+        n = Number(n) || 0
+        if (n < 22) return false
+        if (!job || job.kind !== "file" || !job.path) return false
+        if (!(job.work && Catalog.isEpub(job.work.filename)))
+            return false
+        var want = jobWant || (job.work.size > 0 ? job.work.size : 0)
+        if (want > 0) return n >= want
+        return n >= 22
+    }
+
     function fetchedEnough() {
-        if (destPdfReady(jobSeen)) return true
+        if (destPdfReady(jobSeen) || destEpubReady(jobSeen)) return true
         if (!job || !jobBytes.length) return false
         if (job.kind === "catalog") return false
         if (job.kind === "file" && job.work && Catalog.extensionOf(job.work.filename) === "pdf"
                 && !Catalog.isPdf(jobBytes))
             return false
-        if (jobWant > 0 && jobBytes.length < jobWant) return false
+        if (job.kind === "file" && job.work && Catalog.isEpub(job.work.filename)
+                && !Catalog.isEpubBytes(jobBytes))
+            return false
+        if (!job.streamDone && jobWant > 0 && jobBytes.length < jobWant) return false
         return true
     }
 
@@ -666,9 +1012,26 @@ Item {
                 finishJob(!!jobBytes.length, jobBytes.length ? "" : "The catalog was empty.")
             return
         }
+        if (job.kind === "save" || job.kind === "add") {
+            if (p.success === false && !Catalog.alreadyInitialized(p.error)) {
+                finishJob(false, p.error || Catalog.OFFLINE_BOOK)
+                return
+            }
+            job.streamDone = true
+            if (job.path && files && typeof files.probe === "function") {
+                var started = job
+                files.probe(started.path, function (n) {
+                    if (job !== started) return
+                    finishJob(n > 0, n > 0 ? "" : Catalog.OFFLINE_BOOK)
+                })
+                return
+            }
+            finishJob(true, "")
+            return
+        }
         if (p.success === false && !Catalog.alreadyInitialized(p.error)) {
             if (fetchedEnough()) finishJob(true, "")
-            else openHoldThenFinish(job, p.error || "Logos Storage could not find it.")
+            else openHoldThenFinish(job, p.error || Catalog.OFFLINE_BOOK)
             return
         }
         job.streamDone = true
@@ -732,28 +1095,185 @@ Item {
             onDownloadDone(p)
         } else if (event === "storageDownloadManifestDone") {
             onManifest(p)
+        } else if (event === "storageRemoveDone") {
+            onRemoveDone(p)
         }
     }
 
     // ---- Logos Delivery ---------------------------------------------------
 
+    function rememberSeenMessage(hash) {
+        if (!hash || seenMessages[hash]) return
+        seenMessages[hash] = true
+        seenMessageOrder.push(hash)
+        while (seenMessageOrder.length > seenCap) {
+            var oldest = seenMessageOrder.shift()
+            delete seenMessages[oldest]
+        }
+    }
+
+    function rememberFetchedCatalog(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid || fetchedCatalogs[cid]) return
+        fetchedCatalogs[cid] = true
+        fetchedCatalogOrder.push(cid)
+        while (fetchedCatalogOrder.length > seenCap) {
+            var oldest = fetchedCatalogOrder.shift()
+            delete fetchedCatalogs[oldest]
+        }
+    }
+
+    function forgetFetchedCatalog(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid || !fetchedCatalogs[cid]) return
+        delete fetchedCatalogs[cid]
+        var idx = fetchedCatalogOrder.indexOf(cid)
+        if (idx >= 0) fetchedCatalogOrder.splice(idx, 1)
+    }
+
+    // Delivery 0.4.0: createNode is synchronous; start() only dispatches and
+    // reports through nodeStarted. The node is shared by every app, so
+    // createNode may answer "already initialized" and start() "already
+    // running" or "a start is in progress". All of those mean "wait": the
+    // probe below asks subscribe() until it stops saying "not started".
     function startDelivery() {
-        call("delivery_module", "createNode", ['{"mode":"Edge","preset":"logos.dev"}'], function (created) {
-            if (!created.ok && !Catalog.alreadyDone(created.error)) return deliveryFailed("createNode", created.error)
+        if (deliveryState === "running") return
+        deliverySubscribed = false
+        deliveryHistoryReceived = false
+        historyFallback.stop()
+        deliveryState = "starting"
+        deliveryProbe.stop()
+        deliveryStartPending = false
+        var startGen = ++deliveryStartGen
+        call("delivery_module", "createNode",
+             ['{"mode":"Edge","preset":"logos.dev","messagingOverrides":{"backfillEnabled":true}}'],
+             function (created) {
+            if (startGen !== deliveryStartGen) return
+            if (!created.ok && !Catalog.alreadyDone(created.error))
+                return deliveryFailed("createNode", created.error)
+            deliveryStartPending = true
             call("delivery_module", "start", [], function (started) {
-                if (!started.ok && !Catalog.alreadyDone(started.error)) return deliveryFailed("start", started.error)
-                call("delivery_module", "subscribe", [Catalog.TOPIC], function (subscribed) {
-                    if (!subscribed.ok && !Catalog.alreadyDone(subscribed.error))
-                        return deliveryFailed("subscribe", subscribed.error)
-                    deliveryState = "running"
-                    readHistory()
-                    announce()
-                })
+                if (startGen !== deliveryStartGen || deliveryState === "running") return
+                if (started.ok || Catalog.alreadyDone(started.error)
+                        || Catalog.startInProgress(started.error)) {
+                    startDeliveryProbe()
+                    return
+                }
+                deliveryStartPending = false
+                deliveryFailed("start", started.error)
             })
         })
     }
 
+    function startDeliveryProbe() {
+        deliveryProbeTries = 0
+        deliveryProbe.restart()
+    }
+
+    function probeDelivery() {
+        if (deliveryState !== "starting" || deliverySubscribed || deliveryProbeBusy) return
+        if (++deliveryProbeTries > deliveryProbeMax) {
+            deliveryProbe.stop()
+            deliveryStartPending = false
+            return deliveryFailed("start", "the node did not start in time")
+        }
+        subscribeCatalog()
+    }
+
+    function onNodeStarted(data) {
+        if (typeof data === "string") {
+            var unwrapped = Catalog.unwrapJson(data)
+            if (unwrapped !== null && unwrapped !== undefined) data = unwrapped
+        }
+        var ok = false
+        var msg = ""
+        if (data && data.length !== undefined && typeof data !== "string") {
+            ok = data[0] === true || String(data[0]).toLowerCase() === "true"
+            msg = part(data, 1)
+        } else {
+            var p = Catalog.eventPayload(data)
+            if (p) {
+                ok = p.success === true || String(p.success).toLowerCase() === "true"
+                msg = p.message ? String(p.message) : ""
+            } else {
+                ok = data === true || String(data).toLowerCase() === "true"
+            }
+        }
+        if (deliveryState === "running") return
+        if (ok) {
+            // Keep deliveryStartPending until subscribe succeeds: a probe
+            // subscribe already in flight may still answer "not started".
+            onDeliveryStarted()
+            if (deliveryStartPending && !deliveryProbe.running) startDeliveryProbe()
+        } else {
+            deliveryFailed("nodeStarted", msg || "node failed to start")
+        }
+    }
+
+    function onMessageError(data) {
+        if (typeof data === "string") {
+            var unwrapped = Catalog.unwrapJson(data)
+            if (unwrapped !== null && unwrapped !== undefined) data = unwrapped
+        }
+        var hash = ""
+        var kind = ""
+        var err = ""
+        if (data && data.length !== undefined && typeof data !== "string") {
+            hash = part(data, 0)
+            kind = part(data, 1)
+            err = part(data, 2)
+        } else {
+            var p = Catalog.eventPayload(data)
+            if (p) {
+                hash = p.messageHash ? String(p.messageHash) : ""
+                kind = p.kind ? String(p.kind) : ""
+                err = p.error ? String(p.error) : ""
+            }
+        }
+        var line = "delivery messageError" + (hash ? (" hash=" + hash) : "")
+            + (kind ? (" kind=" + kind) : "")
+            + (err ? (" error=" + err) : "")
+        lastDeliveryError = line
+        log(line)
+    }
+
+    function onDeliveryStarted() {
+        subscribeCatalog()
+    }
+
+    function subscribeCatalog() {
+        if (deliveryState === "running" || deliverySubscribed || deliveryProbeBusy) return
+        deliveryProbeBusy = true
+        call("delivery_module", "subscribe", [lib.catalogTopic], function (subscribed) {
+            deliveryProbeBusy = false
+            if (deliveryState === "running" || deliverySubscribed) return
+            if (!subscribed.ok && !Catalog.alreadyDone(subscribed.error)) {
+                if (Catalog.notStartedYet(subscribed.error) && deliveryStartPending) {
+                    if (!deliveryProbe.running) startDeliveryProbe()
+                    return
+                }
+                return deliveryFailed("subscribe", subscribed.error)
+            }
+            deliveryProbe.stop()
+            deliveryStartPending = false
+            deliverySubscribed = true
+            deliveryTries = 0
+            deliveryState = "running"
+            storePeer = 0
+            historyFallback.restart()
+            announce()
+        })
+    }
+
+    function onHistoryFallback() {
+        if (deliveryState !== "running") return
+        readHistory()
+    }
+
     function deliveryFailed(step, why) {
+        deliveryProbe.stop()
+        deliveryStartPending = false
+        deliveryStartGen++
         log("delivery " + step + ": " + why)
         if (deliveryTries < 2) {
             deliveryTries++
@@ -763,15 +1283,52 @@ Item {
         }
     }
 
-    function onMessage(hash, topic, body, timestamp) {
-        if (topic && topic !== Catalog.TOPIC) return
+    function dropQueuedCatalog(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid || !queue.length) return
+        var kept = []
+        var i
+        var changed = false
+        for (i = 0; i < queue.length; i++) {
+            if (queue[i] && queue[i].kind === "catalog" && queue[i].cid === cid) {
+                changed = true
+                continue
+            }
+            kept.push(queue[i])
+        }
+        if (changed) queue = kept
+    }
+
+    function applyDeliveryBody(body, timestamp) {
+        var ann = Catalog.readAnnouncement(body)
+        if (!ann) return
+        if (ann.works && ann.works.length) {
+            if (ann.cid) {
+                rememberFetchedCatalog(ann.cid)
+                clearRetryCatalog(ann.cid)
+                dropQueuedCatalog(ann.cid)
+                if (job && job.kind === "catalog" && job.cid === ann.cid)
+                    job.inlineApplied = true
+            }
+            applyCatalogList(ann.works, ann.cid, timestamp)
+            if (storageState === "running" && !job && !queue.length)
+                shelfSettled()
+            return
+        }
+        if (ann.cid)
+            wantCatalog(ann.cid, timestamp)
+    }
+
+    function onMessage(hash, topic, body, timestamp, source) {
+        if (topic && topic !== lib.catalogTopic) return
+        if (source === "history") {
+            deliveryHistoryReceived = true
+        }
         if (hash) {
             if (seenMessages[hash]) return
-            seenMessages[hash] = true
+            rememberSeenMessage(hash)
         }
-        var pointer = Catalog.readPointer(body)
-        if (pointer)
-            wantCatalog(pointer, timestamp)
+        applyDeliveryBody(body, timestamp)
     }
 
     function readHistory() {
@@ -780,7 +1337,7 @@ Item {
             requestId: "parallel-shelf-" + storePeer,
             includeData: true,
             paginationForward: false,
-            contentTopics: [Catalog.TOPIC],
+            contentTopics: [lib.catalogTopic],
             paginationLimit: 50
         })
         call("delivery_module", "storeQuery", [query, storePeers[storePeer], 15000], function (answer) {
@@ -793,10 +1350,13 @@ Item {
             }
             var i
             for (i = 0; i < messages.length; i++) {
+                var hash = messages[i] && messages[i].messageHash ? String(messages[i].messageHash) : ""
+                if (hash) {
+                    if (seenMessages[hash]) continue
+                    rememberSeenMessage(hash)
+                }
                 var message = messages[i] && messages[i].message ? messages[i].message : messages[i]
-                var pointer = Catalog.readPointer(message ? message.payload : "")
-                if (pointer)
-                    wantCatalog(pointer, message ? message.timestamp : 0)
+                applyDeliveryBody(message ? message.payload : "", message ? message.timestamp : 0)
             }
         }, 20000)
     }
@@ -804,10 +1364,11 @@ Item {
     function announce() {
         if (!unannounced || deliveryState !== "running") return
         var cid = unannounced
-        call("delivery_module", "send", [Catalog.TOPIC, Catalog.catalogPointer(cid)], function (sent) {
+        var payload = Catalog.catalogPointer(cid, works)
+        call("delivery_module", "send", [lib.catalogTopic, payload], function (sent) {
             if (!sent.ok) log("announce: " + sent.error)
             else if (unannounced === cid) unannounced = ""
-        })
+        }, Math.max(200, Math.min(15000, lib.shareTimeoutMs)))
     }
 
     // ---- Fetching from Storage --------------------------------------------
@@ -815,7 +1376,7 @@ Item {
     function wantCatalog(cid, deliveredAt) {
         cid = Catalog.cleanText(cid, 200)
         if (!cid || fetchedCatalogs[cid] || queue.length >= Catalog.QUEUE_MAX) return
-        fetchedCatalogs[cid] = true
+        rememberFetchedCatalog(cid)
         log("want catalog " + cid)
         queue = queue.concat([{
             cid: cid,
@@ -830,6 +1391,7 @@ Item {
 
     function applyCatalogList(listed, cid, deliveredAt) {
         if (!listed) return
+        listed = Catalog.filterWithdrawn(listed, saved.withdrawn)
         if (listed.length >= largestCatalog) {
             largestCatalog = listed.length
             if (cid) saved.catalog = cid
@@ -843,7 +1405,7 @@ Item {
             }
         }
         var before = works.length
-        works = Catalog.merge(works, listed)
+        works = Catalog.filterWithdrawn(Catalog.merge(works, listed), saved.withdrawn)
         var names = []
         for (i = 0; i < listed.length; i++) {
             if (listed[i] && listed[i].title)
@@ -860,6 +1422,7 @@ Item {
             log("catalog ingest failed")
             return 0
         }
+        if (cid) rememberFetchedCatalog(cid)
         applyCatalogList(listed, cid || "", 0)
         if (announce === false)
             largestCatalog = Math.max(largestCatalog, works.length)
@@ -867,8 +1430,9 @@ Item {
     }
 
     function tryLocation(loc) {
+        if (ignoreStandardPaths) return ""
         try {
-            var root = String(StandardPaths.writableLocation(loc) || "").replace(/\/+$/, "")
+            var root = Catalog.pathOf(StandardPaths.writableLocation(loc)).replace(/\/+$/, "")
             if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root))
                 return root
         } catch (e) {
@@ -877,6 +1441,7 @@ Item {
     }
 
     function destRoot() {
+        if (ignoreStandardPaths) return ""
         // Muster swarmWorkDir is instance persistence / AppData, not Cache.
         var keys = []
         try { keys.push(StandardPaths.AppDataLocation) } catch (e) {}
@@ -905,26 +1470,51 @@ Item {
         return ""
     }
 
+    function destKey(work) {
+        if (!work) return ""
+        return Catalog.safeId(work.id) || Catalog.cleanText(work.cid, 200) || ""
+    }
+
+    function rememberDest(work, path) {
+        var key = destKey(work)
+        path = Catalog.pathOf(path)
+        if (!key || !path || path.charAt(0) !== "/") return
+        var next = {}
+        var k
+        for (k in destById) next[k] = destById[k]
+        next[key] = path
+        destById = next
+    }
+
     function destPath(work) {
+        var key = destKey(work)
+        if (key && destById[key])
+            return destById[key]
+        if (files && typeof files.caller === "function")
+            return ""
         return Catalog.destPath(work, destRoot())
     }
 
     function downloadsDir() {
         var root = ""
-        try {
-            root = String(StandardPaths.writableLocation(StandardPaths.DownloadLocation) || "")
-        } catch (e) {
-            root = ""
+        if (!ignoreStandardPaths) {
+            try {
+                root = Catalog.pathOf(StandardPaths.writableLocation(StandardPaths.DownloadLocation))
+            } catch (e) {
+                root = ""
+            }
         }
         root = root.replace(/\/+$/, "")
         if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root)) {
             if (root.indexOf("/Downloads") >= 0) return root
             return root + "/Downloads"
         }
-        try {
-            root = String(StandardPaths.writableLocation(StandardPaths.HomeLocation) || "")
-        } catch (e2) {
-            root = ""
+        if (!ignoreStandardPaths) {
+            try {
+                root = Catalog.pathOf(StandardPaths.writableLocation(StandardPaths.HomeLocation))
+            } catch (e2) {
+                root = ""
+            }
         }
         root = root.replace(/\/+$/, "")
         if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root))
@@ -977,6 +1567,24 @@ Item {
         return ""
     }
 
+    // Called once the hold file is on disk (Main.qml persistHold): Open and
+    // Download read that file from then on, so the whole-file copies kept in
+    // this QML process can go.
+    function dropCachedBytes(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return
+        var k
+        var next = {}
+        for (k in lastShare) if (k !== cid) next[k] = lastShare[k]
+        lastShare = next
+        if (lastShareCid === cid) lastShareBytes = ""
+        if (shareHold && shareHold[cid] !== undefined) {
+            var held = {}
+            for (k in shareHold) if (k !== cid) held[k] = shareHold[k]
+            shareHold = held
+        }
+    }
+
     function lastShareOf(cid) {
         cid = Catalog.cleanText(cid, 200)
         if (!cid || !lastShare) return ""
@@ -1001,6 +1609,7 @@ Item {
     function holdShared(cid, bytes, skipDisk) {
         cid = Catalog.cleanText(cid, 200)
         if (!cid || !bytes || !bytes.length) return
+        if (Catalog.isPageStub(bytes)) return
         keepLastShare(cid, bytes)
         var next = {}
         var k
@@ -1127,7 +1736,7 @@ Item {
     // without wiping persist.
     function restoreMine() {
         freezePersist = false
-        var listed = onlyMine(Catalog.readCatalog(saved.shelf, true) || [])
+        var listed = Catalog.filterWithdrawn(onlyMine(Catalog.readCatalog(saved.shelf, true) || []), saved.withdrawn)
         var i, k
         for (i = 0; i < listed.length; i++) {
             if (listed[i] && listed[i].cid)
@@ -1174,7 +1783,7 @@ Item {
             ownCid(mine.cid)
             list.push(mine)
         }
-        works = Catalog.byAddTime(stampLocals(list))
+        works = Catalog.byAddTime(stampLocals(Catalog.filterWithdrawn(list, saved.withdrawn)))
         persistShelf()
         log("restore mine n=" + onlyMine(works).length + " shelf=" + works.length)
         return onlyMine(works).length
@@ -1194,6 +1803,27 @@ Item {
         return list
     }
 
+    function openEpubFromDisk(work, path, origin) {
+        holdLoading = false
+        openWatch.stop()
+        openingWork = null
+        lastFetchFrom = origin || "hold"
+        fetchProgress = 1
+        dropJob()
+        function ready(resolvedPath) {
+            epubReady(work, resolvedPath || path || "")
+            if (resolvedPath || path)
+                fileReady(work, resolvedPath || path)
+            next()
+        }
+        var usable = paintPathOf(path)
+        if (usable && files && typeof files.rememberSource === "function") {
+            files.rememberSource(work.cid, usable, function () { ready(usable) })
+            return
+        }
+        ready(path)
+    }
+
     function openFromHold(work, bytes) {
         openWatch.stop()
         openingWork = null
@@ -1203,53 +1833,102 @@ Item {
             textReady(work, Catalog.utf8decode(bytes))
             return
         }
-        if (work.kind === "audiobook") {
-            var audioDest = destPath(work)
-            if (audioDest && audioDest.charAt(0) === "/" && !Catalog.isGlobalTmp(audioDest)
-                    && files && typeof files.writeAll === "function") {
-                files.ensureDir(audioDest, function () {
-                    files.writeAll(audioDest, bytes, function (ok) {
-                        if (ok) fileReady(work, audioDest)
-                        else fetchFailed(work, Catalog.CHOOSE_AGAIN)
-                    })
-                })
+        if (Catalog.isEpub(work.filename)) {
+            var staged = paintPathOf(lastShareFile && lastShareFile[work.cid])
+                || paintPathOf(cardHold(work))
+            if (staged) {
+                openEpubFromDisk(work, staged, lastFetchFrom || "lastShare")
                 return
             }
-            fetchFailed(work, Catalog.CHOOSE_AGAIN)
+            if (files && typeof files.persistHold === "function") {
+                files.persistHold(work.cid, bytes, function (ok, holdPath) {
+                    if (ok && holdPath) {
+                        rememberHold(work.cid, holdPath)
+                        openEpubFromDisk(work, holdPath, lastFetchFrom || "hold")
+                    } else {
+                        epubReady(work, "")
+                    }
+                }, cardSource(work))
+                return
+            }
+            epubReady(work, "")
+            return
+        }
+        if (work.kind === "audiobook") {
+            destFor(work, function (audioDest) {
+                if (audioDest && audioDest.charAt(0) === "/" && !Catalog.isGlobalTmp(audioDest)
+                        && files && typeof files.writeAll === "function") {
+                    files.ensureDir(audioDest, function () {
+                        files.writeAll(audioDest, bytes, function (ok) {
+                            if (ok) fileReady(work, audioDest)
+                            else fetchFailed(work, Catalog.CHOOSE_AGAIN)
+                        })
+                    })
+                    return
+                }
+                fetchFailed(work, Catalog.CHOOSE_AGAIN)
+            })
             return
         }
         bytesReady(work, bytes)
         // Count stubs and Storage dest PDFs must not be overwritten.
         if (lastFetchFrom === "downloadToUrl" || lastFetchFrom === "hold")
             return
-        var dest = destPath(work)
-        if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)
-                && files && typeof files.writeAll === "function") {
-            files.ensureDir(dest, function () {
-                files.writeAll(dest, bytes, function (ok) {
-                    if (ok) fileReady(work, dest)
+        if (Catalog.isPageStub(bytes))
+            return
+        destFor(work, function (dest) {
+            if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)
+                    && files && typeof files.writeAll === "function") {
+                files.ensureDir(dest, function () {
+                    files.writeAll(dest, bytes, function (ok) {
+                        if (ok) fileReady(work, dest)
+                    })
                 })
-            })
-        }
+            }
+        })
     }
 
     function destFor(work, done) {
         if (typeof done !== "function") return
-        // Dest is always on THIS machine (destRoot from StandardPaths or
-        // this install's QML path). Never a catalog source/holdPath,
-        // never another install's home.
+        var key = destKey(work)
+        if (key && destById[key]) {
+            log("destFor cid=" + (work && work.cid) + " dest=" + destById[key])
+            done(destById[key])
+            return
+        }
+        // Ask parallel_shelf_core for a path inside its own app folder instead
+        // of building a view-local StandardPaths path under ~/Library.
+        if (files && typeof files.fetchDest === "function" && typeof files.caller === "function") {
+            var id = Catalog.safeId(work && work.id) || "book"
+            var ext = Catalog.extensionOf(work && work.filename) || "pdf"
+            files.fetchDest(id, ext, function (dest) {
+                log("destFor cid=" + (work && work.cid) + " dest=" + dest)
+                if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)) {
+                    rememberDest(work, dest)
+                    done(dest)
+                    return
+                }
+                done("")
+            })
+            return
+        }
         var root = destRoot()
-        var dest = Catalog.destPath(work, root)
-        log("destFor cid=" + (work && work.cid) + " dest=" + dest)
-        if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)
-                && root && dest.indexOf(root + "/") === 0)
-            done(dest)
+        var fallback = Catalog.destPath(work, root)
+        log("destFor cid=" + (work && work.cid) + " dest=" + fallback)
+        if (files && files.sandboxMode && typeof files.isInInstallDir === "function"
+                && files.isInInstallDir(fallback)) {
+            done("")
+            return
+        }
+        if (fallback && fallback.charAt(0) === "/" && !Catalog.isGlobalTmp(fallback)
+                && root && fallback.indexOf(root + "/") === 0)
+            done(fallback)
         else
             done("")
     }
 
     function dropJob() {
-        if (job && job.kind === "catalog" && job.cid) {
+        if (job && job.kind === "catalog" && job.cid && !job.inlineApplied) {
             var cid = job.cid
             var i, queued = false
             for (i = 0; i < queue.length; i++) {
@@ -1257,7 +1936,7 @@ Item {
                     queued = true
             }
             if (!queued) {
-                fetchedCatalogs[cid] = true
+                rememberFetchedCatalog(cid)
                 queue = [{ cid: cid, kind: "catalog", work: null, path: "",
                            limit: Catalog.CATALOG_BYTES_MAX,
                            deliveredAt: job.deliveredAt || 0 }].concat(queue)
@@ -1266,13 +1945,19 @@ Item {
         jobWatch.stop()
         jobPoll.stop()
         jobGrace.stop()
+        chainFallbackWatch.stop()
         job = null
         jobBytes = ""
         jobWant = 0
         jobSeen = 0
+        jobProgressBytes = 0
     }
 
     function retrieveFromStorage(work) {
+        if (storageState === "down" && work && Catalog.validChainCid(work.chain)) {
+            fetchFromChain(work, "open", "")
+            return
+        }
         destFor(work, function (dest) {
             if (!openingWork || openingWork.cid !== work.cid) return
             if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)) {
@@ -1280,21 +1965,26 @@ Item {
                 fetchFromStorage(work, dest)
                 return
             }
-            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN
-                        : "Logos Storage could not find it.")
+            if (Catalog.validChainCid(work.chain)) {
+                fetchFromChain(work, "open", "")
+                return
+            }
+            if (!isMine(work)) scheduleRetryWork(work)
+            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
         })
     }
 
     function fetch(work) {
         lastLocalMiss = ""
         lastFetchFrom = ""
+        chainReadGen++
+        chainFallbackWatch.stop()
         holdLoading = true
         openingWork = work
         openWatch.restart()
         fetchProgress = 0
         if (!work || !work.cid) {
-            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN
-                        : "Logos Storage could not find it.")
+            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
             return
         }
         var cached = isMine(work) ? viewBytes(work) : ""
@@ -1308,7 +1998,7 @@ Item {
             return
         }
 
-        function beginDisk(path) {
+        function beginDisk(path, origin) {
             function openDisk(n) {
                 n = Number(n) || 0
                 // Miss (0) must not become 1 page: that hides Prev/Next
@@ -1319,7 +2009,7 @@ Item {
                 var stub = "%PDF-1.4\n"
                 var i
                 for (i = 0; i < n; i++) stub += "/Type/Page\n"
-                lastFetchFrom = "hold"
+                lastFetchFrom = origin || "hold"
                 fetchProgress = 1
                 log("fetch disk cid=" + work.cid + " path=" + path + " pages=" + n)
                 keepLastShare(work.cid, stub, path, isMine(work))
@@ -1342,37 +2032,113 @@ Item {
             retrieveFromStorage(work)
         }
 
-        function considerPath(path) {
-            if (!path || path.charAt(0) !== "/") {
+        var triedCoreHold = false
+        var triedCoreSource = false
+
+        function askCoreSource() {
+            if (triedCoreSource || !isMine(work) || !files || typeof files.caller !== "function") {
                 beginStorage()
                 return
             }
+            triedCoreSource = true
+            files.caller("parallel_shelf_core", "readSource", [work.cid], function (sr) {
+                if (!openingWork || openingWork.cid !== work.cid) return
+                var spath = Catalog.pathOf(sr && sr.value)
+                if (sr && sr.ok && spath && spath.charAt(0) === "/") {
+                    considerPath(spath, beginStorage, "source")
+                    return
+                }
+                beginStorage()
+            })
+        }
+
+        function askCoreHold() {
+            var canCheckHold = isMine(work) || !!(work && Catalog.validChainCid(work.chain))
+            if (triedCoreHold || !canCheckHold || !files || typeof files.caller !== "function") {
+                askCoreSource()
+                return
+            }
+            triedCoreHold = true
+            files.caller("parallel_shelf_core", "readHold", [work.cid], function (hr) {
+                if (!openingWork || openingWork.cid !== work.cid) return
+                var hpath = Catalog.pathOf(hr && hr.value)
+                if (hr && hr.ok && hpath && hpath.charAt(0) === "/") {
+                    considerPath(hpath, askCoreSource, "hold")
+                    return
+                }
+                askCoreSource()
+            })
+        }
+
+        function considerPath(path, onMiss, origin) {
+            if (!path || path.charAt(0) !== "/") {
+                onMiss()
+                return
+            }
             if (!files || typeof files.probe !== "function") {
-                beginDisk(path)
+                beginDisk(path, origin)
                 return
             }
             files.probe(path, function (n) {
                 if (!openingWork || openingWork.cid !== work.cid) return
+                if (Catalog.isText(work.filename)) {
+                    if (n > 0 && typeof files.readAll === "function") {
+                        files.readAll(path, 0, function (p) {
+                            if (p > fetchProgress && p < 1) fetchProgress = p
+                        }, function (bytes) {
+                            if (!openingWork || openingWork.cid !== work.cid) return
+                            if (bytes && bytes.length) {
+                                lastFetchFrom = origin || "hold"
+                                dropJob()
+                                openFromHold(work, bytes)
+                                next()
+                                return
+                            }
+                            onMiss()
+                        })
+                        return
+                    }
+                    log("open miss local cid=" + work.cid + " path=" + path + " n=" + n)
+                    onMiss()
+                    return
+                }
+                if (Catalog.isEpub(work.filename)) {
+                    if (n >= 22) {
+                        openEpubFromDisk(work, path, origin)
+                        return
+                    }
+                    log("open miss local cid=" + work.cid + " path=" + path + " n=" + n)
+                    onMiss()
+                    return
+                }
                 if (n > 1000)
-                    beginDisk(path)
+                    beginDisk(path, origin)
                 else {
                     log("open miss local cid=" + work.cid + " path=" + path + " n=" + n)
-                    beginStorage()
+                    onMiss()
                 }
             })
         }
 
         var filled = filledWork(work)
         var disk = ""
-        // Others never stream a catalog dest/source. Open is always
-        // downloadToUrl of the CID into a dest on this machine.
+        var diskOrigin = "hold"
+        var hasChain = !!(work && Catalog.validChainCid(work.chain))
+        // Others never stream a catalog dest/source. Works with `chain` try
+        // the local hold first, then Logos Storage, then LEZ.
         if (isMine(work)) {
-            disk = cardHold(filled) || cardSource(filled) || ""
-            if (!disk && files && typeof files.holdPath === "function")
-                disk = files.holdPath(work.cid)
+            disk = cardHold(filled) || ""
+            if (!disk) {
+                disk = cardSource(filled) || ""
+                if (disk) diskOrigin = "source"
+            }
+        } else if (hasChain) {
+            disk = cardHold(filled) || ""
         }
         if (disk)
-            considerPath(disk)
+            considerPath(disk, askCoreHold, diskOrigin)
+        else if (isMine(work) || hasChain)
+            askCoreHold()
         else
             beginStorage()
     }
@@ -1380,8 +2146,8 @@ Item {
     function openHoldOrFail(work) {
         var want = work && work.size > 0 ? work.size : 0
         if (!isMine(work) || !files || typeof files.loadHold !== "function") {
-            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN
-                        : "Logos Storage could not find it.")
+            if (!isMine(work)) scheduleRetryWork(work)
+            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
             return
         }
         files.loadHold(work.cid, want, function (bytes) {
@@ -1401,6 +2167,7 @@ Item {
     function openTimedOut() {
         var work = openingWork
         if (!work) return
+        if (job && job.work && job.work.cid === work.cid) return
         log("open timeout cid=" + work.cid)
         var dest = destPath(work)
         // Counting a dest PDF takes longer than 1.8s. Do not restart the
@@ -1413,16 +2180,27 @@ Item {
             return
         }
         // Core fileSize often returns -1 for a dest that is already on
-        // this machine. Count that dest instead of waiting on count-*.png.
-        if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)) {
+        // this machine. Only try that for our own shared work; remote works
+        // wait on Storage's jobWatch instead.
+        if (isMine(work) && dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)) {
             log("open timeout dest try cid=" + work.cid)
-            openFromDest(work, dest)
-            return
+            if (Catalog.isEpub(work.filename)) {
+                if (files && typeof files.probe === "function") {
+                    files.probe(dest, function (n) {
+                        if (!openingWork || openingWork.cid !== work.cid) return
+                        if (n >= 22) openEpubFromDisk(work, dest, "downloadToUrl")
+                        else fetchFailed(work, Catalog.CHOOSE_AGAIN)
+                    })
+                    return
+                }
+            } else {
+                openFromDest(work, dest)
+                return
+            }
         }
         if (holdLoading) return
-        if (job && job.work && job.work.cid === work.cid) return
-        fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN
-                    : "Logos Storage did not answer in time.")
+        if (!isMine(work)) scheduleRetryWork(work)
+        fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
     }
 
     function readLocal(work, want, done, onProgress) {
@@ -1580,15 +2358,13 @@ Item {
         }, onProgress)
     }
 
+    // Saves a copy into ~/Downloads/Parallel Shelf/<name> (auto-creating the
+    // folder and appending " (2)" etc. so existing files are never overwritten).
     function saveCopy(work, dir) {
-        var folder = Catalog.pathOf(dir)
-        if (!folder || folder.charAt(0) !== "/" || Catalog.isGlobalTmp(folder)) {
-            saveFailed(work, "Choose a folder on this computer.")
+        if (!work) {
+            saveFailed(work, "Could not write the file.")
             return
         }
-        if (folder.length > 1 && folder.charAt(folder.length - 1) === "/")
-            folder = folder.substring(0, folder.length - 1)
-        var dest = folder + "/" + Catalog.saveName(work)
         saveBusy = true
         saveProgress = 0.03
         function fail(why) {
@@ -1597,96 +2373,129 @@ Item {
             saveProgress = 0
             saveFailed(work, why)
         }
-        function finishOk() {
-            saveBusy = false
-            saveProgress = 1
-            saveReady(work, dest)
+        if (!files || typeof files.downloadDest !== "function") {
+            fail("Could not write the file.")
+            return
         }
-        function write(bytes) {
-            if (!files || typeof files.writeAll !== "function") {
+        var shownWork = displayWork(work) || work
+        files.downloadDest(Catalog.saveName(shownWork), function (dest) {
+            if (!dest || dest.charAt(0) !== "/") {
                 fail("Could not write the file.")
                 return
             }
-            files.ensureDir(dest, function () {
-                files.writeAll(dest, bytes, function (ok) {
-                    if (ok) {
-                        finishOk()
-                        return
-                    }
-                    if (typeof files.putFile === "function") {
-                        files.putFile(dest, bytes, function (put) {
-                            if (put) finishOk()
-                            else openHoldInstead("Could not write the file.")
-                        })
-                        return
-                    }
-                    openHoldInstead("Could not write the file.")
-                }, function (p) { saveProgress = p })
-            })
-        }
-        function openHoldInstead(why) {
-            takeBytes(work, function (bytes) {
-                if (Catalog.shareHit(bytes, work && work.size > 0 ? work.size : 0, work.filename)) {
-                    saveBusy = false
-                    saveProgress = 1
-                    openFromHold(work, bytes)
-                    saveFailed(work, why)
-                    return
-                }
-                fail(why)
-            })
-        }
-        function copyPath(path, next) {
-            if (!path || !files || typeof files.copyFile !== "function") {
-                next()
-                return
+            function finishOk() {
+                saveBusy = false
+                saveProgress = 1
+                saveReady(work, dest)
             }
-            files.copyFile(path, dest, function (ok) {
-                if (!ok) {
+            function copyPath(path, next) {
+                if (!path || !files || typeof files.copyFile !== "function") {
                     next()
                     return
                 }
-                var n = files.fileSize(dest)
-                var want = work && work.size > 0 ? work.size : 0
-                if (want > 0 && !(n >= want)) {
-                    next()
+                files.copyFile(path, dest, function (ok) {
+                    if (!ok) {
+                        next()
+                        return
+                    }
+                    var n = files.fileSize(dest)
+                    var want = work && work.size > 0 ? work.size : 0
+                    if (want > 0 && !(n >= want)) {
+                        next()
+                        return
+                    }
+                    finishOk()
+                })
+            }
+            function writeViaCache(bytes) {
+                if (!files || typeof files.writeAll !== "function") {
+                    fail("Could not write the file.")
                     return
                 }
-                finishOk()
-            })
-        }
-        function fromDest() {
-            destFor(work, function (stored) {
-                copyPath(stored, function () {
-                    takeBytes(work, function (bytes) {
-                        if (Catalog.shareHit(bytes, work && work.size > 0 ? work.size : 0, work.filename)) {
-                            write(bytes)
+                destFor(work, function (stagePath) {
+                    if (!stagePath) {
+                        fail("Could not write the file.")
+                        return
+                    }
+                    files.ensureDir(stagePath, function () {
+                        files.writeAll(stagePath, bytes, function (ok) {
+                            if (!ok) {
+                                fail("Could not write the file.")
+                                return
+                            }
+                            files.copyFile(stagePath, dest, function (copied) {
+                                if (copied) finishOk()
+                                else fail("Could not write the file.")
+                            })
+                        }, function (p) { saveProgress = Math.min(0.9, p * 0.9) })
+                    })
+                })
+            }
+            function fromStorage() {
+                if (!work || !work.cid) {
+                    fail(isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
+                    return
+                }
+                if (storageState !== "running") {
+                    if (Catalog.validChainCid(work.chain)) {
+                        fetchFromChain(work, "save", dest)
+                        return
+                    }
+                    fail(storageState === "starting"
+                         ? "Logos Storage is still starting. Try again in a moment."
+                         : "Logos Storage is not running, so this file cannot be downloaded.")
+                    return
+                }
+                destFor(work, function (stagePath) {
+                    if (!stagePath || stagePath.charAt(0) !== "/" || Catalog.isGlobalTmp(stagePath)) {
+                        fail("Could not write the file.")
+                        return
+                    }
+                    if (files && typeof files.ensureDir === "function") {
+                        try { files.ensureDir(stagePath, function () {}) } catch (e) {}
+                    }
+                    saveAfter = { work: work, dest: dest, stage: stagePath }
+                    queueSaveFetch(work, stagePath)
+                })
+            }
+            function fromDest() {
+                destFor(work, function (stored) {
+                    copyPath(stored, function () {
+                        if (!isMine(work)) {
+                            fromStorage()
                             return
                         }
-                        openHoldInstead(Catalog.CHOOSE_AGAIN)
-                    }, function (p) { saveProgress = Math.min(0.45, p * 0.45) })
+                        takeBytes(work, function (bytes) {
+                            if (Catalog.shareHit(bytes, work && work.size > 0 ? work.size : 0, work.filename)) {
+                                writeViaCache(bytes)
+                                return
+                            }
+                            fromStorage()
+                        }, function (p) { saveProgress = Math.min(0.45, p * 0.45) })
+                    })
                 })
-            })
-        }
-        function fromSource() {
-            if (!files || typeof files.caller !== "function") {
-                fromDest()
+            }
+            function fromSource() {
+                if (!files || typeof files.caller !== "function") {
+                    fromDest()
+                    return
+                }
+                files.caller("parallel_shelf_core", "readSource", [work.cid], function (r) {
+                    copyPath(Catalog.pathOf(r && r.value), fromDest)
+                })
+            }
+            if ((isMine(work) || Catalog.validChainCid(work.chain))
+                    && files && typeof files.caller === "function") {
+                files.caller("parallel_shelf_core", "readHold", [work.cid], function (r) {
+                    copyPath(Catalog.pathOf(r && r.value), isMine(work) ? fromSource : fromDest)
+                })
                 return
             }
-            files.caller("parallel_shelf_core", "readSource", [work.cid], function (r) {
-                copyPath(Catalog.pathOf(r && r.value), fromDest)
-            })
-        }
-        if (files && typeof files.caller === "function") {
-            files.caller("parallel_shelf_core", "readHold", [work.cid], function (r) {
-                copyPath(Catalog.pathOf(r && r.value), fromSource)
-            })
-            return
-        }
-        fromSource()
+            fromDest()
+        })
     }
 
-    function openFromDest(work, dest) {
+    function openFromDest(work, dest, origin) {
         dest = Catalog.safeSource(dest)
         if (!work || !dest || dest.charAt(0) !== "/") {
             fetchFailed(work, Catalog.CHOOSE_AGAIN)
@@ -1701,7 +2510,7 @@ Item {
             var stub = "%PDF-1.4\n"
             var i
             for (i = 0; i < n; i++) stub += "/Type/Page\n"
-            lastFetchFrom = "downloadToUrl"
+            lastFetchFrom = origin || "downloadToUrl"
             fetchProgress = 1
             log("fetch disk cid=" + work.cid + " path=" + dest + " pages=" + n)
             keepLastShare(work.cid, stub, dest, isMine(work))
@@ -1743,8 +2552,13 @@ Item {
             files.probe(dest, function (n) {
                 if (!openingWork || openingWork.cid !== work.cid) return
                 // Others always downloadToUrl the CID. Mine opens a dest
-                // on this machine even when core fileSize is -1.
-                if (isMine(work)) {
+                // already cached on this machine when present.
+                if (isMine(work) && Catalog.isEpub(work.filename) && n >= 22) {
+                    log("open dest already cid=" + work.cid + " n=" + n)
+                    openEpubFromDisk(work, dest, "downloadToUrl")
+                    return
+                }
+                if (isMine(work) && n > 1000) {
                     log("open dest already cid=" + work.cid + " n=" + n)
                     openFromDest(work, dest)
                     return
@@ -1763,11 +2577,27 @@ Item {
     }
 
     function queueMusterFetch(work, dest) {
+        holdLoading = false
+        openWatch.stop()
         var isText = Catalog.isText(work.filename)
         var wanted = {
             cid: work.cid, kind: isText ? "text" : "file", work: work, path: dest,
             local: false,
             limit: isText ? Catalog.TEXT_BYTES_MAX : Catalog.FILE_BYTES_MAX
+        }
+        queue = [wanted].concat(queue)
+        if (storageState !== "running" && work && Catalog.validChainCid(work.chain)) {
+            chainFallbackWatch.interval = Math.max(50, lib.chainFallbackMs)
+            chainFallbackWatch.restart()
+        }
+        next()
+    }
+
+    function queueSaveFetch(work, dest) {
+        var wanted = {
+            cid: work.cid, kind: "save", work: work, path: dest,
+            local: false,
+            limit: Catalog.FILE_BYTES_MAX
         }
         queue = [wanted].concat(queue)
         next()
@@ -1806,8 +2636,8 @@ Item {
         files.stat(started.path, function (n) {
             if (job !== started) return
             var want = jobWant || (started.work && started.work.size > 0 ? started.work.size : 0)
-            if (n > 0 && (want <= 0 || n >= want)) {
-                if (destPdfReady(n)) {
+            if (n > 0 && (started.streamDone || want <= 0 || n >= want)) {
+                if (destPdfReady(n) || destEpubReady(n)) {
                     finishJob(true, "")
                     return
                 }
@@ -1849,6 +2679,7 @@ Item {
         jobBytes = ""
         jobWant = (started.work && started.work.size > 0) ? started.work.size : 0
         jobSeen = 0
+        jobProgressBytes = 0
         fetchProgress = 0
         started.asked = false
         if (started.local === undefined)
@@ -1856,6 +2687,13 @@ Item {
         lastCallError = ""
         jobWatch.interval = fileJobTimeout(started)
         jobWatch.restart()
+        if ((started.kind === "file" || started.kind === "text" || started.kind === "save")
+                && started.work && Catalog.validChainCid(started.work.chain)) {
+            chainFallbackWatch.interval = Math.max(50, lib.chainFallbackMs)
+            chainFallbackWatch.restart()
+        } else {
+            chainFallbackWatch.stop()
+        }
         if (started.path) jobPoll.start()
         else jobPoll.stop()
         log("fetch " + started.kind + " cid=" + started.cid
@@ -1877,16 +2715,17 @@ Item {
         if (started.kind === "catalog") {
             started.asked = true
             started.local = false
-            log("fetch catalog cid=" + started.cid + " downloadChunks")
+            log("fetch catalog cid=" + started.cid + " downloadChunks advertise=true")
+            // storage_module_plugin.h:374 — downloadChunks(cid, local, chunkSize, isPrivate, advertise)
             call("storage_module", "downloadChunks",
-                 [started.cid, false, Catalog.BLOCK, false, false], function (accepted) {
+                 [started.cid, false, Catalog.BLOCK, false, true], function (accepted) {
                 if (job !== started) return
                 if (accepted && accepted.ok) return
                 if (lastStorageNoise || Catalog.storageNoise(accepted, accepted && accepted.error))
                     return
                 if (stillGoing(accepted)) return
                 finishJob(false, (accepted && accepted.error) || "The catalog could not be read.")
-            }, 60000)
+            }, 65000)
             return
         }
         if (!started.path || started.path.charAt(0) !== "/" || Catalog.isGlobalTmp(started.path)) {
@@ -1896,22 +2735,27 @@ Item {
         started.asked = true
         function asked(accepted) {
             if (job !== started) return
-            if (accepted && accepted.ok) {
-                finishJob(true, "")
-                return
-            }
+            // storage_module_plugin.h:350-356 — downloadToUrl is asynchronous;
+            // ok means the download was dispatched. Completion arrives via
+            // storageDownloadDone (or jobPoll if events are dropped).
+            if (accepted && accepted.ok) return
             openIfDestReady(started, function () {
                 if (job !== started) return
                 if (lastStorageNoise || Catalog.storageNoise(accepted, accepted && accepted.error))
                     return
                 if (stillGoing(accepted)) return
+                if (started.kind === "save" || started.kind === "add") {
+                    finishJob(false, Catalog.OFFLINE_BOOK)
+                    return
+                }
                 openHoldThenFinish(started, lastCallError || (accepted && accepted.error)
-                                   || "Logos Storage could not find it.")
+                                   || Catalog.OFFLINE_BOOK)
             })
         }
-        log("fetch downloadToUrl local=false " + started.path)
+        log("fetch downloadToUrl local=false advertise=true " + started.path)
+        // storage_module_plugin.h:355 — downloadToUrl(cid, filePath, local, chunkSize, isPrivate, advertise)
         call("storage_module", "downloadToUrl",
-             [started.cid, started.path, false, Catalog.BLOCK, false, false], asked, 60000)
+             [started.cid, started.path, false, Catalog.BLOCK, false, true], asked, 65000)
     }
 
     function openHoldThenFinish(started, why) {
@@ -1920,7 +2764,11 @@ Item {
             finishJob(false, why || "The catalog could not be read.")
             return
         }
-        var miss = readerWhy(why) || "Logos Storage could not find it."
+        if (started.kind === "save" || started.kind === "add") {
+            finishJob(false, readerWhy(why) || Catalog.OFFLINE_BOOK)
+            return
+        }
+        var miss = readerWhy(why) || Catalog.OFFLINE_BOOK
         if (started.triedHold) {
             finishJob(false, isMine(started.work) ? Catalog.CHOOSE_AGAIN : miss)
             return
@@ -1947,11 +2795,118 @@ Item {
         })
     }
 
+    function scheduleRetryWork(work) {
+        if (!work || !work.cid) return
+        var cid = Catalog.cleanText(work.cid, 200)
+        if (!cid) return
+        var keys = Object.keys(retryWorks)
+        if (!retryWorks[cid] && keys.length >= 20) return
+        var next = {}
+        var k
+        for (k in retryWorks) next[k] = retryWorks[k]
+        var prev = next[cid]
+        next[cid] = { work: work, tries: prev ? prev.tries : 0 }
+        retryWorks = next
+        if (!bgRetry.running) bgRetry.start()
+    }
+
+    function scheduleRetryCatalog(cid, deliveredAt) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return
+        var keys = Object.keys(retryCatalogs)
+        if (!retryCatalogs[cid] && keys.length >= 10) return
+        var next = {}
+        var k
+        for (k in retryCatalogs) next[k] = retryCatalogs[k]
+        var prev = next[cid]
+        next[cid] = { deliveredAt: deliveredAt || 0, tries: prev ? prev.tries : 0 }
+        retryCatalogs = next
+        if (!bgRetry.running) bgRetry.start()
+    }
+
+    function clearRetryWork(cid) {
+        if (!cid || !retryWorks[cid]) return
+        var next = {}
+        var k
+        for (k in retryWorks) {
+            if (k !== cid) next[k] = retryWorks[k]
+        }
+        retryWorks = next
+        maybeStopBgRetry()
+    }
+
+    function clearRetryCatalog(cid) {
+        if (!cid || !retryCatalogs[cid]) return
+        var next = {}
+        var k
+        for (k in retryCatalogs) {
+            if (k !== cid) next[k] = retryCatalogs[k]
+        }
+        retryCatalogs = next
+        maybeStopBgRetry()
+    }
+
+    function maybeStopBgRetry() {
+        if (!Object.keys(retryWorks).length && !Object.keys(retryCatalogs).length)
+            bgRetry.stop()
+    }
+
+    function runBgRetry() {
+        if (storageState !== "running" || job || bgManifestCid) return
+        var catKeys = Object.keys(retryCatalogs)
+        if (catKeys.length) {
+            var catCid = catKeys[0]
+            var catRec = retryCatalogs[catCid]
+            if (!catRec || catRec.tries >= 6) {
+                clearRetryCatalog(catCid)
+                return
+            }
+            catRec.tries++
+            forgetFetchedCatalog(catCid)
+            wantCatalog(catCid, catRec.deliveredAt)
+            return
+        }
+        var workKeys = Object.keys(retryWorks)
+        if (!workKeys.length) {
+            bgRetry.stop()
+            return
+        }
+        var cid = workKeys[0]
+        var rec = retryWorks[cid]
+        if (!rec || rec.tries >= 12) {
+            clearRetryWork(cid)
+            return
+        }
+        rec.tries++
+        bgManifestCid = cid
+        log("bg retry downloadManifest cid=" + cid + " try=" + rec.tries)
+        // storage_module_plugin.h:510 — downloadManifest(cid, isPrivate, advertise)
+        call("storage_module", "downloadManifest", [cid, false, true], function (dispatched) {
+            if (!dispatched || !dispatched.ok) {
+                if (bgManifestCid === cid) bgManifestCid = ""
+            }
+        }, 15000)
+    }
+
     function onManifest(p) {
+        if (bgManifestCid && p.cid === bgManifestCid) {
+            var cid = bgManifestCid
+            bgManifestCid = ""
+            var rec = retryWorks[cid]
+            if (p.success === true && rec) {
+                log("bg retry manifest found cid=" + cid + ", fetching in background")
+                clearRetryWork(cid)
+                // storage_module_plugin.h:405 — fetch(cid, isPrivate, advertise)
+                call("storage_module", "fetch", [cid, false, true], function () {}, 35000)
+                rememberDownloaded(cid)
+                workAvailable(rec.work)
+            }
+            return
+        }
         if (!job || (p.cid && p.cid !== job.cid)) return
         if (p.success === false) {
             if (Catalog.alreadyInitialized(p.error)) return
-            finishJob(false, p.error || "The description of this file could not be found.")
+            finishJob(false, p.error || Catalog.OFFLINE_BOOK)
             return
         }
         if (p.manifest && p.manifest.datasetSize > 0)
@@ -1972,14 +2927,24 @@ Item {
             if (n > jobSeen) {
                 jobSeen = n
                 jobWatch.restart()
+                if (chainFallbackWatch.running) chainFallbackWatch.restart()
             }
-            if (want > 0 && n > 0) fetchProgress = n / want
+            if (want > 0 && n > 0) {
+                var ratio = Math.min(1, n / want)
+                if (started.kind === "save") saveProgress = Math.max(saveProgress, ratio)
+                else if (started.kind === "add") chainFetchProgress = Math.max(chainFetchProgress, 0.15 + ratio * 0.75)
+                else fetchProgress = Math.max(fetchProgress, ratio)
+            }
             if (fetchedEnough()) {
                 finishJob(true, "")
                 return
             }
             if (n > 0 && (want <= 0 || n >= want)) {
-                if (destPdfReady(n)) {
+                if (started.kind === "save" || started.kind === "add") {
+                    finishJob(true, "")
+                    return
+                }
+                if (destPdfReady(n) || destEpubReady(n)) {
                     finishJob(true, "")
                     return
                 }
@@ -1995,6 +2960,8 @@ Item {
             return
         }
         jobWatch.restart()
+        if (chainFallbackWatch.running && (p.chunk || (Number(p.bytes) || 0) > 0))
+            chainFallbackWatch.restart()
         var size = 0
         if (p.chunk) {
             var piece = Catalog.b64decode(p.chunk)
@@ -2012,8 +2979,16 @@ Item {
             }
         } else if (p.bytes || p.total) {
             size = p.total > 0 ? p.total : 0
-            if (size) fetchProgress = p.bytes / size
-            if (p.bytes > jobSeen) jobSeen = p.bytes
+            // storage_module_plugin.cpp:193-206 emits incremental delta bytes per event.
+            jobProgressBytes += (Number(p.bytes) || 0)
+            if (size > 0 && jobProgressBytes > size) jobProgressBytes = size
+            if (size > 0) {
+                var pct = Math.min(1, jobProgressBytes / size)
+                if (job.kind === "save") saveProgress = Math.max(saveProgress, pct)
+                else if (job.kind === "add") chainFetchProgress = Math.max(chainFetchProgress, 0.15 + pct * 0.75)
+                else fetchProgress = Math.max(fetchProgress, pct)
+            }
+            if (jobProgressBytes > jobSeen) jobSeen = jobProgressBytes
             if (p.total > jobWant) jobWant = p.total
         }
         if (!job) return
@@ -2061,26 +3036,30 @@ Item {
             files.stat(started.path, function (n) {
                 if (job !== started) return
                 if (n > 0 && (jobWant <= 0 || n >= jobWant)) {
-                    if (destPdfReady(n)) {
+                    if (started.kind === "save" || started.kind === "add") {
+                        finishJob(true, "")
+                        return
+                    }
+                    if (destPdfReady(n) || destEpubReady(n)) {
                         finishJob(true, "")
                         return
                     }
                     readDestIntoJob(started, n, function () {
                         if (job !== started) return
-                        openHoldThenFinish(started, lastCallError || "Logos Storage could not find it.")
+                        openHoldThenFinish(started, lastCallError || Catalog.OFFLINE_BOOK)
                     })
                     return
                 }
-                openHoldThenFinish(started, lastCallError || "Logos Storage could not find it.")
+                openHoldThenFinish(started, lastCallError || Catalog.OFFLINE_BOOK)
             })
             return
         }
-        openHoldThenFinish(started, lastCallError || "Logos Storage could not find it.")
+        openHoldThenFinish(started, lastCallError || Catalog.OFFLINE_BOOK)
     }
 
     function finishJob(ok, why) {
         if (!job) return
-        if (!ok && job.kind !== "catalog" && !job.triedHold) {
+        if (!ok && job.kind !== "catalog" && job.kind !== "save" && job.kind !== "add" && !job.triedHold) {
             openHoldThenFinish(job, why)
             return
         }
@@ -2090,34 +3069,106 @@ Item {
         jobBytes = ""
         jobWant = 0
         jobSeen = 0
+        jobProgressBytes = 0
         jobWatch.stop()
         jobPoll.stop()
         jobGrace.stop()
+        chainFallbackWatch.stop()
 
         if (done.kind === "catalog") {
             var listed = ok ? Catalog.readCatalog(Catalog.utf8decode(bytes)) : null
-            if (listed)
+            if (listed) {
+                clearRetryCatalog(done.cid)
+                rememberDownloaded(done.cid)
                 applyCatalogList(listed, done.cid, done.deliveredAt)
-            else {
+            } else {
                 log("catalog " + done.cid + " could not be read: " + (why || "empty"))
-                if (done.cid)
-                    delete fetchedCatalogs[done.cid]
+                if (done.cid && !done.inlineApplied) {
+                    forgetFetchedCatalog(done.cid)
+                    scheduleRetryCatalog(done.cid, done.deliveredAt)
+                }
             }
-        } else if (ok && done.path && done.work && Catalog.extensionOf(done.work.filename) === "pdf") {
+        } else if (done.kind === "add") {
+            if (done.addGen !== chainFetchGen || !fetchingChain) {
+                next()
+                return
+            }
+            if (!ok) {
+                failAddFetch(readerWhy(why) || Catalog.OFFLINE_BOOK)
+                next()
+                return
+            }
+            finishStorageAdd(done.addGen, done.path, done.addName || "")
+            next()
+            return
+        } else if (done.kind === "save") {
+            var targetDest = (saveAfter && saveAfter.dest) ? saveAfter.dest : ""
+            saveAfter = null
+            if (ok) {
+                clearRetryWork(done.cid)
+                rememberDownloaded(done.cid)
+                if (targetDest && done.path && targetDest !== done.path
+                        && files && typeof files.copyFile === "function") {
+                    files.copyFile(done.path, targetDest, function (copied) {
+                        saveBusy = false
+                        if (copied) {
+                            saveProgress = 1
+                            saveReady(done.work, targetDest)
+                        } else {
+                            saveProgress = 0
+                            saveFailed(done.work, "Could not write the file.")
+                        }
+                        next()
+                    })
+                    return
+                }
+                saveBusy = false
+                saveProgress = 1
+                saveReady(done.work, targetDest || done.path)
+            } else if (done.work && Catalog.validChainCid(done.work.chain)) {
+                fetchFromChain(done.work, "save", targetDest)
+                return
+            } else {
+                saveBusy = false
+                saveProgress = 0
+                if (done.work && !isMine(done.work))
+                    scheduleRetryWork(done.work)
+                var errMsg = (done.work && isMine(done.work))
+                    ? Catalog.CHOOSE_AGAIN
+                    : (Catalog.alreadyInitialized(why) ? Catalog.OFFLINE_BOOK : (readerWhy(why) || Catalog.OFFLINE_BOOK))
+                saveFailed(done.work, errMsg)
+            }
+        } else if (ok && !bytes.length && done.path && done.work && Catalog.extensionOf(done.work.filename) === "pdf") {
+            clearRetryWork(done.cid)
+            rememberDownloaded(done.cid)
             openFromDest(done.work, done.path)
             next()
             return
+        } else if (ok && done.path && done.work && Catalog.isEpub(done.work.filename)) {
+            clearRetryWork(done.cid)
+            rememberDownloaded(done.cid)
+            openEpubFromDisk(done.work, done.path, "downloadToUrl")
+            return
         } else if (!ok) {
+            if (done.work && Catalog.validChainCid(done.work.chain)) {
+                var savedTarget = (saveAfter && saveAfter.work && saveAfter.work.id === done.work.id)
+                    ? saveAfter.dest : ""
+                if (savedTarget) saveAfter = null
+                fetchFromChain(done.work, savedTarget ? "save" : "open", savedTarget)
+                return
+            }
+            var failWhy = (done.work && isMine(done.work))
+                ? Catalog.CHOOSE_AGAIN
+                : (Catalog.alreadyInitialized(why) ? Catalog.OFFLINE_BOOK : (readerWhy(why) || Catalog.OFFLINE_BOOK))
+            if (done.work && !isMine(done.work))
+                scheduleRetryWork(done.work)
             if (saveAfter && saveAfter.work && done.work && saveAfter.work.id === done.work.id) {
-                var saveWhy = Catalog.alreadyInitialized(why) ? "Logos Storage could not find it."
-                    : (readerWhy(why) || "Logos Storage could not find it.")
                 saveAfter = null
                 saveBusy = false
                 saveProgress = 0
-                saveFailed(done.work, saveWhy)
+                saveFailed(done.work, failWhy)
             } else {
-                fetchFailed(done.work, Catalog.alreadyInitialized(why) ? "Logos Storage could not find it."
-                    : (readerWhy(why) || "Logos Storage could not find it."))
+                fetchFailed(done.work, failWhy)
             }
         } else if (saveAfter && saveAfter.work && done.work && saveAfter.work.id === done.work.id) {
             var dest = saveAfter.dest
@@ -2125,15 +3176,18 @@ Item {
             if (!bytes.length || (Catalog.extensionOf(done.work.filename) === "pdf" && !Catalog.isPdf(bytes))) {
                 saveBusy = false
                 saveProgress = 0
-                saveFailed(done.work, "Logos Storage returned an empty file.")
-            } else if (files && typeof files.writeAll === "function") {
-                files.writeAll(dest, bytes, function (wrote) {
+                if (done.work && !isMine(done.work)) scheduleRetryWork(done.work)
+                saveFailed(done.work, Catalog.OFFLINE_BOOK)
+            } else if (done.path && files && typeof files.copyFile === "function") {
+                clearRetryWork(done.cid)
+                rememberDownloaded(done.cid)
+                files.copyFile(done.path, dest, function (copied) {
                     saveBusy = false
-                    saveProgress = wrote ? 1 : 0
-                    if (wrote) saveReady(done.work, dest)
+                    saveProgress = copied ? 1 : 0
+                    if (copied) saveReady(done.work, dest)
                     else saveFailed(done.work, "Could not write the file.")
                     next()
-                }, function (p) { saveProgress = 0.5 + p * 0.5 })
+                })
                 return
             } else {
                 saveBusy = false
@@ -2142,19 +3196,26 @@ Item {
             }
         } else if (done.kind === "text") {
             if (!bytes.length) {
-                fetchFailed(done.work, "Logos Storage returned an empty file.")
+                if (done.work && !isMine(done.work)) scheduleRetryWork(done.work)
+                fetchFailed(done.work, Catalog.OFFLINE_BOOK)
             } else {
+                clearRetryWork(done.cid)
+                rememberDownloaded(done.cid)
                 textReady(done.work, Catalog.utf8decode(bytes))
             }
         } else if (bytes.length && (Catalog.extensionOf(done.work && done.work.filename) !== "pdf"
                 || Catalog.isPdf(bytes))) {
-            holdShared(done.work.cid, bytes)
+            clearRetryWork(done.cid)
+            rememberDownloaded(done.cid)
+            if (isMine(done.work))
+                holdShared(done.work.cid, bytes)
             if (!lastFetchFrom)
                 lastFetchFrom = done.path ? "downloadToUrl" : "hold"
             bytesReady(done.work, bytes)
             if (done.path) fileReady(done.work, done.path)
         } else {
-            fetchFailed(done.work, "Logos Storage returned an empty file.")
+            if (done.work && !isMine(done.work)) scheduleRetryWork(done.work)
+            fetchFailed(done.work, Catalog.OFFLINE_BOOK)
         }
         next()
     }
@@ -2197,17 +3258,483 @@ Item {
         }
     }
 
+    // ---- LEZ chain & LNS name fetches -------------------------------------
+
+    function onChainFallbackTimeout() {
+        if (job) {
+            if (fetchedEnough()) {
+                finishJob(true, "")
+                return
+            }
+            if (job.work && Catalog.validChainCid(job.work.chain)) {
+                var stalled = job
+                var targetDest = (stalled.kind === "save" && saveAfter && saveAfter.dest)
+                    ? saveAfter.dest : ""
+                if (stalled.kind === "save") saveAfter = null
+                log("storage no progress for " + lib.chainFallbackMs + "ms, falling back to LEZ cid=" + stalled.cid)
+                dropJob()
+                fetchFromChain(stalled.work, stalled.kind === "save" ? "save" : "open", targetDest)
+            }
+            return
+        }
+        if (queue.length > 0 && queue[0] && queue[0].work && Catalog.validChainCid(queue[0].work.chain)) {
+            var queued = queue[0]
+            queue = queue.slice(1)
+            var qDest = (queued.kind === "save" && saveAfter && saveAfter.dest) ? saveAfter.dest : ""
+            if (queued.kind === "save") saveAfter = null
+            log("storage not ready in " + lib.chainFallbackMs + "ms, falling back to LEZ cid=" + queued.cid)
+            fetchFromChain(queued.work, queued.kind === "save" ? "save" : "open", qDest)
+        }
+    }
+
+    function fetchFromChain(work, mode, saveDest) {
+        var chainCid = work ? Catalog.validChainCid(work.chain) : ""
+        if (!work || !chainCid) {
+            if (mode === "save") {
+                saveBusy = false
+                saveProgress = 0
+                saveFailed(work, Catalog.OFFLINE_BOOK)
+            } else {
+                fetchFailed(work, Catalog.OFFLINE_BOOK)
+            }
+            next()
+            return
+        }
+        var gen = ++chainReadGen
+        chainFallbackWatch.stop()
+        openWatch.stop()
+        holdLoading = false
+        if (mode === "save") {
+            saveProgress = Math.max(saveProgress, 0.15)
+        } else {
+            fetchProgress = 0.15
+            fetchStatusChanged(work, "Fetching from LEZ… (verified piece by piece)")
+        }
+
+        function stale() {
+            if (gen !== chainReadGen) return true
+            if (mode === "open" && (!openingWork || openingWork.cid !== work.cid)) return true
+            return false
+        }
+
+        function failChain(why) {
+            if (stale()) return
+            var msg = String(why || Catalog.OFFLINE_BOOK)
+            if (mode === "save") {
+                saveBusy = false
+                saveProgress = 0
+                saveFailed(work, msg)
+            } else {
+                if (!isMine(work)) scheduleRetryWork(work)
+                fetchFailed(work, msg)
+            }
+            next()
+        }
+
+        log("fetch from LEZ cid=" + work.cid + " chain=" + chainCid + " mode=" + mode)
+        call("lns_browser_core", "fetch_cid_blob",
+             [chainCid, "", String(Catalog.FILE_BYTES_MAX), ""], function (r) {
+            if (stale()) return
+            var blob = Catalog.readCidBlob(r)
+            if (!blob.ok) {
+                failChain(blob.error)
+                return
+            }
+            if (!Catalog.isSha256Hex(blob.sha256)) {
+                failChain("The copy on LEZ did not include a valid SHA-256 checksum.")
+                return
+            }
+            if (!files || typeof files.stageDest !== "function"
+                    || typeof files.writeBase64All !== "function"
+                    || typeof files.commitVerifiedFile !== "function"
+                    || typeof files.caller !== "function") {
+                failChain("Could not save the file from LEZ.")
+                return
+            }
+            var stageName = Catalog.destFileName(work)
+            files.stageDest(stageName, function (tempPath) {
+                if (stale()) return
+                if (!tempPath) {
+                    failChain("Could not save the file from LEZ.")
+                    return
+                }
+                files.writeBase64All(tempPath, blob.base64, function (wrote, byteLen) {
+                    if (stale()) return
+                    if (!wrote || !(byteLen > 0)) {
+                        failChain("Could not decode the file from LEZ.")
+                        return
+                    }
+                    if (byteLen > Catalog.FILE_BYTES_MAX) {
+                        failChain("It is larger than Parallel Shelf will open.")
+                        return
+                    }
+                    files.caller("parallel_shelf_core", "holdFile", [work.cid], function (hr) {
+                        if (stale()) return
+                        var holdPath = Catalog.pathOf(hr && hr.value)
+                        if (!(hr && hr.ok && holdPath && holdPath.charAt(0) === "/"
+                                && !Catalog.isGlobalTmp(holdPath)
+                                && holdPath.indexOf("/Downloads/") < 0)) {
+                            failChain("Could not keep the file from LEZ.")
+                            return
+                        }
+                        files.commitVerifiedFile(tempPath, holdPath, blob.sha256, function (verifiedHold, vErr) {
+                            if (stale()) return
+                            if (!verifiedHold) {
+                                failChain(vErr || "This file failed its SHA-256 check.")
+                                return
+                            }
+                            files.remember(verifiedHold, byteLen)
+                            function finishWithHold(finalHold) {
+                                if (stale()) return
+                                rememberHold(work.cid, finalHold)
+                                clearRetryWork(work.cid)
+                                lastFetchFrom = "lez"
+                                if (mode === "save") {
+                                    if (!saveDest || typeof files.copyFile !== "function") {
+                                        failChain("Could not write the file.")
+                                        return
+                                    }
+                                    files.copyFile(finalHold, saveDest, function (copied) {
+                                        saveBusy = false
+                                        saveProgress = copied ? 1 : 0
+                                        if (copied) saveReady(work, saveDest)
+                                        else saveFailed(work, "Could not write the file.")
+                                        next()
+                                    })
+                                    return
+                                }
+                                fetchProgress = 1
+                                if (Catalog.isText(work.filename)) {
+                                    files.readAll(finalHold, byteLen, function () {}, function (bytes) {
+                                        if (stale()) return
+                                        if (bytes && bytes.length) {
+                                            openFromHold(work, bytes)
+                                            next()
+                                        } else {
+                                            failChain("Could not read the file from LEZ.")
+                                        }
+                                    })
+                                    return
+                                }
+                                if (Catalog.isEpub(work.filename)) {
+                                    openEpubFromDisk(work, finalHold, "lez")
+                                    return
+                                }
+                                if (Catalog.extensionOf(work.filename) === "pdf") {
+                                    openFromDest(work, finalHold, "lez")
+                                    next()
+                                    return
+                                }
+                                fileReady(work, finalHold)
+                                next()
+                            }
+                            if (typeof files.bindHold === "function") {
+                                files.bindHold(work.cid, verifiedHold, function (boundOk, boundPath) {
+                                    finishWithHold((boundOk && boundPath) ? boundPath : verifiedHold)
+                                })
+                                return
+                            }
+                            finishWithHold(verifiedHold)
+                        })
+                    }, 15000)
+                }, function (p) {
+                    if (stale()) return
+                    if (mode === "save") saveProgress = Math.max(saveProgress, 0.25 + p * 0.6)
+                    else fetchProgress = Math.max(fetchProgress, 0.25 + p * 0.6)
+                })
+            })
+        }, 120000)
+    }
+
+    function failAddFetch(why) {
+        fetchingChain = false
+        chainFetchStatus = ""
+        chainFetchProgress = 0
+        chainFetchFailed(String(why || "Could not fetch that book."))
+    }
+
+    function cancelChainFetch() {
+        chainFetchGen++
+        fetchingChain = false
+        chainFetchStatus = ""
+        chainFetchProgress = 0
+        if (job && job.kind === "add") {
+            dropJob()
+            next()
+        }
+    }
+
+    function finishStorageAdd(gen, tempPath, lnsName) {
+        if (gen !== chainFetchGen || !fetchingChain) return
+        if (!tempPath || !files || typeof files.probe !== "function"
+                || typeof files.readPiece !== "function"
+                || typeof files.stageDest !== "function"
+                || typeof files.copyFile !== "function") {
+            failAddFetch("Could not prepare the downloaded file.")
+            return
+        }
+        files.probe(tempPath, function (byteLen) {
+            if (gen !== chainFetchGen || !fetchingChain) return
+            if (!(byteLen > 0)) {
+                failAddFetch("Logos Storage returned an empty file.")
+                return
+            }
+            if (byteLen > Catalog.FILE_BYTES_MAX) {
+                failAddFetch("It is larger than Parallel Shelf will open.")
+                return
+            }
+            files.readPiece(tempPath, 0, Math.min(512, byteLen), function (head) {
+                if (gen !== chainFetchGen || !fetchingChain) return
+                var ext = Catalog.sniffExtension(head)
+                if (!ext) {
+                    failAddFetch("That file type is not supported. Use txt, md, pdf, epub, mp3, m4a or ogg.")
+                    return
+                }
+                var stem = Catalog.isValidLnsName(lnsName) ? lnsName : "book"
+                files.stageDest(stem + "." + ext, function (stagedPath) {
+                    if (gen !== chainFetchGen || !fetchingChain) return
+                    if (!stagedPath) {
+                        failAddFetch("Could not prepare a staging file.")
+                        return
+                    }
+                    files.copyFile(tempPath, stagedPath, function (copied) {
+                        if (gen !== chainFetchGen || !fetchingChain) return
+                        if (!copied) {
+                            failAddFetch("Could not prepare a staging file.")
+                            return
+                        }
+                        files.remember(stagedPath, byteLen)
+                        fetchingChain = false
+                        chainFetchStatus = ""
+                        chainFetchProgress = 1
+                        chainFetchReady(stagedPath, byteLen, "", lnsName || "", "Logos Storage")
+                    })
+                })
+            })
+        })
+    }
+
+    function fetchStorageForAdd(gen, storageCid, lnsName) {
+        if (gen !== chainFetchGen || !fetchingChain) return
+        chainFetchStatus = "Fetching from Logos Storage…"
+        chainFetchProgress = 0.15
+        if (storageState === "starting") {
+            failAddFetch("Logos Storage is still starting. Try again in a moment.")
+            return
+        }
+        if (storageState !== "running") {
+            failAddFetch("Logos Storage is not running, so that CID cannot be fetched.")
+            return
+        }
+        if (!files || typeof files.fetchDest !== "function") {
+            failAddFetch("Could not prepare a staging file.")
+            return
+        }
+        files.fetchDest("add-" + Catalog.newId(), "pdf", function (tempPath) {
+            if (gen !== chainFetchGen || !fetchingChain) return
+            if (!tempPath) {
+                failAddFetch("Could not prepare a staging file.")
+                return
+            }
+            if (typeof files.ensureDir === "function") {
+                try { files.ensureDir(tempPath, function () {}) } catch (e) {}
+            }
+            var wanted = {
+                cid: storageCid,
+                kind: "add",
+                work: null,
+                path: tempPath,
+                local: false,
+                limit: Catalog.FILE_BYTES_MAX,
+                addGen: gen,
+                addName: lnsName || ""
+            }
+            queue = [wanted].concat(queue)
+            next()
+        })
+    }
+
+    // Basecamp starts lns_browser_core only with the LNS Browser app; a call to it before then never
+    // answers. A quick config_get tells us within a few seconds instead of after the long fetch wait.
+    property int chainProbeTimeoutMs: 6000
+    function probeBrowserCore(done) {
+        call("lns_browser_core", "config_get", [], function (r) {
+            var err = r && !r.ok ? String(r.error || "") : ""
+            if (Catalog.isNoAnswerError(err)) done(Catalog.BROWSER_NOT_OPEN)
+            else if (Catalog.isModuleMissingError(err)) done(Catalog.CHAIN_MODULES_MISSING)
+            else done("")
+        }, chainProbeTimeoutMs)
+    }
+
+    function fetchLezForAdd(gen, lezCid, lnsName) {
+        if (gen !== chainFetchGen || !fetchingChain) return
+        chainFetchStatus = "Checking the LNS Browser…"
+        chainFetchProgress = 0.1
+        probeBrowserCore(function (problem) {
+            if (gen !== chainFetchGen || !fetchingChain) return
+            if (problem) {
+                failAddFetch(problem)
+                return
+            }
+            fetchLezForAddNow(gen, lezCid, lnsName)
+        })
+    }
+
+    function fetchLezForAddNow(gen, lezCid, lnsName) {
+        if (gen !== chainFetchGen || !fetchingChain) return
+        chainFetchStatus = "Fetching from LEZ… (verified piece by piece)"
+        chainFetchProgress = 0.2
+        call("lns_browser_core", "fetch_cid_blob",
+             [lezCid, "", String(Catalog.FILE_BYTES_MAX), ""], function (r) {
+            if (gen !== chainFetchGen || !fetchingChain) return
+            var blob = Catalog.readCidBlob(r)
+            if (!blob.ok) {
+                failAddFetch(blob.error)
+                return
+            }
+            var resolvedName = Catalog.resolveFetchedFilename(blob.filename, blob.contentType, lnsName)
+            if (!resolvedName) {
+                failAddFetch("That file type is not supported. Use txt, md, pdf, epub, mp3, m4a or ogg.")
+                return
+            }
+            if (!Catalog.isSha256Hex(blob.sha256)) {
+                failAddFetch("The file from LEZ is missing a valid SHA-256 checksum.")
+                return
+            }
+            if (!files || typeof files.stageDest !== "function"
+                    || typeof files.writeBase64All !== "function"
+                    || typeof files.commitVerifiedFile !== "function") {
+                failAddFetch("Could not prepare a staging file.")
+                return
+            }
+            chainFetchProgress = 0.5
+            files.stageDest(resolvedName, function (stagedPath) {
+                if (gen !== chainFetchGen || !fetchingChain) return
+                if (!stagedPath) {
+                    failAddFetch("Could not prepare a staging file.")
+                    return
+                }
+                files.writeBase64All(stagedPath, blob.base64, function (wrote, byteLen) {
+                    if (gen !== chainFetchGen || !fetchingChain) return
+                    if (!wrote || !(byteLen > 0)) {
+                        failAddFetch("Could not decode the file from LEZ.")
+                        return
+                    }
+                    if (byteLen > Catalog.FILE_BYTES_MAX) {
+                        failAddFetch("It is larger than Parallel Shelf will open.")
+                        return
+                    }
+                    files.commitVerifiedFile(stagedPath, stagedPath, blob.sha256, function (verifiedPath, vErr) {
+                        if (gen !== chainFetchGen || !fetchingChain) return
+                        if (!verifiedPath) {
+                            failAddFetch(vErr || "This file failed its SHA-256 check.")
+                            return
+                        }
+                        files.remember(verifiedPath, byteLen)
+                        fetchingChain = false
+                        chainFetchStatus = ""
+                        chainFetchProgress = 1
+                        chainFetchReady(verifiedPath, byteLen, lezCid, lnsName || "", blob.source || "LEZ")
+                    })
+                }, function (p) {
+                    if (gen !== chainFetchGen || !fetchingChain) return
+                    chainFetchProgress = Math.max(chainFetchProgress, 0.5 + p * 0.45)
+                })
+            })
+        }, 120000)
+    }
+
+    function fetchForAdd(rawInput) {
+        if (sharing || fetchingChain) return
+        var parsed = Catalog.classifyAddInput(rawInput)
+        if (parsed.kind === "empty") {
+            chainFetchFailed("Enter an LNS name or a chain CID.")
+            return
+        }
+        if (parsed.kind === "invalid") {
+            chainFetchFailed("Enter a valid LNS name (lowercase letters, digits, hyphens) or CID.")
+            return
+        }
+        var gen = ++chainFetchGen
+        fetchingChain = true
+        chainFetchProgress = 0.05
+        if (parsed.kind === "lez") {
+            fetchLezForAdd(gen, parsed.cid, "")
+            return
+        }
+        if (parsed.kind === "storage") {
+            fetchStorageForAdd(gen, parsed.cid, "")
+            return
+        }
+        chainFetchStatus = "Looking up name…"
+        call("names", "resolve", [parsed.name], function (r) {
+            if (gen !== chainFetchGen || !fetchingChain) return
+            var resolved = Catalog.readNameResolve(r, parsed.name)
+            if (!resolved.ok) {
+                failAddFetch(resolved.error)
+                return
+            }
+            if (Catalog.lezChunkHashFromCid(resolved.cid)) {
+                fetchLezForAdd(gen, resolved.cid, parsed.name)
+                return
+            }
+            fetchStorageForAdd(gen, resolved.cid, parsed.name)
+        }, 15000)
+    }
+
     // ---- Adding a work ----------------------------------------------------
 
-    function share(title, author, source) {
+    function armShareWatch(stage) {
+        if (!sharing) return
+        if (stage) shareStage = stage
+        shareWatch.interval = Math.max(200, lib.shareTimeoutMs)
+        shareWatch.restart()
+    }
+
+    function plainShareError(why, fallback) {
+        var s = String(why || "")
+        if (Catalog.isTimeoutError(s))
+            return "Logos Storage did not answer. Try again."
+        return s || fallback || "The upload failed."
+    }
+
+    function shareTimedOut() {
+        if (!sharing) return
+        var stage = shareStage
+        log("share timeout stage=" + stage)
+        if (fileSession) call("storage_module", "uploadCancel", [fileSession], function () {})
+        if (catalogBusy) {
+            if (catalogSession) call("storage_module", "uploadCancel", [catalogSession], function () {})
+            catalogBusy = false
+            catalogSession = ""
+            catalogGen++
+            catalogChunkGen = 0
+            catalogWatch.stop()
+            catalogChunkWatch.stop()
+        }
+        var msg = (stage === "stage" || stage === "stat")
+                  ? "Could not prepare the file in time. Try again."
+                  : "Logos Storage did not answer. Try again."
+        failShare(msg)
+    }
+
+    function sharePullTimedOut() {
+        if (!sharePullCid) return
+        log("share pull timeout cid=" + sharePullCid)
+        finishSharePull("")
+    }
+
+    function share(title, author, source, chainInfo) {
         if (sharing) return
-        var path = Catalog.pathOf(source)
-        var filename = Catalog.fileNameOf(source)
+        // Apple Books keeps an EPUB as a folder; a picked or pasted folder
+        // path may end in "/". The core packs such a folder into one .epub.
+        var path = Catalog.pathOf(source).replace(/\/+$/, "")
+        var filename = Catalog.fileNameOf(path)
         var problem = ""
         if (!Catalog.cleanText(title, Catalog.TITLE_MAX)) problem = "Give it a title."
         else if (!path) problem = "Choose a file."
         else if (path.charAt(0) !== "/") problem = "Use the full path to the file, starting with /."
-        else if (!Catalog.kindOf(filename)) problem = "That file type is not supported. Use txt, md, pdf, mp3, m4a or ogg."
+        else if (!Catalog.kindOf(filename)) problem = "That file type is not supported. Use txt, md, pdf, epub, mp3, m4a or ogg."
         else if (works.length >= Catalog.WORKS_MAX) problem = "The shelf is full."
         else if (storageState === "starting") problem = "Logos Storage is still starting. Try again in a moment."
         else if (storageState !== "running") problem = "Logos Storage is not running, so nothing can be added."
@@ -2216,9 +3743,21 @@ Item {
             return
         }
 
-        draft = { title: Catalog.cleanText(title, Catalog.TITLE_MAX), author: author, filename: filename, size: 0 }
+        var gen = ++shareGen
+        var chainCid = chainInfo && chainInfo.chain ? Catalog.validChainCid(chainInfo.chain) : ""
+        var lnsName = (chainInfo && chainInfo.name && Catalog.isValidLnsName(chainInfo.name))
+            ? chainInfo.name : ""
+        draft = {
+            title: Catalog.cleanText(title, Catalog.TITLE_MAX),
+            author: author,
+            filename: filename,
+            size: 0,
+            chain: chainCid,
+            name: lnsName
+        }
         sharing = true
         shareProgress = 0.03
+        fileProgressBytes = 0
         fileSession = ""
         fileSource = path
         fileDisk = path
@@ -2231,6 +3770,7 @@ Item {
         fileParts = []
         fileDone = false
         pendingShareBytes = ""
+        armShareWatch("stage")
 
         function shareUsable(staged) {
             return staged && staged.charAt(0) === "/" && !Catalog.isGlobalTmp(staged)
@@ -2238,14 +3778,19 @@ Item {
         }
 
         function stashFrom(from, n, then) {
+            if (gen !== shareGen || !sharing) return
             if (!from || !files || typeof files.readAll !== "function") {
                 then()
                 return
             }
+            armShareWatch("stage")
             files.readAll(from, n, function (p) {
+                if (gen !== shareGen || !sharing) return
+                armShareWatch("stage")
                 if (p > shareProgress && p < 0.45)
                     shareProgress = Math.min(0.45, 0.05 + p * 0.4)
             }, function (bytes) {
+                if (gen !== shareGen || !sharing) return
                 if (Catalog.shareHit(bytes, n, filename))
                     pendingShareBytes = bytes
                 then()
@@ -2253,9 +3798,9 @@ Item {
         }
 
         function shareUpload(disk) {
-            if (!sharing) return
+            if (gen !== shareGen || !sharing) return
             function begin(n) {
-                if (!sharing) return
+                if (gen !== shareGen || !sharing) return
                 if (!(n > 0)) {
                     failShare("File not found: " + path)
                     return
@@ -2266,9 +3811,11 @@ Item {
                 draft.size = n
                 shareProgress = 0.05
                 function go() {
+                    if (gen !== shareGen || !sharing) return
                     startUploadUrl(disk)
                 }
                 stashFrom(disk, n, function () {
+                    if (gen !== shareGen || !sharing) return
                     if (pendingShareBytes.length || disk === path) {
                         go()
                         return
@@ -2278,12 +3825,15 @@ Item {
             }
             var n = files && typeof files.fileSize === "function" ? files.fileSize(disk) : 0
             if (n > 0) begin(n)
-            else if (files && typeof files.stat === "function") files.stat(disk, begin)
-            else begin(0)
+            else if (files && typeof files.stat === "function") {
+                armShareWatch("stat")
+                files.stat(disk, begin)
+            } else begin(0)
         }
 
         if (files && typeof files.stageShare === "function") {
             files.stageShare(path, function (staged) {
+                if (gen !== shareGen || !sharing) return
                 shareUpload(shareUsable(staged) ? staged : path)
             })
             return
@@ -2292,39 +3842,48 @@ Item {
     }
 
     function startUploadUrl(staged) {
+        var gen = shareGen
         pendingUpload = null
+        armShareWatch("upload")
         call("storage_module", "uploadUrl", [staged, Catalog.BLOCK, true], function (opened) {
-            if (!sharing) return
+            if (gen !== shareGen || !sharing) return
             if (!opened.ok || !opened.value) {
-                failShare(opened.error || "Logos Storage did not open an upload.")
+                failShare(plainShareError(opened.error, "Logos Storage did not open an upload."))
                 return
             }
             fileSession = String(opened.value)
+            armShareWatch("upload")
             if (pendingUpload && pendingUpload.sessionId === fileSession) {
                 var p = pendingUpload
                 pendingUpload = null
                 onFileUploadDone(p)
             }
-        }, 60000)
+        }, Math.max(200, lib.shareTimeoutMs))
     }
 
     function onFileUploadDone(p) {
         if (!sharing || fileDone) return
         if (p.success === false || !p.cid) {
-            failShare(p.error || "The upload failed.")
+            failShare(plainShareError(p.error, "The upload failed."))
             return
         }
         fileUploaded({ success: true, cid: String(p.cid), size: fileLen || (draft ? draft.size : 0) })
     }
 
     function fileProgress(p) {
+        if (!sharing || fileDone) return
         if (p.success === false) {
-            failShare(p.error || "The upload failed.")
+            failShare(plainShareError(p.error, "The upload failed."))
             return
         }
         var total = fileLen || (draft ? draft.size : p.total)
+        // storage_module_plugin.cpp:193-206 emits incremental delta bytes per event.
+        var delta = Number(p.bytes) || 0
+        if (delta > 0) armShareWatch("upload")
+        fileProgressBytes += delta
         if (total > 0) {
-            var next = Math.min(1, p.bytes / total)
+            if (fileProgressBytes > total) fileProgressBytes = total
+            var next = Math.min(1, fileProgressBytes / total)
             if (next > shareProgress) shareProgress = next
         }
     }
@@ -2332,12 +3891,14 @@ Item {
     function fileUploaded(p) {
         if (!sharing || !draft || fileDone) return
         if (p.success === false || !p.cid) {
-            failShare(p.error || "The upload failed.")
+            failShare(plainShareError(p.error, "The upload failed."))
             return
         }
+        var gen = shareGen
         fileDone = true
         fileSession = ""
         shareProgress = 1
+        armShareWatch("finish")
         if (p.size) draft.size = p.size
         var cid = Catalog.cleanText(String(p.cid), 200)
         ownCid(cid)
@@ -2352,7 +3913,8 @@ Item {
                 keepLastShare(cid, bytes, stagedUsable(staged) ? staged : "")
         }
         function putCard() {
-            works = Catalog.keepShare(works, {
+            if (gen !== shareGen || !sharing) return
+            var sharedWork = {
                 id: Catalog.newId(),
                 title: draft.title,
                 author: draft.author,
@@ -2361,56 +3923,68 @@ Item {
                 size: draft.size,
                 addedAt: Date.now(),
                 mine: true
-            })
+            }
+            if (draft.chain) sharedWork.chain = draft.chain
+            if (draft.name) sharedWork.name = draft.name
+            works = Catalog.keepShare(works, sharedWork)
             persistShelf()
             publishCatalog()
         }
         function afterHold(ok, holdPath) {
+            if (gen !== shareGen || !sharing) return
             if (ok) rememberHold(cid, holdPath)
             rememberCard(cid, source, ok ? holdPath : "")
             putCard()
         }
         function afterView() {
+            if (gen !== shareGen || !sharing) return
             keepView(pendingShareBytes)
             bindStaged()
         }
         function bindStaged() {
+            if (gen !== shareGen || !sharing) return
             function go() {
-            if (stagedUsable(staged) && files && typeof files.bindHold === "function") {
-                files.bindHold(cid, staged, afterHold)
-                return
-            }
-            if (!files || typeof files.caller !== "function") {
-                afterHold(false, "")
-                return
-            }
-            files.caller("parallel_shelf_core", "holdFile", [cid], function (r) {
-                var holdPath = Catalog.pathOf(r && r.value)
-                if (!holdPath || holdPath.charAt(0) !== "/" || Catalog.isGlobalTmp(holdPath)
-                        || holdPath.indexOf("/Downloads/") >= 0) {
+                if (gen !== shareGen || !sharing) return
+                if (stagedUsable(staged) && files && typeof files.bindHold === "function") {
+                    files.bindHold(cid, staged, afterHold)
+                    return
+                }
+                if (!files || typeof files.caller !== "function") {
                     afterHold(false, "")
                     return
                 }
-                files.ensureDir(holdPath, function () {
-                    call("storage_module", "downloadToUrl",
-                         [cid, holdPath, false, Catalog.BLOCK, false, false], function () {
-                        function waitReady(left) {
-                            files.probe(holdPath, function (n) {
-                                if (n > 0) {
-                                    files.bindHold(cid, holdPath, afterHold)
-                                    return
-                                }
-                                if (left <= 0) {
-                                    afterHold(false, "")
-                                    return
-                                }
-                                Qt.callLater(function () { waitReady(left - 1) })
-                            })
-                        }
-                        waitReady(50)
+                files.caller("parallel_shelf_core", "holdFile", [cid], function (r) {
+                    if (gen !== shareGen || !sharing) return
+                    var holdPath = Catalog.pathOf(r && r.value)
+                    if (!holdPath || holdPath.charAt(0) !== "/" || Catalog.isGlobalTmp(holdPath)
+                            || holdPath.indexOf("/Downloads/") >= 0) {
+                        afterHold(false, "")
+                        return
+                    }
+                    files.ensureDir(holdPath, function () {
+                        if (gen !== shareGen || !sharing) return
+                        call("storage_module", "downloadToUrl",
+                             [cid, holdPath, false, Catalog.BLOCK, false, true], function () {
+                            if (gen !== shareGen || !sharing) return
+                            function waitReady(left) {
+                                if (gen !== shareGen || !sharing) return
+                                files.probe(holdPath, function (n) {
+                                    if (gen !== shareGen || !sharing) return
+                                    if (n > 0) {
+                                        files.bindHold(cid, holdPath, afterHold)
+                                        return
+                                    }
+                                    if (left <= 0) {
+                                        afterHold(false, "")
+                                        return
+                                    }
+                                    Qt.callLater(function () { waitReady(left - 1) })
+                                })
+                            }
+                            waitReady(10)
+                        }, Math.max(200, Math.min(30000, lib.shareTimeoutMs)))
                     })
-                })
-            })
+                }, 15000)
             }
             if (files && typeof files.rememberSource === "function" && source) {
                 files.rememberSource(cid, source, go)
@@ -2423,6 +3997,7 @@ Item {
             return
         }
         pullShareIntoView(cid, draft.size, function (bytes) {
+            if (gen !== shareGen || !sharing) return
             if (Catalog.shareHit(bytes, draft.size, draft.filename))
                 pendingShareBytes = bytes
             afterView()
@@ -2430,6 +4005,7 @@ Item {
     }
 
     function finishSharePull(bytes) {
+        sharePullWatch.stop()
         var cb = sharePullFinish
         sharePullCid = ""
         sharePullBytes = ""
@@ -2447,24 +4023,48 @@ Item {
         sharePullCid = cid
         sharePullBytes = ""
         sharePullFinish = done
+        var pullTimeout = Math.max(200, Math.min(15000, lib.shareTimeoutMs))
+        sharePullWatch.interval = pullTimeout
+        sharePullWatch.restart()
+        // storage_module_plugin.h:374 — downloadChunks(cid, local, chunkSize, isPrivate, advertise)
         call("storage_module", "downloadChunks",
-             [cid, false, Catalog.BLOCK, false, false], function () {})
+             [cid, false, Catalog.BLOCK, false, true], function (accepted) {
+            if (!accepted || !accepted.ok) {
+                if (sharePullCid === cid) finishSharePull("")
+            }
+        }, pullTimeout)
     }
 
     function cancelShare() {
         if (fileSession) call("storage_module", "uploadCancel", [fileSession], function () {})
+        if (catalogBusy) {
+            if (catalogSession) call("storage_module", "uploadCancel", [catalogSession], function () {})
+            catalogBusy = false
+            catalogSession = ""
+            catalogGen++
+            catalogChunkGen = 0
+            catalogWatch.stop()
+            catalogChunkWatch.stop()
+        }
+        shareProgress = 0
         endShare()
     }
 
     function failShare(why) {
         if (!sharing) return
+        shareProgress = 0
         endShare()
-        shareFailed(why)
+        shareFailed(plainShareError(why))
     }
 
     function endShare() {
+        shareWatch.stop()
+        sharePullWatch.stop()
+        shareGen++
+        shareStage = ""
         sharing = false
         fileSession = ""
+        fileProgressBytes = 0
         fileDisk = ""
         fileSource = ""
         filePending = ""
@@ -2482,46 +4082,88 @@ Item {
         sharePullFinish = null
     }
 
-    function publishCatalog() {
-        if (storageState !== "running" || !works.length) return
+    function publishCatalog(allowEmpty) {
+        if (storageState !== "running" || (!works.length && !allowEmpty)) {
+            if (sharing)
+                failShare("Logos Storage is not running, so nothing can be added.")
+            var stopCb = _stopPublishDone
+            _stopPublishDone = null
+            if (typeof stopCb === "function") stopCb(false)
+            return
+        }
         if (catalogBusy) {
             catalogStale = true
+            if (allowEmpty) catalogStaleAllowEmpty = true
+            if (sharing) armShareWatch("catalog")
             return
         }
         catalogBusy = true
         catalogStale = false
+        catalogStaleAllowEmpty = false
         catalogCount = works.length
         catalogParts = Catalog.split(Catalog.catalogDocument(works), 60000)
         catalogPart = 0
-        catalogGen = 0
+        var initGen = ++catalogGen
+        var stepMs = Math.max(200, sharing ? lib.shareTimeoutMs : lib.catalogTimeoutMs)
+        catalogWatch.interval = stepMs
+        catalogWatch.restart()
+        if (sharing) armShareWatch("catalog")
         call("storage_module", "uploadInit", ["parallel-shelf.json", Catalog.BLOCK, true], function (opened) {
+            if (initGen !== catalogGen || !catalogBusy) return
+            catalogWatch.stop()
             if (!opened.ok || !opened.value) {
-                catalogFailed(opened.error || "Logos Storage did not open an upload.")
+                var err = opened.error || ""
+                catalogFailed(err || "Logos Storage did not open an upload.", Catalog.isTimeoutError(err))
                 return
             }
             catalogSession = String(opened.value)
             sendCatalogPart()
-        }, 60000)
+        }, stepMs)
     }
 
     function sendCatalogPart() {
         if (!catalogBusy || catalogPart >= catalogParts.length) return
         var gen = ++catalogGen
+        // Arm before the call: the progress event can beat the RPC answer.
+        catalogChunkGen = gen
+        var chunkMs = Math.max(200, sharing ? lib.shareTimeoutMs : lib.catalogChunkTimeoutMs)
+        catalogChunkWatch.interval = chunkMs
+        catalogChunkWatch.restart()
+        if (sharing) armShareWatch("catalog")
         call("storage_module", "uploadChunk", [catalogSession, catalogParts[catalogPart]], function (sent) {
             if (gen !== catalogGen || !catalogBusy) return
             if (!sent.ok) {
-                catalogFailed(sent.error)
+                catalogFailed(sent.error, Catalog.isTimeoutError(sent.error))
                 return
             }
-            commitCatalogPart(gen)
-        }, 60000)
+            // Storage 3.1.0: uploadChunk is asynchronous and reports with
+            // storageUploadProgress (armed above); commitCatalogPart waits.
+        }, chunkMs)
     }
 
     function catalogProgress(p) {
+        if (!catalogBusy || !catalogChunkGen) return
+        var gen = catalogChunkGen
+        catalogChunkGen = 0
+        catalogChunkWatch.stop()
         if (p.success === false) {
-            catalogFailed(p.error || "A piece of the catalog did not upload.")
+            catalogFailed(p.error || "A piece of the catalog did not upload.", Catalog.isTimeoutError(p.error))
             return
         }
+        commitCatalogPart(gen)
+    }
+
+    function catalogStepTimedOut() {
+        if (!catalogBusy) return
+        if (catalogSession) call("storage_module", "uploadCancel", [catalogSession], function () {})
+        catalogFailed("Logos Storage did not answer. Try again.", true)
+    }
+
+    function catalogChunkTimedOut() {
+        if (!catalogBusy || !catalogChunkGen) return
+        catalogChunkGen = 0
+        if (catalogSession) call("storage_module", "uploadCancel", [catalogSession], function () {})
+        catalogFailed("Logos Storage did not answer. Try again.", true)
     }
 
     function commitCatalogPart(gen) {
@@ -2535,21 +4177,30 @@ Item {
     function finalizeCatalog() {
         var session = catalogSession
         catalogSession = ""
+        var finGen = ++catalogGen
+        var stepMs = Math.max(200, sharing ? lib.shareTimeoutMs : lib.catalogTimeoutMs)
+        catalogWatch.interval = stepMs
+        catalogWatch.restart()
+        if (sharing) armShareWatch("catalog")
         call("storage_module", "uploadFinalize", [session], function (finished) {
-            if (!catalogBusy) return
+            if (finGen !== catalogGen || !catalogBusy) return
+            catalogWatch.stop()
             if (!finished.ok || !finished.value) {
-                catalogFailed(finished.error || "Logos Storage did not return an address.")
+                var err = finished.error || ""
+                catalogFailed(err || "Logos Storage did not return an address.", Catalog.isTimeoutError(err))
                 return
             }
             catalogPublished(String(finished.value))
-        }, 60000)
+        }, stepMs)
     }
 
     function catalogPublished(cid) {
+        catalogWatch.stop()
+        catalogChunkWatch.stop()
         catalogFailures = 0
         catalogBusy = false
-        catalogGen = 0
-        fetchedCatalogs[cid] = true
+        catalogGen++
+        rememberFetchedCatalog(cid)
         largestCatalog = Math.max(largestCatalog, catalogCount)
         saved.catalog = cid
         unannounced = cid
@@ -2559,21 +4210,176 @@ Item {
             endShare()
             shared(title, deliveryState === "running")
         }
-        if (catalogStale) publishCatalog()
+        if (catalogStale) {
+            var allow = catalogStaleAllowEmpty
+            catalogStaleAllowEmpty = false
+            publishCatalog(allow)
+            return
+        }
+        var stopCb = _stopPublishDone
+        _stopPublishDone = null
+        if (typeof stopCb === "function") stopCb(true)
     }
 
-    function catalogFailed(why) {
+    function catalogFailed(why, timedOut) {
         if (!catalogBusy) return
         log("catalog upload: " + why)
         catalogFailures++
         catalogBusy = false
         catalogSession = ""
-        catalogGen = 0
+        catalogGen++
+        catalogChunkGen = 0
+        catalogStale = false
+        catalogStaleAllowEmpty = false
+        catalogWatch.stop()
+        catalogChunkWatch.stop()
         if (sharing) {
-            var title = draft.title
-            endShare()
-            shared(title, false)
+            if (timedOut || Catalog.isTimeoutError(why)) {
+                failShare("Logos Storage did not answer. Try again.")
+            } else {
+                var title = draft ? draft.title : ""
+                endShare()
+                shared(title, false)
+            }
         }
+        var stopCb = _stopPublishDone
+        _stopPublishDone = null
+        if (typeof stopCb === "function") stopCb(false)
         next()
+    }
+
+    // ---- Stopping a share -------------------------------------------------
+
+    function onRemoveDone(p) {
+        if (!stoppingShare || !stoppingCid) return
+        var evCid = p && p.cid ? Catalog.cleanText(String(p.cid), 200) : ""
+        if (evCid && evCid !== stoppingCid) return
+        stopRemoveWatch.stop()
+        if (p && p.success === false && !Catalog.alreadyInitialized(p.error))
+            stopRemoveError = "Could not remove the stored copy"
+        var cb = _stopFinish
+        _stopFinish = null
+        if (typeof cb === "function") cb()
+    }
+
+    function onStopRemoveTimeout() {
+        if (!stoppingShare || !_stopFinish) return
+        log("stopSharing remove timeout cid=" + stoppingCid)
+        stopRemoveError = "Could not remove the stored copy"
+        var cb = _stopFinish
+        _stopFinish = null
+        if (typeof cb === "function") cb()
+    }
+
+    function stopSharing(work) {
+        if (stoppingShare) return
+        var cid = work ? Catalog.cleanText(work.cid, 200) : ""
+        var shownWork = work ? (displayWork(work) || work) : null
+        var title = shownWork && shownWork.title ? String(shownWork.title) : ""
+        if (!work || !cid || !isMine(work)) {
+            stopShareDone(cid, title, false, "Only books you shared can be stopped.")
+            return
+        }
+        var gen = ++stopShareGen
+        stoppingShare = true
+        stoppingCid = cid
+        stopRemoveError = ""
+        _stopFinish = null
+        _stopPublishDone = null
+
+        function finishLocalAndAnnounce() {
+            if (gen !== stopShareGen) return
+            // Step 3: remove from shelf & local settings, persist, re-announce.
+            // Step 4: add CID to local withdrawn list (capped at 500).
+            dropCachedBytes(cid)
+            var k
+            var nextFiles = {}
+            for (k in lastShareFile) if (String(k) !== cid) nextFiles[k] = lastShareFile[k]
+            lastShareFile = nextFiles
+            var nextOwned = {}
+            for (k in shelfOwned) if (String(k) !== cid) nextOwned[k] = shelfOwned[k]
+            shelfOwned = nextOwned
+            forgetLocal(cid)
+            var nextByCid = {}
+            for (k in byCid) if (String(k) !== cid) nextByCid[k] = byCid[k]
+            byCid = nextByCid
+            var nextDest = {}
+            var workDestKey = destKey(work)
+            for (k in destById) {
+                if (String(k) !== cid && String(k) !== workDestKey)
+                    nextDest[k] = destById[k]
+            }
+            destById = nextDest
+            clearRetryWork(cid)
+            forgetHoldSetting(cid)
+            forgetDownloaded(cid)
+            forgetReadingPosition(cid)
+
+            var kept = []
+            var i
+            for (i = 0; i < works.length; i++) {
+                var w = works[i]
+                if (!w) continue
+                if (Catalog.cleanText(w.cid, 200) === cid) continue
+                kept.push(w)
+            }
+            rememberWithdrawn(cid)
+            works = kept
+            persistShelf()
+
+            var doneAll = function (published) {
+                if (gen !== stopShareGen) return
+                var remErr = stopRemoveError
+                stoppingShare = false
+                stoppingCid = ""
+                stopRemoveError = ""
+                _stopFinish = null
+                _stopPublishDone = null
+                var ok = !remErr
+                var msg = remErr
+                    ? (remErr + ". Removed from your shelf.")
+                    : (published
+                       ? ("Stopped sharing “" + title + "”.")
+                       : ("Stopped sharing “" + title + "”. Removed from your shelf."))
+                stopShareDone(cid, title, ok, msg)
+            }
+            _stopPublishDone = doneAll
+            publishCatalog(true)
+        }
+
+        function afterStorageRemove() {
+            if (gen !== stopShareGen) return
+            // Step 2: core forgetHold(cid) deletes hold/stage files & source record.
+            if (files && typeof files.forgetHold === "function") {
+                files.forgetHold(cid, function () {
+                    finishLocalAndAnnounce()
+                })
+                return
+            }
+            finishLocalAndAnnounce()
+        }
+
+        // Step 1: setAdvertise(cid, false), then remove(cid), wait on storageRemoveDone.
+        if (storageState !== "running") {
+            stopRemoveError = "Could not remove the stored copy"
+            afterStorageRemove()
+            return
+        }
+        call("storage_module", "setAdvertise", [cid, false], function () {
+            if (gen !== stopShareGen) return
+            _stopFinish = afterStorageRemove
+            stopRemoveWatch.interval = Math.max(50, lib.stopRemoveTimeoutMs)
+            stopRemoveWatch.restart()
+            call("storage_module", "remove", [cid], function (rm) {
+                if (gen !== stopShareGen) return
+                if (rm && !rm.ok && !Catalog.alreadyInitialized(rm.error) && _stopFinish) {
+                    stopRemoveWatch.stop()
+                    stopRemoveError = "Could not remove the stored copy"
+                    var cb = _stopFinish
+                    _stopFinish = null
+                    cb()
+                }
+            }, Math.max(200, lib.stopRemoveTimeoutMs))
+        })
     }
 }

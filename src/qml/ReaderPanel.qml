@@ -12,12 +12,37 @@ Rectangle {
     property string pdfBytes: ""
     property string pdfUrl: ""
     property real progress: 0
+    property bool showingEpub: false
+    property bool textMode: false
+    property var textChapters: []
+    property int textChapter: 0
+    property int textFontSize: 17
+    property bool chaptersOpen: false
     readonly property bool showingPdf: String(pdfBytes).indexOf("%PDF-") === 0
-    readonly property bool fetching: panel.pages.length === 0
-            && (panel.note.indexOf("Opening") === 0 || panel.note.indexOf("Fetching") === 0)
+    readonly property bool inTextReader: panel.showingEpub || (panel.showingPdf && panel.textMode)
+    readonly property bool hasActiveContent: panel.inTextReader
+            ? textReader.screenCount > 0
+            : panel.pages.length > 0
+    readonly property bool fetching: !panel.hasActiveContent
+            && (panel.note.indexOf("Opening") === 0 || panel.note.indexOf("Fetching") === 0
+                || panel.note.indexOf("Loading") === 0)
     property var files: null
     property alias fetchBar: fetchTrack
     property alias pdfEngine: pdfEngine
+    property alias textReader: textReader
+    property alias textModeButton: textModeBtn
+    property alias fontDecreaseButton: fontDecBtn
+    property alias fontIncreaseButton: fontIncBtn
+    property alias chaptersButton: chaptersBtn
+    property alias editButton: readerEditBtn
+    property alias stopSharingButton: readerStopBtn
+    property bool canStopSharing: false
+    // Download from inside the book: same save as the shelf's Download.
+    property bool saving: false
+    property bool saveBusy: false
+    property string saveNote: ""
+    property alias downloadButton: readerDownloadBtn
+    property bool stoppingShare: false
     readonly property bool pdfReady: pdfEngine.status === Loader.Ready
             && pdfEngine.item
             && (pdfEngine.item.documentStatus === 1
@@ -26,6 +51,14 @@ Rectangle {
             && (!pdfEngine.item.pageCount || pdfEngine.item.pageCount > 0)
 
     signal closed()
+    signal pdfPageReady()
+    signal textModeToggled(bool enabled)
+    signal fontSizeChangeRequested(int newSize)
+    signal chapterRequested(int chapterIndex, bool goToEnd)
+    signal textPositionChanged(int chapterIndex, int blockIndex)
+    signal editRequested(var work)
+    signal downloadRequested(var work)
+    signal stopSharingRequested(var work)
     property bool fullScreen: false
     property real zoom: 1
     property bool zoomFit: true
@@ -60,6 +93,236 @@ Rectangle {
     }
 
     property alias pdfPan: paperPan
+    property alias textScroll: scroll
+    property alias prevButton: prevBtn
+    property alias nextButton: nextBtn
+    property alias jumpField: jump
+    property real wheelThreshold: 120
+    property int wheelCooldownMs: 250
+    property real wheelAccum: 0
+    property bool wheelLocked: false
+    property string _pendingScrollEdge: ""
+
+    Timer {
+        id: wheelIdleTimer
+        interval: panel.wheelCooldownMs
+        repeat: false
+        onTriggered: {
+            panel.wheelAccum = 0
+            panel.wheelLocked = false
+        }
+    }
+
+    function resetWheelState() {
+        wheelIdleTimer.stop()
+        panel.wheelAccum = 0
+        panel.wheelLocked = false
+    }
+
+    function focusReader() {
+        if (panel.visible)
+            panel.forceActiveFocus()
+    }
+
+    function setTextBlocks(blocks, targetBlock, goToEnd) {
+        panel.resetWheelState()
+        textReader.setBlocks(blocks || [], targetBlock || 0, !!goToEnd)
+        if (panel.inTextReader)
+            jump.text = textReader.screenCount ? String(textReader.screenIndex + 1) : ""
+    }
+
+    function currentTextBlock() {
+        return textReader.currentBlockIndex
+    }
+
+    function decreaseFontSize() {
+        var next = Math.max(12, Math.min(28, Number(panel.textFontSize || 17) - 2))
+        if (next === panel.textFontSize)
+            return
+        panel.fontSizeChangeRequested(next)
+    }
+
+    function increaseFontSize() {
+        var next = Math.max(12, Math.min(28, Number(panel.textFontSize || 17) + 2))
+        if (next === panel.textFontSize)
+            return
+        panel.fontSizeChangeRequested(next)
+    }
+
+    function canPrev() {
+        if (panel.inTextReader)
+            return textReader.canPrev()
+        return panel.pages.length > 0 && panel.page > 0
+    }
+
+    function canNext() {
+        if (panel.inTextReader)
+            return textReader.canNext()
+        return panel.pages.length > 0 && panel.page < panel.pages.length - 1
+    }
+
+    function goToPage(index, edge) {
+        if (panel.inTextReader)
+            return textReader.goToScreen(index)
+        var last = panel.pages.length - 1
+        if (last < 0)
+            return false
+        var target = Math.max(0, Math.min(last, Number(index)))
+        if (isNaN(target) || target === panel.page)
+            return false
+        panel._pendingScrollEdge = edge || ""
+        panel.page = target
+        return true
+    }
+
+    function nextPage(edge) {
+        if (panel.inTextReader)
+            return textReader.nextScreen()
+        return panel.goToPage(panel.page + 1, edge)
+    }
+
+    function prevPage(edge) {
+        if (panel.inTextReader)
+            return textReader.prevScreen()
+        return panel.goToPage(panel.page - 1, edge)
+    }
+
+    function firstPage() {
+        if (panel.inTextReader)
+            return textReader.firstScreen()
+        return panel.goToPage(0, "")
+    }
+
+    function lastPage() {
+        if (panel.inTextReader)
+            return textReader.lastScreen()
+        return panel.goToPage(panel.pages.length - 1, "")
+    }
+
+    function pageFitsInView(flick) {
+        if (!flick || flick.width <= 0 || flick.height <= 0)
+            return true
+        var extraY = flick.contentHeight - flick.height
+        var extraX = flick.contentWidth - flick.width
+        return extraY <= 1 && extraX <= 1
+    }
+
+    function positionPan(edge) {
+        paperPan.cancelFlick()
+        scroll.cancelFlick()
+        if (paperPan.width > 0) {
+            paperPan.contentX = Math.max(0, (paperPan.contentWidth - paperPan.width) / 2)
+            var maxPaperY = Math.max(0, paperPan.contentHeight - paperPan.height)
+            if (edge === "top")
+                paperPan.contentY = 0
+            else if (edge === "bottom")
+                paperPan.contentY = maxPaperY
+            else
+                paperPan.contentY = maxPaperY / 2
+        }
+        var maxScrollY = Math.max(0, scroll.contentHeight - scroll.height)
+        if (edge === "bottom")
+            scroll.contentY = maxScrollY
+        else
+            scroll.contentY = 0
+    }
+
+    function handlePageWheel(wheel, flick) {
+        if (!panel.visible || !panel.hasActiveContent) {
+            wheel.accepted = true
+            return
+        }
+        var ax = wheel.angleDelta ? wheel.angleDelta.x : 0
+        var ay = wheel.angleDelta ? wheel.angleDelta.y : 0
+        var px = wheel.pixelDelta ? wheel.pixelDelta.x : 0
+        var py = wheel.pixelDelta ? wheel.pixelDelta.y : 0
+        var dx = ax !== 0 ? ax : px
+        var dy = ay !== 0 ? ay : py
+        if (dx === 0 && dy === 0) {
+            wheel.accepted = true
+            return
+        }
+        if (panel.wheelLocked) {
+            wheelIdleTimer.restart()
+            wheel.accepted = true
+            return
+        }
+        if (panel.pageFitsInView(flick)) {
+            var delta = Math.abs(dy) >= Math.abs(dx) ? dy : dx
+            if ((delta < 0 && panel.wheelAccum > 0) || (delta > 0 && panel.wheelAccum < 0))
+                panel.wheelAccum = 0
+            panel.wheelAccum += delta
+            wheelIdleTimer.restart()
+            if (panel.wheelAccum <= -panel.wheelThreshold) {
+                panel.wheelAccum = 0
+                if (panel.nextPage("")) {
+                    panel.wheelLocked = true
+                    wheelIdleTimer.restart()
+                }
+            } else if (panel.wheelAccum >= panel.wheelThreshold) {
+                panel.wheelAccum = 0
+                if (panel.prevPage("")) {
+                    panel.wheelLocked = true
+                    wheelIdleTimer.restart()
+                }
+            }
+            wheel.accepted = true
+            return
+        }
+
+        // Zoomed in / page larger than view: pan normally; turn only when
+        // already at the bottom edge (scroll down) or top edge (scroll up).
+        if (Math.abs(dy) < Math.abs(dx) || dy === 0) {
+            panel.wheelAccum = 0
+            wheel.accepted = false
+            return
+        }
+        var maxY = Math.max(0, flick.contentHeight - flick.height)
+        var atTop = flick.contentY <= 1
+        var atBottom = flick.contentY >= maxY - 1
+        if (dy < 0 && atBottom) {
+            if (!panel.canNext()) {
+                panel.wheelAccum = 0
+                wheel.accepted = true
+                return
+            }
+            if (panel.wheelAccum > 0)
+                panel.wheelAccum = 0
+            panel.wheelAccum += dy
+            wheelIdleTimer.restart()
+            if (panel.wheelAccum <= -panel.wheelThreshold) {
+                panel.wheelAccum = 0
+                if (panel.nextPage("top")) {
+                    panel.wheelLocked = true
+                    wheelIdleTimer.restart()
+                }
+            }
+            wheel.accepted = true
+            return
+        }
+        if (dy > 0 && atTop) {
+            if (!panel.canPrev()) {
+                panel.wheelAccum = 0
+                wheel.accepted = true
+                return
+            }
+            if (panel.wheelAccum < 0)
+                panel.wheelAccum = 0
+            panel.wheelAccum += dy
+            wheelIdleTimer.restart()
+            if (panel.wheelAccum >= panel.wheelThreshold) {
+                panel.wheelAccum = 0
+                if (panel.prevPage("bottom")) {
+                    panel.wheelLocked = true
+                    wheelIdleTimer.restart()
+                }
+            }
+            wheel.accepted = true
+            return
+        }
+        panel.wheelAccum = 0
+        wheel.accepted = false
+    }
 
     function centerPan() {
         if (!paperPan.width)
@@ -75,12 +338,99 @@ Rectangle {
                     + paperPan.contentY + " zoom=" + panel.zoom)
     }
 
-    onZoomChanged: Qt.callLater(panel.centerPan)
+    onZoomChanged: {
+        panel.wheelAccum = 0
+        Qt.callLater(panel.centerPan)
+    }
+
+    Component.onCompleted: {
+        if (panel.visible)
+            panel.focusReader()
+    }
+
+    onVisibleChanged: {
+        if (visible) {
+            panel.focusReader()
+            Qt.callLater(function () {
+                if (panel.visible && !jump.editing)
+                    panel.focusReader()
+            })
+        } else {
+            panel.resetWheelState()
+            panel._pendingScrollEdge = ""
+            panel.chaptersOpen = false
+        }
+    }
+
+    Keys.onPressed: function (event) {
+        if (!panel.visible)
+            return
+        if (event.key === Qt.Key_Escape) {
+            if (panel.chaptersOpen) {
+                panel.chaptersOpen = false
+                panel.focusReader()
+            } else if (panel.fullScreen) {
+                panel.fullScreen = false
+                console.log("parallel-shelf: fullscreen " + panel.fullScreen)
+                panel.focusReader()
+            } else {
+                panel.closed()
+            }
+            event.accepted = true
+            return
+        }
+        if (jump.editing)
+            return
+        var mods = event.modifiers
+        if (panel.inTextReader && (mods & (Qt.ControlModifier | Qt.MetaModifier))) {
+            if (event.key === Qt.Key_Minus || event.key === Qt.Key_Underscore) {
+                panel.decreaseFontSize()
+                event.accepted = true
+                return
+            }
+            if (event.key === Qt.Key_Equal || event.key === Qt.Key_Plus) {
+                panel.increaseFontSize()
+                event.accepted = true
+                return
+            }
+        }
+        if (mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+            return
+        if (event.key === Qt.Key_Right || event.key === Qt.Key_PageDown) {
+            panel.nextPage("")
+            event.accepted = true
+        } else if (event.key === Qt.Key_Left || event.key === Qt.Key_PageUp) {
+            panel.prevPage("")
+            event.accepted = true
+        } else if (event.key === Qt.Key_Space) {
+            if (mods & Qt.ShiftModifier)
+                panel.prevPage("")
+            else
+                panel.nextPage("")
+            event.accepted = true
+        } else if (event.key === Qt.Key_Home) {
+            panel.firstPage()
+            event.accepted = true
+        } else if (event.key === Qt.Key_End) {
+            panel.lastPage()
+            event.accepted = true
+        }
+    }
 
     function skipToPage(raw) {
         var n = parseInt(String(raw !== undefined ? raw : jump.text), 10)
         if (isNaN(n))
             return
+        if (panel.inTextReader) {
+            var lastScreen = textReader.screenCount
+            if (lastScreen < 1)
+                return
+            if (n < 1) n = 1
+            if (n > lastScreen) n = lastScreen
+            jump.text = String(n)
+            textReader.goToScreen(n - 1)
+            return
+        }
         var last = panel.pages.length
         if (last < 1)
             return
@@ -89,22 +439,37 @@ Rectangle {
         if (n > last)
             n = last
         jump.text = String(n)
+        panel._pendingScrollEdge = ""
         panel.page = n - 1
         console.log("parallel-shelf: skip to " + n + " of " + last)
     }
 
-
+    onInTextReaderChanged: {
+        panel.resetWheelState()
+        if (panel.inTextReader)
+            jump.text = textReader.screenCount ? String(textReader.screenIndex + 1) : ""
+        else
+            jump.text = panel.pages.length ? String(panel.page + 1) : ""
+    }
 
     onPagesChanged: {
+        panel.resetWheelState()
+        panel._pendingScrollEdge = ""
         page = 0
         jump.text = panel.pages.length ? "1" : ""
         if (pdfEngine.item)
             pdfEngine.sizeItem()
     }
     onPageChanged: {
-        scroll.contentY = 0
+        var edge = panel._pendingScrollEdge
+        var targetPage = panel.page
+        panel._pendingScrollEdge = ""
         jump.text = panel.pages.length ? String(panel.page + 1) : ""
-        Qt.callLater(panel.centerPan)
+        panel.positionPan(edge)
+        Qt.callLater(function () {
+            if (panel.page === targetPage)
+                panel.positionPan(edge)
+        })
     }
 
     width: panel.fullScreen && parent ? parent.width : Math.min(parent ? parent.width - 32 : 720, 720)
@@ -113,7 +478,11 @@ Rectangle {
     color: pal.white
     border.color: pal.line
 
-    MouseArea { anchors.fill: parent }
+    MouseArea {
+        anchors.fill: parent
+        onPressed: function (mouse) { panel.focusReader() }
+        onWheel: function (wheel) { wheel.accepted = true }
+    }
 
     Row {
         id: tools
@@ -123,30 +492,96 @@ Rectangle {
         spacing: 8
 
         ShelfButton {
+            objectName: "zoomOutButton"
             pal: panel.pal
+            visible: !panel.inTextReader
             text: "−"
-            onClicked: panel.zoomOut()
+            onClicked: {
+                panel.zoomOut()
+                panel.focusReader()
+            }
         }
         ShelfButton {
+            objectName: "fitButton"
             pal: panel.pal
+            visible: !panel.inTextReader
             text: "Fit"
-            onClicked: panel.fitPage()
+            onClicked: {
+                panel.fitPage()
+                panel.focusReader()
+            }
         }
         ShelfButton {
+            objectName: "zoomInButton"
             pal: panel.pal
+            visible: !panel.inTextReader
             text: "+"
-            onClicked: panel.zoomIn()
+            onClicked: {
+                panel.zoomIn()
+                panel.focusReader()
+            }
         }
         ShelfButton {
+            id: fontDecBtn
+            objectName: "fontDecreaseButton"
+            pal: panel.pal
+            visible: panel.inTextReader
+            enabled: panel.textFontSize > 12
+            text: "A−"
+            onClicked: {
+                panel.decreaseFontSize()
+                panel.focusReader()
+            }
+        }
+        ShelfButton {
+            id: fontIncBtn
+            objectName: "fontIncreaseButton"
+            pal: panel.pal
+            visible: panel.inTextReader
+            enabled: panel.textFontSize < 28
+            text: "A+"
+            onClicked: {
+                panel.increaseFontSize()
+                panel.focusReader()
+            }
+        }
+        ShelfButton {
+            id: chaptersBtn
+            objectName: "chaptersButton"
+            pal: panel.pal
+            visible: panel.showingEpub && panel.textChapters.length > 1
+            active: panel.chaptersOpen
+            text: "Chapters"
+            onClicked: {
+                panel.chaptersOpen = !panel.chaptersOpen
+                panel.focusReader()
+            }
+        }
+        ShelfButton {
+            id: textModeBtn
+            objectName: "textModeButton"
+            pal: panel.pal
+            visible: panel.showingPdf
+            active: panel.textMode
+            text: panel.textMode ? "Pages" : "Text"
+            onClicked: {
+                panel.textModeToggled(!panel.textMode)
+                panel.focusReader()
+            }
+        }
+        ShelfButton {
+            objectName: "fullScreenButton"
             pal: panel.pal
             text: panel.fullScreen ? "Exit full screen" : "Full screen"
             onClicked: {
                 panel.fullScreen = !panel.fullScreen
                 console.log("parallel-shelf: fullscreen " + panel.fullScreen)
+                panel.focusReader()
             }
         }
         ShelfButton {
             id: close
+            objectName: "closeButton"
             pal: panel.pal
             text: "Close"
             onClicked: panel.closed()
@@ -162,6 +597,7 @@ Rectangle {
         spacing: 2
 
         Text {
+            objectName: "readerTitle"
             width: parent.width
             wrapMode: Text.WordWrap
             maximumLineCount: 2
@@ -174,12 +610,98 @@ Rectangle {
         }
 
         Text {
+            objectName: "readerAuthor"
             width: parent.width
             elide: Text.ElideRight
             textFormat: Text.PlainText
             color: panel.pal.mute
             font.pixelSize: 13
             text: panel.work ? panel.work.author : ""
+        }
+
+        Row {
+            spacing: 8
+            visible: panel.work !== null
+            topPadding: 4
+
+            Rectangle {
+                id: readerLezMark
+                objectName: "readerLezMark"
+                visible: !!(panel.work && panel.work.chain)
+                anchors.verticalCenter: readerEditBtn.verticalCenter
+                width: readerLezText.implicitWidth + 12
+                height: 22
+                radius: 4
+                color: panel.pal.paperDeep
+                border.width: 1
+                border.color: panel.pal.teal
+
+                Text {
+                    id: readerLezText
+                    objectName: "readerLezMarkText"
+                    anchors.centerIn: parent
+                    text: "on LEZ"
+                    textFormat: Text.PlainText
+                    color: panel.pal.tealDeep
+                    font.pixelSize: 11
+                    font.family: "Avenir Next"
+                    font.bold: true
+                }
+            }
+
+            ShelfButton {
+                id: readerDownloadBtn
+                objectName: "readerDownloadButton"
+                pal: panel.pal
+                compact: true
+                enabled: !panel.saveBusy
+                text: panel.saving ? "Downloading…" : "Download"
+                onClicked: {
+                    if (panel.work)
+                        panel.downloadRequested(panel.work)
+                }
+            }
+
+            ShelfButton {
+                id: readerEditBtn
+                objectName: "readerEditButton"
+                pal: panel.pal
+                compact: true
+                text: "Edit"
+                onClicked: {
+                    if (panel.work)
+                        panel.editRequested(panel.work)
+                }
+            }
+
+            ShelfButton {
+                id: readerStopBtn
+                objectName: "readerStopSharingButton"
+                pal: panel.pal
+                compact: true
+                visible: panel.canStopSharing
+                enabled: !panel.stoppingShare
+                text: "Stop sharing"
+                onClicked: {
+                    if (panel.work)
+                        panel.stopSharingRequested(panel.work)
+                }
+            }
+
+        }
+
+        Text {
+            objectName: "readerSaveNote"
+            visible: panel.saveNote.length > 0
+            width: parent.width
+            wrapMode: Text.WrapAnywhere
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            color: panel.pal.mute
+            font.pixelSize: 12
+            font.family: "Avenir Next"
+            text: panel.saveNote
         }
     }
 
@@ -201,9 +723,9 @@ Rectangle {
         anchors.top: rule.bottom
         anchors.left: rule.left
         anchors.right: rule.right
-        anchors.topMargin: panel.showingPdf ? 10 : 0
-        height: panel.showingPdf ? 28 : 0
-        visible: panel.showingPdf
+        anchors.topMargin: (panel.showingPdf && !panel.textMode) ? 10 : 0
+        height: (panel.showingPdf && !panel.textMode) ? 28 : 0
+        visible: panel.showingPdf && !panel.textMode
 
         Text {
             id: zoomLabel
@@ -253,8 +775,11 @@ Rectangle {
                 anchors.topMargin: -12
                 anchors.bottomMargin: -12
                 cursorShape: Qt.PointingHandCursor
-                onPressed: panel.zoomFromMouse(mouse.x, zoomTrack.width)
-                onPositionChanged: {
+                onPressed: function (mouse) {
+                    panel.focusReader()
+                    panel.zoomFromMouse(mouse.x, zoomTrack.width)
+                }
+                onPositionChanged: function (mouse) {
                     if (pressed)
                         panel.zoomFromMouse(mouse.x, zoomTrack.width)
                 }
@@ -300,6 +825,7 @@ Rectangle {
 
     Flickable {
         id: scroll
+        objectName: "textScroll"
         anchors.top: rule.bottom
         anchors.bottom: turner.top
         anchors.left: rule.left
@@ -308,7 +834,7 @@ Rectangle {
         anchors.bottomMargin: 14
         contentHeight: body.height
         clip: true
-        visible: panel.pages.length > 0 && !panel.showingPdf
+        visible: panel.pages.length > 0 && !panel.showingPdf && !panel.showingEpub
 
         // Plain text on purpose. The book comes from a stranger, so it is
         // never treated as markup.
@@ -325,6 +851,21 @@ Rectangle {
         }
     }
 
+    MouseArea {
+        id: textWheelArea
+        objectName: "textWheelArea"
+        anchors.fill: scroll
+        z: 1
+        visible: scroll.visible
+        onPressed: function (mouse) {
+            panel.focusReader()
+            mouse.accepted = false
+        }
+        onWheel: function (wheel) {
+            panel.handlePageWheel(wheel, scroll)
+        }
+    }
+
     Item {
         id: pdfPane
         objectName: "pdfPane"
@@ -336,6 +877,7 @@ Rectangle {
         anchors.topMargin: 10
         anchors.bottomMargin: 14
         clip: true
+        visible: panel.showingPdf && !panel.textMode
 
         Flickable {
             id: paperPan
@@ -343,7 +885,7 @@ Rectangle {
             anchors.fill: parent
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            interactive: panel.zoom > 1.02
+            interactive: panel.showingPdf && panel.zoom > 1.02
             contentWidth: width * Math.max(1, panel.zoom)
             contentHeight: height * Math.max(1, panel.zoom)
 
@@ -376,6 +918,21 @@ Rectangle {
                 }
             }
         }
+
+        MouseArea {
+            id: pdfWheelArea
+            objectName: "pdfWheelArea"
+            anchors.fill: parent
+            z: 10
+            visible: panel.showingPdf && panel.pages.length > 0
+            onPressed: function (mouse) {
+                panel.focusReader()
+                mouse.accepted = false
+            }
+            onWheel: function (wheel) {
+                panel.handlePageWheel(wheel, paperPan)
+            }
+        }
     }
 
     Connections {
@@ -398,6 +955,14 @@ Rectangle {
         }
     }
 
+    Connections {
+        target: pdfEngine.item
+        ignoreUnknownSignals: true
+        function onPageReady() {
+            panel.pdfPageReady()
+        }
+    }
+
     // Never the "PDF" / title card. Mac 0.36.0 showed that cover when
     // the page Image was not Ready even though pageCount was 381.
     Rectangle {
@@ -412,8 +977,174 @@ Rectangle {
         anchors.bottomMargin: 14
         color: "#f4f1ea"
         border.color: panel.pal.line
-        visible: panel.showingPdf && panel.pages.length === 0
+        visible: panel.showingPdf && !panel.textMode && panel.pages.length === 0
                 && pdfEngine.status !== Loader.Ready
+    }
+
+    Item {
+        id: textReaderPane
+        objectName: "textReaderPane"
+        z: 3
+        anchors.top: rule.bottom
+        anchors.bottom: turner.top
+        anchors.left: rule.left
+        anchors.right: rule.right
+        anchors.topMargin: 8
+        anchors.bottomMargin: 10
+        visible: panel.inTextReader && textReader.screenCount > 0
+
+        TextReader {
+            id: textReader
+            anchors.fill: parent
+            pal: panel.pal
+            fontSize: panel.textFontSize
+            hasPrevChapter: panel.showingEpub && panel.textChapter > 0
+            hasNextChapter: panel.showingEpub && panel.textChapter + 1 < panel.textChapters.length
+            onPositionChanged: function (blockIndex, screenIndex, screenCount) {
+                if (panel.inTextReader) {
+                    jump.text = screenCount > 0 ? String(screenIndex + 1) : ""
+                    panel.textPositionChanged(panel.showingEpub ? panel.textChapter : 0, blockIndex)
+                }
+            }
+            onRequestNextChapter: {
+                if (panel.showingEpub && panel.textChapter + 1 < panel.textChapters.length)
+                    panel.chapterRequested(panel.textChapter + 1, false)
+            }
+            onRequestPrevChapter: {
+                if (panel.showingEpub && panel.textChapter > 0)
+                    panel.chapterRequested(panel.textChapter - 1, true)
+            }
+        }
+
+        MouseArea {
+            id: textReaderWheelArea
+            objectName: "textReaderWheelArea"
+            anchors.fill: parent
+            z: 10
+            visible: textReaderPane.visible && !panel.chaptersOpen
+            onPressed: function (mouse) {
+                panel.focusReader()
+                mouse.accepted = false
+            }
+            onWheel: function (wheel) {
+                panel.handlePageWheel(wheel, null)
+            }
+        }
+    }
+
+    // Chapter list drawer for multi-chapter EPUBs
+    Rectangle {
+        id: chapterDrawer
+        objectName: "chapterDrawer"
+        z: 20
+        visible: panel.chaptersOpen && panel.showingEpub && panel.textChapters.length > 0
+        anchors.top: rule.bottom
+        anchors.bottom: turner.top
+        anchors.right: rule.right
+        anchors.topMargin: 8
+        anchors.bottomMargin: 10
+        width: Math.min(320, Math.max(220, panel.width * 0.42))
+        radius: 8
+        color: panel.pal.white
+        border.color: panel.pal.line
+        clip: true
+
+        MouseArea {
+            anchors.fill: parent
+        }
+
+        Column {
+            anchors.fill: parent
+            anchors.margins: 12
+            spacing: 8
+
+            Item {
+                width: parent.width
+                height: 28
+
+                Text {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    color: panel.pal.ink
+                    font.family: "Georgia"
+                    font.pixelSize: 15
+                    font.bold: true
+                    text: "Chapters (" + panel.textChapters.length + ")"
+                }
+
+                ShelfButton {
+                    objectName: "chaptersCloseButton"
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    pal: panel.pal
+                    compact: true
+                    text: "Close"
+                    onClicked: {
+                        panel.chaptersOpen = false
+                        panel.focusReader()
+                    }
+                }
+            }
+
+            Rectangle {
+                width: parent.width
+                height: 1
+                color: panel.pal.line
+            }
+
+            ListView {
+                id: chapterList
+                objectName: "chapterListView"
+                width: parent.width
+                height: Math.max(40, parent.height - 45)
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: panel.textChapters
+                spacing: 2
+
+                delegate: Rectangle {
+                    id: chRow
+                    required property var modelData
+                    required property int index
+                    width: chapterList.width
+                    height: 34
+                    radius: 5
+                    color: index === panel.textChapter
+                           ? panel.pal.paperDeep
+                           : (chTap.containsMouse ? panel.pal.paper : "transparent")
+                    border.width: index === panel.textChapter ? 1 : 0
+                    border.color: panel.pal.teal
+
+                    Text {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        color: panel.pal.ink
+                        font.pixelSize: 13
+                        font.bold: chRow.index === panel.textChapter
+                        text: (chRow.modelData && chRow.modelData.title)
+                              ? String(chRow.modelData.title)
+                              : ("Chapter " + (chRow.index + 1))
+                    }
+
+                    MouseArea {
+                        id: chTap
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            panel.chaptersOpen = false
+                            panel.chapterRequested(chRow.index, false)
+                            panel.focusReader()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     Text {
@@ -424,7 +1155,7 @@ Rectangle {
         textFormat: Text.PlainText
         color: panel.pal.mute
         font.pixelSize: 14
-        visible: panel.pages.length === 0
+        visible: !panel.hasActiveContent
         text: panel.note
     }
 
@@ -435,14 +1166,18 @@ Rectangle {
         anchors.right: rule.right
         anchors.bottomMargin: 18
         height: 38
-        visible: panel.pages.length > 0
+        visible: panel.hasActiveContent
 
         ShelfButton {
             id: prevBtn
+            objectName: "prevButton"
             pal: panel.pal
             text: "Previous"
-            enabled: panel.page > 0
-            onClicked: panel.page--
+            enabled: panel.canPrev()
+            onClicked: {
+                panel.prevPage("")
+                panel.focusReader()
+            }
         }
 
         Row {
@@ -459,35 +1194,61 @@ Rectangle {
 
             ShelfField {
                 id: jump
+                objectName: "pageJump"
                 width: 56
                 height: 36
                 pal: panel.pal
                 placeholder: "Page"
                 maximumLength: 5
-                Component.onCompleted: text = panel.pages.length ? String(panel.page + 1) : ""
-                onAccepted: panel.skipToPage()
+                Component.onCompleted: {
+                    if (panel.inTextReader)
+                        text = textReader.screenCount ? String(textReader.screenIndex + 1) : ""
+                    else
+                        text = panel.pages.length ? String(panel.page + 1) : ""
+                }
+                onAccepted: {
+                    panel.skipToPage()
+                    panel.focusReader()
+                }
             }
 
             ShelfButton {
+                objectName: "goButton"
                 pal: panel.pal
                 text: "Go"
-                onClicked: panel.skipToPage()
+                onClicked: {
+                    panel.skipToPage()
+                    panel.focusReader()
+                }
             }
 
             Text {
+                objectName: "pageIndicator"
                 anchors.verticalCenter: parent.verticalCenter
                 color: panel.pal.mute
                 font.pixelSize: 12
-                text: "Page " + (panel.page + 1) + " of " + panel.pages.length
+                text: {
+                    if (panel.inTextReader) {
+                        if (panel.showingEpub && panel.textChapters.length > 1)
+                            return "Chapter " + (panel.textChapter + 1) + " · page " + (textReader.screenIndex + 1) + " of " + textReader.screenCount
+                        return "Page " + (textReader.screenIndex + 1) + " of " + textReader.screenCount
+                    }
+                    return "Page " + (panel.page + 1) + " of " + panel.pages.length
+                }
             }
         }
 
         ShelfButton {
+            id: nextBtn
+            objectName: "nextButton"
             anchors.right: parent.right
             pal: panel.pal
             text: "Next"
-            enabled: panel.page < panel.pages.length - 1
-            onClicked: panel.page++
+            enabled: panel.canNext()
+            onClicked: {
+                panel.nextPage("")
+                panel.focusReader()
+            }
         }
     }
 }

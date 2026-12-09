@@ -1,74 +1,153 @@
 #!/usr/bin/env bash
-# Runs the screen tests. Needs Qt 6 with the QtQuick, QtTest,
-# Qt.labs.settings QML modules (on Debian or Ubuntu: qml6-module-qtquick,
-# qml6-module-qttest, qml6-module-qt-labs-settings, qt6-declarative-dev-tools).
+# Runs the C++ and QML screen tests. Needs Qt 6.5+ (Qt 6.8+ recommended) with
+# QtQuick, QtTest, and QtCore QML modules (QtCore Settings/StandardPaths need
+# Qt 6.5+). Blocked Basecamp 0.4.1 modules (Qt.labs.platform, Qt.labs.settings,
+# QtMultimedia) are not required.
 # Qt.labs.folderlistmodel is used on Mac to list files in the view; tests
 # fall back to Picker.qml if that module is missing.
 # tests/TestFileBytes is a QFile QML plugin for qmltestrunner only (needs
-# qt6-base-dev and qt6-declarative-dev). It is not packed in the lgx.
+# Qt6 Core/Gui/Qml headers). It is not packed in the lgx.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
-runner="$(command -v qmltestrunner6 || command -v qmltestrunner || echo /usr/lib/qt6/bin/qmltestrunner)"
 
-export PATH="/usr/lib/qt6/libexec:/usr/lib/qt6/bin:${PATH:-}"
+if [ -n "${QT_ROOT_DIR:-}" ]; then
+  export PATH="$QT_ROOT_DIR/bin:$QT_ROOT_DIR/libexec:${PATH:-}"
+  export PKG_CONFIG_PATH="$QT_ROOT_DIR/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  export LD_LIBRARY_PATH="$QT_ROOT_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+export PATH="${PATH:-}:/usr/lib/qt6/libexec:/usr/lib/qt6/bin"
+
+runner="$(command -v qmltestrunner6 || command -v qmltestrunner || echo /usr/lib/qt6/bin/qmltestrunner)"
+qmake_bin="$(command -v qmake6 || command -v qmake)"
+
+qt6_cflags_libs() {
+  if pkg-config --exists "$@" 2>/dev/null; then
+    pkg-config --cflags --libs "$@"
+    return
+  fi
+  if [ -n "${QT_ROOT_DIR:-}" ]; then
+    local flags="-I$QT_ROOT_DIR/include -L$QT_ROOT_DIR/lib -Wl,-rpath,$QT_ROOT_DIR/lib"
+    local mod
+    for mod in "$@"; do
+      flags="$flags -I$QT_ROOT_DIR/include/$mod -l$mod"
+    done
+    printf '%s\n' "$flags"
+    return
+  fi
+  pkg-config --cflags --libs "$@"
+}
+
+qt_core_flags="$(qt6_cflags_libs Qt6Core)"
+qt_core_gui_flags="$(qt6_cflags_libs Qt6Core Qt6Gui)"
 
 plugin_dir="$repo/tests/TestFileBytes"
-(cd "$plugin_dir" && qmake6 FileBytes.pro && make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)")
+(cd "$plugin_dir" && "$qmake_bin" FileBytes.pro && make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)")
 
 work=/tmp/parallel-shelf-tests
 rm -rf "$work"
-mkdir -p "$work/config" "$work/Users/unexpectedr/Downloads"
+mkdir -p "$work/config" "$work/Downloads" "$work/Desktop" "$work/Documents" \
+  "$work/picker-dir/ZetaFolder" "$work/picker-dir/AlphaFolder" \
+  "$work/picker-recent/Downloads/Nested" "$work/picker-recent/Desktop" "$work/picker-recent/Documents" \
+  "$work/Users/unexpectedr/Downloads"
 
-# Same size as the 2.2 MB proof PDF, with a NUL in the first piece, so Share
-# is tested on a real-sized binary file. The package itself stays empty.
-proof="/cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/internal/farewell-to-westphalia-foss-edition.pdf"
-if [ -f "$proof" ]; then
-  cp "$proof" "$work/farewell-to-westphalia-foss-edition.pdf"
-else
-  python3 -c 'p=bytearray(2276462); p[0:5]=b"%PDF-"; p[819]=0; open("/tmp/parallel-shelf-tests/farewell-to-westphalia-foss-edition.pdf","wb").write(p)'
+# The real proof book: Farewell to Westphalia, FOSS edition (Creative Commons,
+# published by Logos). 2276462 bytes, 381 pages, a NUL at byte 819. Cached
+# between runs; the checksum pins the exact file the tests were written for.
+book_url="https://logos.co/book/farewell-to-westphalia-foss-edition.pdf"
+book_sha256="718c742072f31f5f2cf26f834c6feea52aa2deee86117aaff6b81f08944310c2"
+book_cache="${PARALLEL_SHELF_TEST_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/parallel-shelf-tests}"
+book="$book_cache/farewell-to-westphalia-foss-edition.pdf"
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d" " -f1
+  else shasum -a 256 "$1" | cut -d" " -f1; fi
+}
+if [ ! -f "$book" ] || [ "$(sha256_of "$book")" != "$book_sha256" ]; then
+  mkdir -p "$book_cache"
+  curl -fsSL --retry 3 -o "$book.part" "$book_url"
+  if [ "$(sha256_of "$book.part")" != "$book_sha256" ]; then
+    echo "run-ui: $book_url does not match the pinned checksum" >&2
+    rm -f "$book.part"
+    exit 1
+  fi
+  mv "$book.part" "$book"
 fi
+cp "$book" "$work/farewell-to-westphalia-foss-edition.pdf"
 cp "$work/farewell-to-westphalia-foss-edition.pdf" \
    "$work/Users/unexpectedr/Downloads/farewell-to-westphalia-foss-edition.pdf"
 
-g++ -fPIC -o "$work/read_pdf" \
+# Real public-domain EPUB fixture: Pride and Prejudice (Project Gutenberg #1342, noimages).
+epub_url="https://www.gutenberg.org/ebooks/1342.epub.noimages"
+epub_sha256="cb0d439ee71c4a14f18249759ad5bf1f753b201a298ccb0b10b53536bf5818b6"
+epub_book="$book_cache/pride-and-prejudice-pg1342-noimages.epub"
+if [ ! -f "$epub_book" ] || [ "$(sha256_of "$epub_book")" != "$epub_sha256" ]; then
+  mkdir -p "$book_cache"
+  curl -fsSL --retry 3 -o "$epub_book.part" "$epub_url"
+  if [ "$(sha256_of "$epub_book.part")" != "$epub_sha256" ]; then
+    echo "run-ui: $epub_url does not match the pinned checksum" >&2
+    rm -f "$epub_book.part"
+    exit 1
+  fi
+  mv "$epub_book.part" "$epub_book"
+fi
+cp "$epub_book" "$work/pride-and-prejudice-pg1342-noimages.epub"
+cp "$work/pride-and-prejudice-pg1342-noimages.epub" \
+   "$work/Users/unexpectedr/Downloads/pride-and-prejudice-pg1342-noimages.epub"
+
+# shellcheck disable=SC2086
+g++ -std=c++17 -fPIC -o "$work/path_guard" \
+  -I"$repo/core/src" \
+  "$here/path_guard.cpp" \
+  $qt_core_flags
+"$work/path_guard"
+
+# shellcheck disable=SC2086
+g++ -std=c++17 -fPIC -o "$work/read_pdf" \
   -I"$repo/core/src" \
   "$here/read_pdf.cpp" \
-  $(pkg-config --cflags --libs Qt6Core)
-"$work/read_pdf" "$work/Users/unexpectedr/Downloads/farewell-to-westphalia-foss-edition.pdf"
-"$work/read_pdf" "/cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/internal/farewell-to-westphalia-foss-edition.pdf"
+  $qt_core_flags
+"$work/read_pdf" "$work/farewell-to-westphalia-foss-edition.pdf"
 
-g++ -fPIC -o "$work/fetch_dest" \
+# shellcheck disable=SC2086
+g++ -std=c++17 -fPIC -o "$work/fetch_dest" \
   -I"$repo/core/src" \
   "$here/fetch_dest.cpp" \
-  $(pkg-config --cflags --libs Qt6Core)
+  $qt_core_flags
 "$work/fetch_dest" mwgvu2lo-9qytof pdf
 
-g++ -fPIC -o "$work/open_bytes" \
+# shellcheck disable=SC2086
+g++ -std=c++17 -fPIC -o "$work/open_bytes" \
   -I"$repo/core/src" \
   "$here/open_bytes.cpp" \
-  $(pkg-config --cflags --libs Qt6Core)
-"$work/open_bytes" "/cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/internal/farewell-to-westphalia-foss-edition.pdf"
+  $qt_core_flags
+"$work/open_bytes" "$work/farewell-to-westphalia-foss-edition.pdf"
 
-g++ -fPIC -o "$work/hold_map" \
+# shellcheck disable=SC2086
+g++ -std=c++17 -fPIC -o "$work/hold_map" \
   -I"$repo/core/src" \
   "$here/hold_map.cpp" \
-  $(pkg-config --cflags --libs Qt6Core)
+  $qt_core_flags
 "$work/hold_map"
 
-g++ -fPIC -o "$work/render_page" \
+# shellcheck disable=SC2086
+g++ -std=c++17 -fPIC -o "$work/render_page" \
   -I"$repo/core/src" \
   "$here/render_page.cpp" \
-  $(pkg-config --cflags --libs Qt6Core Qt6Gui)
-"$work/render_page" "/cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/internal/farewell-to-westphalia-foss-edition.pdf"
+  $qt_core_gui_flags
+"$work/render_page"
+
+# shellcheck disable=SC2086
+g++ -std=c++17 -fPIC -o "$work/epub" \
+  -I"$repo/core/src" \
+  "$here/epub.cpp" \
+  $qt_core_flags -lz
+"$work/epub" "$work/pride-and-prejudice-pg1342-noimages.epub"
 
 export QML2_IMPORT_PATH="$repo/src/qml:$repo/tests${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"
-# Offscreen Qt multimedia still probes Pulse and can abort at process exit.
-export PULSE_SERVER="${PULSE_SERVER:-none}"
-export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-dummy}"
 export QML_IMPORT_PATH="$QML2_IMPORT_PATH"
 export QT_QML_IMPORT_PATH="$QML2_IMPORT_PATH"
+export HOME="$work"
 export XDG_CONFIG_HOME="$work/config"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
 
@@ -89,5 +168,3 @@ export QML_XHR_ALLOW_FILE_WRITE=1
 
 export QML_XHR_ALLOW_FILE_READ=1
 "$runner" -import "$repo/src/qml" -import "$repo/tests" -input "$here/ui" "$@"
-python3 "$here/png_ink.py" \
-  /cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/media/open-0.48.0-page12.png

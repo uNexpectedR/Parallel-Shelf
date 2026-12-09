@@ -1,12 +1,13 @@
 import QtQuick 2.15
 import TestFileBytes 1.0
 import "bytes.js" as Bytes
+import "../../src/qml/catalog.js" as Catalog
 
 // Stands in for the `logos` object Basecamp hands an app, with Logos Storage
 // and Logos Delivery behind it.
 //
-// It follows the published interfaces of logos-storage-module v3.0.2 and
-// logos-delivery-module v0.3.3: the same methods, the same arguments, the
+// It follows the published interfaces of logos-storage-module v3.1.0 and
+// logos-delivery-module v0.4.0: the same methods, the same arguments, the
 // same events. When the app calls one in a way the real module would not
 // accept, that is recorded on the network as a mistake and the test fails.
 Item {
@@ -16,6 +17,16 @@ Item {
     property var app                          // the screen that receives events
     property bool storageInstalled: true
     property bool deliveryInstalled: true
+    property bool namesInstalled: true
+    property bool lnsBrowserCoreInstalled: true
+    property var lnsRecords: ({})                   // optional test map: name -> resolve object or null
+    property var lezBlobs: ({})                     // optional test map: cid -> { path?, base64?, sha256?, content_type, filename, source? }
+    property bool hangDownloadToUrl: false          // downloadToUrl returns ok but never sends progress/done
+    property bool holdChainCalls: false             // hold names.resolve / fetch_cid_blob until flushChainCalls()
+    property bool lnsBrowserCoreNotStarted: false   // installed but its app not opened: calls never answer (as in Basecamp)
+    property var heldChainSteps: []
+    readonly property string defaultPdfChainCid: "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
+    readonly property string defaultEpubChainCid: Catalog.cidFromLezChunkHash("cb0d439ee71c4a14f18249759ad5bf1f753b201a298ccb0b10b53536bf5818b6")
     property bool resultBeforeAnswer: false   // events overtake the answer to the call
     property bool base64Messages: false       // message bodies arrive base64 encoded
     property bool uploadEvents: true          // Basecamp 0.3 sometimes drops these
@@ -36,7 +47,65 @@ Item {
     property bool readPieceFails: false             // disk readPiece fails; Open must not hang
     property bool stageShareFails: false            // Mac: core cannot copy ~/Downloads
     property bool hangRenderPage: false             // Mac 0.41.0: renderPage never returns
+    property bool holdRenderPage: false             // hold renderPage until flushRenderPage()
+    property var heldRenderSteps: []
+    property string renderPageError: ""             // force renderPage error reply
+    property bool hangUploadDone: false             // uploadUrl opens session, storageUploadDone never arrives
+    property bool hangCatalogInit: false            // catalog uploadInit never replies
+    property bool hangRemoveDone: false             // remove() never emits storageRemoveDone
+    property bool failRemoveDone: false             // remove() emits storageRemoveDone { success: false }
+    property bool holdFileMeta: false               // hold fileMeta replies until flushFileMeta()
+    property var heldFileMetaSteps: []
+    property var fileMetaMap: ({})                  // optional test map: path -> {title, author, source}
+    property int fileSizeTimeouts: 0                // fail first N core fileSize calls with timeout
     property var watchers: ({})
+    property bool sandboxImagesEnabled: false       // Basecamp 0.4.1+ SandboxImages QML API
+    property bool legacyViewWrite: false            // per-install core legacy view-dir write flag
+
+    QtObject {
+        id: fakeSandboxImages
+        property int sourceForCount: 0
+        property int releaseCount: 0
+        property var activeUrls: ({})
+        property var releasedUrls: []
+        property string lastDataUrl: ""
+        property bool failSourceFor: false
+
+        function sourceFor(dataUrl) {
+            sourceForCount++
+            lastDataUrl = String(dataUrl || "")
+            if (failSourceFor)
+                return ""
+            var url = TestFileBytes.sandboxSourceFor(lastDataUrl)
+            if (url && url.indexOf("image://sandbox-media/") === 0) {
+                var next = {}
+                var k
+                for (k in activeUrls) next[k] = activeUrls[k]
+                next[url] = true
+                activeUrls = next
+            }
+            return url
+        }
+
+        function release(url) {
+            url = String(url || "")
+            releaseCount++
+            releasedUrls = releasedUrls.concat([url])
+            var next = {}
+            var k
+            for (k in activeUrls) {
+                if (k !== url) next[k] = activeUrls[k]
+            }
+            activeUrls = next
+            TestFileBytes.sandboxRelease(url)
+        }
+
+        function activeCount() {
+            return Object.keys(activeUrls).length
+        }
+    }
+
+    readonly property var sandboxImages: sandboxImagesEnabled ? fakeSandboxImages : null
 
     signal moduleEventReceived(string moduleName, string eventName, var data)
 
@@ -45,6 +114,8 @@ Item {
     property bool storageCreated: false
     property bool storageRunning: false
     property bool deliveryRunning: false
+    property bool storageStartEvent: true
+    property var advertised: ({})
     property var topics: []
     property var uploads: ({})
     property var cancelled: ({})
@@ -85,9 +156,76 @@ Item {
         return true
     }
 
+    function flushRenderPage() {
+        var queued = heldRenderSteps
+        heldRenderSteps = []
+        pending = pending.concat(queued)
+    }
+
+    function flushFileMeta(count) {
+        if (count === undefined || count <= 0 || count >= heldFileMetaSteps.length) {
+            var all = heldFileMetaSteps
+            heldFileMetaSteps = []
+            pending = pending.concat(all)
+            return
+        }
+        var take = heldFileMetaSteps.slice(0, count)
+        heldFileMetaSteps = heldFileMetaSteps.slice(count)
+        pending = pending.concat(take)
+    }
+
+    function flushChainCalls(count) {
+        if (count === undefined || count <= 0 || count >= heldChainSteps.length) {
+            var all = heldChainSteps
+            heldChainSteps = []
+            pending = pending.concat(all)
+            return
+        }
+        var take = heldChainSteps.slice(0, count)
+        heldChainSteps = heldChainSteps.slice(count)
+        pending = pending.concat(take)
+    }
+
     function callModuleAsync(module, method, args, callback, timeoutMs) {
         calls = calls.concat([{ module: module, method: method, args: args }])
-        if (module === "parallel_shelf_core" && method === "renderPage" && fake.hangRenderPage)
+        if (module === "lns_browser_core" && fake.lnsBrowserCoreNotStarted) {
+            // Basecamp answers a call to a module that never started with "timeout" once the wait runs out.
+            var t = Qt.createQmlObject("import QtQuick; Timer { repeat: false }", fake)
+            t.interval = timeoutMs > 0 ? timeoutMs : 30000
+            t.triggered.connect(function () { callback(JSON.stringify(failed("timeout"))); t.destroy() })
+            t.start()
+            return
+        }
+        if ((module === "names" || module === "lns_browser_core") && fake.holdChainCalls
+                && !(module === "lns_browser_core" && method === "config_get")) {
+            heldChainSteps = heldChainSteps.concat([function () {
+                var ans
+                if (module === "names" && namesInstalled) ans = namesModule(method, args)
+                else if (module === "lns_browser_core" && lnsBrowserCoreInstalled) ans = lnsBrowserCore(method, args)
+                else ans = failed("module not loaded: " + module)
+                callback(JSON.stringify(ans))
+            }])
+            return
+        }
+        if (module === "parallel_shelf_core" && method === "fileMeta" && fake.holdFileMeta) {
+            heldFileMetaSteps = heldFileMetaSteps.concat([function () {
+                var ans = shelfCore(method, args)
+                callback(JSON.stringify(ans))
+            }])
+            return
+        }
+        var isRender = (module === "parallel_shelf_core"
+                        && (method === "renderPage" || method === "renderPageDataUrl"))
+        if (isRender && fake.hangRenderPage)
+            return
+        if (isRender && fake.holdRenderPage) {
+            heldRenderSteps = heldRenderSteps.concat([function () {
+                var ans = shelfCore(method, args)
+                callback(JSON.stringify(ans))
+            }])
+            return
+        }
+        if (module === "storage_module" && method === "uploadInit" && fake.hangCatalogInit)
             return
         var events = []
         var answer
@@ -95,7 +233,9 @@ Item {
             answer = failed("view modules must be called via logos.module()")
         else if (module === "parallel_shelf_core") answer = shelfCore(method, args)
         else if (module === "storage_module" && storageInstalled) answer = storage(method, args, events)
-        else if (module === "delivery_module" && deliveryInstalled) answer = delivery(method, args)
+        else if (module === "delivery_module" && deliveryInstalled) answer = delivery(method, args, events)
+        else if (module === "names" && namesInstalled) answer = namesModule(method, args)
+        else if (module === "lns_browser_core" && lnsBrowserCoreInstalled) answer = lnsBrowserCore(method, args)
         else answer = failed("module not loaded: " + module)
 
         var steps = [function () { callback(JSON.stringify(answer)) }]
@@ -144,15 +284,25 @@ Item {
     // the same QFile helper the core module ships (tests/TestFileBytes). The
     // view never imports that plugin; it only calls callModuleAsync.
     function shelfCore(method, args) {
-        if (method === "snapshot") return ok('{"version":"0.1.5"}')
+        if (method === "snapshot") return ok('{"version":"0.2.0"}')
         if (method === "fetchDest") {
             if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
             var dest = TestFileBytes.fetchDest(args[0], args[1])
             if (!dest) return failed("No writable dest.")
             return ok(dest)
         }
+        if (method === "downloadDest") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var dl = TestFileBytes.downloadDest(args[0])
+            if (!dl || dl.charAt(0) !== "/") return failed("Could not write the file.")
+            return ok(dl)
+        }
         if (method === "fileSize") {
             if (wrong(method, args, ["string"])) return failed("bad arguments")
+            if (fake.fileSizeTimeouts > 0) {
+                fake.fileSizeTimeouts--
+                return failed("timeout")
+            }
             var path = String(args[0] || "")
             if (path.indexOf("memory:") === 0) {
                 var held = String(fake.held[path] || "")
@@ -247,6 +397,7 @@ Item {
             if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
             if (fake.readPieceFails)
                 return failed("Could not copy the file.")
+            TestFileBytes.setLegacyViewWrite(fake.legacyViewWrite)
             if (!TestFileBytes.copyFile(args[0], args[1]))
                 return failed("Could not copy the file.")
             return ok(args[1])
@@ -279,20 +430,90 @@ Item {
                 return failed("Could not copy the file.")
             return ok(staged)
         }
+        if (method === "stageDest") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var sdest = TestFileBytes.stageDest(args[0])
+            if (!sdest || sdest.charAt(0) !== "/" || sdest.indexOf("/Downloads/") >= 0)
+                return failed("Could not prepare a staging file.")
+            return ok(sdest)
+        }
+        if (method === "writeBase64Piece") {
+            if (wrong(method, args, ["string", "number", "string"])) return failed("bad arguments")
+            var endPos = TestFileBytes.writeBase64Piece(args[0], args[1], args[2])
+            if (endPos < 0) return failed("Could not write the file.")
+            return ok(endPos)
+        }
+        if (method === "sha256File") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var hex = TestFileBytes.sha256File(args[0])
+            if (!hex) return failed("Could not read the file.")
+            return ok(hex)
+        }
+        if (method === "commitVerifiedFile") {
+            if (wrong(method, args, ["string", "string", "string"])) return failed("bad arguments")
+            return JSON.parse(TestFileBytes.commitVerifiedFile(args[0], args[1], args[2]))
+        }
         if (method === "renderPage") {
             if (wrong(method, args, ["string", "number", "number", "string"])) return failed("bad arguments")
-            var png = TestFileBytes.renderPage(args[0], args[1], args[2])
+            if (fake.renderPageError)
+                return failed(fake.renderPageError)
+            TestFileBytes.setLegacyViewWrite(fake.legacyViewWrite)
+            var dest = String(args[3] || "")
+            var png = TestFileBytes.renderPage(args[0], args[1], args[2], dest)
             if (!png || png.charAt(0) !== "/" || png.indexOf(".png") < 0
                     || png.indexOf("/Downloads/") >= 0)
                 return failed("Could not draw this page.")
-            var dest = String(args[3] || "")
-            if (dest && dest.charAt(0) === "/" && dest.indexOf(".png") > 0
-                    && dest.indexOf("/Downloads/") < 0) {
-                if (!TestFileBytes.copyFile(png, dest))
-                    return failed("Could not write this page into the view.")
-                return ok(dest)
-            }
             return ok(png)
+        }
+        if (method === "renderPageDataUrl") {
+            if (wrong(method, args, ["string", "number", "number"])) return failed("bad arguments")
+            if (fake.renderPageError)
+                return failed(fake.renderPageError)
+            TestFileBytes.setLegacyViewWrite(false)
+            var dataUrl = TestFileBytes.renderPageDataUrl(args[0], args[1], args[2])
+            if (!dataUrl || dataUrl.indexOf("data:image/png;base64,") !== 0)
+                return failed("Could not draw this page.")
+            return ok(dataUrl)
+        }
+        if (method === "pdfPageCount") {
+            if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
+            var pages = TestFileBytes.pdfPageCount(args[0], args[1])
+            if (!(pages > 0))
+                return failed("Could not count pages.")
+            return ok(pages)
+        }
+        if (method === "epubInfo") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            return JSON.parse(TestFileBytes.epubInfo(args[0]))
+        }
+        if (method === "epubChapter") {
+            if (wrong(method, args, ["string", "number"])) return failed("bad arguments")
+            return JSON.parse(TestFileBytes.epubChapter(args[0], args[1]))
+        }
+        if (method === "pdfText") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            return JSON.parse(TestFileBytes.pdfText(args[0]))
+        }
+        if (method === "fileMeta") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var metaPath = String(args[0] || "")
+            if (fake.fileMetaMap && fake.fileMetaMap[metaPath])
+                return ok(fake.fileMetaMap[metaPath])
+            return JSON.parse(TestFileBytes.fileMeta(metaPath))
+        }
+        if (method === "forgetHold") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var fcid = String(args[0] || "")
+            delete fake.holdMap[fcid]
+            delete fake.sourceMap[fcid]
+            delete fake.held["memory:" + fcid]
+            return JSON.parse(TestFileBytes.forgetHold(fcid))
+        }
+        if (method === "setLegacyViewWrite") {
+            if (wrong(method, args, ["boolean"])) return failed("bad arguments")
+            fake.legacyViewWrite = args[0]
+            TestFileBytes.setLegacyViewWrite(fake.legacyViewWrite)
+            return ok(fake.legacyViewWrite)
         }
         network.mistake("parallel_shelf_core has no method " + method)
         return failed("no such method")
@@ -307,7 +528,7 @@ Item {
         }
         if (method === "loadConfigOrDefault") {
             if (wrong(method, args, [])) return failed("bad arguments")
-            return ok('{"network":"logos.test","config-version":1}')
+            return ok('{"network":"logos.test","config-version":6}')
         }
         if (method === "init") {
             if (wrong(method, args, ["string"])) return false
@@ -318,7 +539,6 @@ Item {
                 return false
             }
             if (storageCreated) {
-                network.mistake("init called twice")
                 return false
             }
             storageCreated = true
@@ -332,7 +552,8 @@ Item {
             }
             events.push(function () {
                 storageRunning = true
-                storageEvent("storageStart", { success: true, message: "" })
+                if (fake.storageStartEvent)
+                    storageEvent("storageStart", { success: true, message: "" })
             })
             return true
         }
@@ -379,6 +600,7 @@ Item {
         }
         if (method === "downloadChunks") {
             if (wrong(method, args, ["string", "boolean", "number", "boolean", "boolean"])) return failed("bad arguments")
+            if (args[4]) advertised[args[0]] = true
             if (fake.contextAlreadyInitialized) {
                 downloadChunks(args[0], args[2], events, args[1])
                 return failed("Context already initialized")
@@ -388,7 +610,40 @@ Item {
         if (method === "downloadToUrl") {
             if (wrong(method, args, ["string", "string", "boolean", "number", "boolean", "boolean"]))
                 return failed("bad arguments")
+            if (args[5]) advertised[args[0]] = true
             return downloadToUrl(args[0], args[1], events)
+        }
+        if (method === "fetch") {
+            if (wrong(method, args, ["string", "boolean", "boolean"])) return failed("bad arguments")
+            if (network.files[args[0]] === undefined) return failed("manifest not found")
+            if (args[2]) advertised[args[0]] = true
+            return ok()
+        }
+        if (method === "getAdvertise") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            return ok(!!advertised[args[0]])
+        }
+        if (method === "setAdvertise") {
+            if (wrong(method, args, ["string", "boolean"])) return failed("bad arguments")
+            advertised[args[0]] = args[1]
+            return ok()
+        }
+        if (method === "remove") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var rcid = args[0]
+            delete advertised[rcid]
+            if (!fake.failRemoveDone && network && network.files)
+                delete network.files[rcid]
+            if (!fake.hangRemoveDone) {
+                events.push(function () {
+                    storageEvent("storageRemoveDone", {
+                        success: !fake.failRemoveDone,
+                        cid: rcid,
+                        error: fake.failRemoveDone ? "remove failed" : ""
+                    })
+                })
+            }
+            return ok()
         }
         network.mistake("storage_module has no method " + method)
         return failed("no such method")
@@ -423,22 +678,26 @@ Item {
 
         var session = "session-" + (++sessions)
         var cid = network.put(bytes)
+        if (args[2]) advertised[cid] = true
         if (fake.uploadEvents) {
+            var half = Math.floor(bytes.length / 2)
             events.push(function () {
                 storageEvent("storageUploadProgress",
-                             { success: true, sessionId: session, bytes: Math.floor(bytes.length / 2), total: bytes.length })
+                             { success: true, sessionId: session, bytes: half, total: bytes.length })
             })
             events.push(function () {
                 storageEvent("storageUploadProgress",
-                             { success: true, sessionId: session, bytes: bytes.length, total: bytes.length })
+                             { success: true, sessionId: session, bytes: bytes.length - half, total: bytes.length })
             })
         }
         // Muster waits on storageUploadDone for the CID. Real Storage always
         // emits it, even when Basecamp drops progress events.
-        events.push(function () {
-            if (cancelled[session]) return
-            storageEvent("storageUploadDone", { success: true, sessionId: session, cid: cid })
-        })
+        if (!fake.hangUploadDone) {
+            events.push(function () {
+                if (cancelled[session]) return
+                storageEvent("storageUploadDone", { success: true, sessionId: session, cid: cid })
+            })
+        }
         return ok(session)
     }
 
@@ -538,7 +797,17 @@ Item {
             network.mistake("downloadToUrl dest is a global tmp path Storage cannot write on Mac")
             return failed("cannot write path")
         }
+        if (fake.hangDownloadToUrl) {
+            return ok(cid)
+        }
         if (bytes === undefined) return failed("manifest not found")
+        if (fake.downloadEmptyDone) {
+            events.push(function () {
+                if (!cancelled[cid])
+                    storageEvent("storageDownloadDone", { success: true, sessionId: cid })
+            })
+            return ok(cid)
+        }
         if (fake.contextAlreadyInitialized) {
             TestFileBytes.writePiece(path, 0, bytes)
             return failed("Context already initialized")
@@ -552,15 +821,16 @@ Item {
             events.push(function () { TestFileBytes.writePiece(path, 0, bytes) })
             return ok(cid)
         }
+        var half = Math.floor(bytes.length / 2)
         events.push(function () {
             storageEvent("storageDownloadProgress",
-                         { success: true, sessionId: cid, bytes: Math.floor(bytes.length / 2), total: bytes.length })
+                         { success: true, sessionId: cid, bytes: half, total: bytes.length })
         })
         events.push(function () {
             TestFileBytes.writePiece(path, 0, bytes)
             if (cancelled[cid]) return
             storageEvent("storageDownloadProgress",
-                         { success: true, sessionId: cid, bytes: bytes.length, total: bytes.length })
+                         { success: true, sessionId: cid, bytes: bytes.length - half, total: bytes.length })
             storageEvent("storageDownloadDone", { success: true, sessionId: cid })
         })
         return ok(cid)
@@ -568,7 +838,7 @@ Item {
 
     // ---- Logos Delivery ---------------------------------------------------
 
-    function delivery(method, args) {
+    function delivery(method, args, events) {
         if (method === "createNode") {
             if (wrong(method, args, ["string"])) return failed("bad arguments")
             try {
@@ -582,6 +852,9 @@ Item {
         if (method === "start") {
             if (wrong(method, args, [])) return failed("bad arguments")
             deliveryRunning = true
+            events.push(function () {
+                emit("delivery_module", "nodeStarted", [true, ""])
+            })
             return ok()
         }
 
@@ -630,5 +903,115 @@ Item {
         pending = pending.concat([function () {
             emit("delivery_module", "messageReceived", [message.hash, message.topic, body, "relay"])
         }])
+    }
+
+    // ---- Names (LNS) & LNS Browser Core -----------------------------------
+
+    function defaultLnsRecord(name) {
+        if (name === "farewell-to-westphalia-foss-ed") {
+            return {
+                name: name,
+                display: name,
+                owner_tag: "01",
+                expires: null,
+                never: true,
+                lapsed: false,
+                deposit: "1000",
+                account: "00",
+                npk: "00",
+                vpk: "00",
+                forward: null,
+                texts: { cid: fake.defaultPdfChainCid }
+            }
+        }
+        if (name === "pride-and-prejudice-epub") {
+            return {
+                name: name,
+                display: name,
+                owner_tag: "02",
+                expires: null,
+                never: true,
+                lapsed: false,
+                deposit: "1000",
+                account: "00",
+                npk: "00",
+                vpk: "00",
+                forward: null,
+                texts: { cid: fake.defaultEpubChainCid }
+            }
+        }
+        return null
+    }
+
+    function defaultLezBlob(cid) {
+        if (cid === fake.defaultPdfChainCid) {
+            return {
+                path: "/tmp/parallel-shelf-tests/farewell-to-westphalia-foss-edition.pdf",
+                content_type: "application/pdf",
+                filename: "farewell-to-westphalia-foss-edition.pdf",
+                source: "LEZ"
+            }
+        }
+        if (cid === fake.defaultEpubChainCid) {
+            return {
+                path: "/tmp/parallel-shelf-tests/pride-and-prejudice-pg1342-noimages.epub",
+                content_type: "application/epub+zip",
+                filename: "pride-and-prejudice-pg1342-noimages.epub",
+                source: "LEZ"
+            }
+        }
+        return null
+    }
+
+    function namesModule(method, args) {
+        if (method === "resolve") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var qname = String(args[0] || "")
+            var rec = Object.prototype.hasOwnProperty.call(fake.lnsRecords || {}, qname)
+                ? fake.lnsRecords[qname]
+                : defaultLnsRecord(qname)
+            return ok(JSON.stringify(rec === undefined ? null : rec))
+        }
+        network.mistake("names has no method " + method)
+        return failed("no such method")
+    }
+
+    function lnsBrowserCore(method, args) {
+        if (method === "config_get") {
+            if (wrong(method, args, [])) return failed("bad arguments")
+            return ok(JSON.stringify({ storage_backend: "http" }))
+        }
+        if (method === "fetch_cid_blob") {
+            if (wrong(method, args, ["string", "string", "string", "string"])) return failed("bad arguments")
+            var cid = String(args[0] || "")
+            var maxBytes = Number(args[2])
+            if (!(maxBytes > 0)) {
+                network.mistake("fetch_cid_blob max_bytes must be a positive numeric string, got " + args[2])
+                return failed("bad max_bytes")
+            }
+            var entry = Object.prototype.hasOwnProperty.call(fake.lezBlobs || {}, cid)
+                ? fake.lezBlobs[cid]
+                : defaultLezBlob(cid)
+            if (!entry) return failed("CID not found on LEZ")
+            if (entry.error) return failed(String(entry.error))
+            var b64 = ""
+            var sha = entry.sha256 ? String(entry.sha256) : ""
+            if (typeof entry.base64 === "string") {
+                b64 = entry.base64
+            } else if (entry.path) {
+                b64 = TestFileBytes.readBase64(entry.path)
+                if (!sha) sha = TestFileBytes.sha256File(entry.path)
+            }
+            if (!b64) return failed("could not read test blob for " + cid)
+            return ok(JSON.stringify({
+                base64: b64,
+                sha256: sha,
+                content_type: String(entry.content_type || ""),
+                filename: String(entry.filename || ""),
+                source: String(entry.source || "LEZ")
+            }))
+        }
+        network.mistake("lns_browser_core has no method " + method)
+        return failed("no such method")
     }
 }

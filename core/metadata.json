@@ -1,26 +1,26 @@
 {
   "name": "parallel_shelf_core",
   "display_name": "Parallel Shelf Core",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "type": "core",
   "interface": "universal",
   "category": "books",
   "description": "Reads a file Parallel Shelf already listed, in a Logos host process. The view stays ui_qml.",
   "main": "parallel_shelf_core_plugin",
   "icon": "icon.png",
-  "include": ["pdftoppm"],
+  "include": ["pdftoppm", "pdftotext", "pdfinfo"],
   "dependencies": [],
   "nix": {
     "packages": {
-      "build": ["qt6.qtbase"],
+      "build": ["qt6.qtbase", "zlib"],
       "runtime": ["poppler_utils"]
     },
     "external_libraries": [],
     "cmake": {
-      "find_packages": [],
-      "extra_sources": ["src/page_render.h"],
+      "find_packages": ["ZLIB"],
+      "extra_sources": ["src/path_guard.h", "src/page_render.h", "src/epub.h", "src/pdf_text.h", "src/file_meta.h"],
       "extra_include_dirs": [],
-      "extra_link_libraries": []
+      "extra_link_libraries": ["ZLIB::ZLIB"]
     }
   }
 }

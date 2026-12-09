@@ -1,6 +1,7 @@
 #pragma once
 
 #include "file_read.h"
+#include "path_guard.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -13,6 +14,7 @@
 #include <QStandardPaths>
 #include <QStringList>
 
+#include <atomic>
 #include <cstring>
 
 #if defined(Q_OS_UNIX)
@@ -31,14 +33,7 @@
 // variants/<plat>/bin so
 // logoscore does not dlopen libpoppler beside the plugin.
 
-// Lives in this core dylib's data, not logoscore. Taking the address of an
-// inline empty function was inlined away on Mac 0.44.0, so dladdr pointed at
-// the host and bin/pdftoppm next to the plugin was never searched.
-inline const void *parallelShelfPluginAnchor()
-{
-    static volatile int k = 45;
-    return const_cast<int *>(&k);
-}
+// parallelShelfPluginAnchor() is defined in path_guard.h.
 
 inline void parallelShelfAddPpm(QStringList *bins, const QString &path)
 {
@@ -48,25 +43,40 @@ inline void parallelShelfAddPpm(QStringList *bins, const QString &path)
 }
 
 // Relatives at every parent of the plugin / unpack root. Never a sibling
-// named pdftoppm in the plugin directory (0.43.0 crash-opened).
-inline QStringList parallelShelfPdftoppmRelatives()
+// named pdftoppm/pdftotext in the plugin directory (0.43.0 crash-opened).
+inline QStringList parallelShelfPopplerRelatives(const QString &toolName)
 {
     return QStringList()
-            << QStringLiteral("bin/pdftoppm")
-            << QStringLiteral("lib/bin/pdftoppm")
-            << QStringLiteral("Contents/MacOS/bin/pdftoppm")
-            << QStringLiteral("darwin-arm64/bin/pdftoppm")
-            << QStringLiteral("darwin-arm64-dev/bin/pdftoppm")
-            << QStringLiteral("linux-amd64/bin/pdftoppm")
-            << QStringLiteral("linux-amd64-dev/bin/pdftoppm")
-            << QStringLiteral("variants/darwin-arm64/bin/pdftoppm")
-            << QStringLiteral("variants/darwin-arm64-dev/bin/pdftoppm")
-            << QStringLiteral("variants/linux-amd64/bin/pdftoppm")
-            << QStringLiteral("variants/linux-amd64-dev/bin/pdftoppm")
-            << QStringLiteral("parallel_shelf_core/variants/darwin-arm64/bin/pdftoppm")
-            << QStringLiteral("parallel_shelf_core/variants/darwin-arm64-dev/bin/pdftoppm")
-            << QStringLiteral("parallel_shelf_core/variants/linux-amd64/bin/pdftoppm")
-            << QStringLiteral("parallel_shelf_core/variants/linux-amd64-dev/bin/pdftoppm");
+            << (QStringLiteral("bin/") + toolName)
+            << (QStringLiteral("lib/bin/") + toolName)
+            << (QStringLiteral("Contents/MacOS/bin/") + toolName)
+            << (QStringLiteral("darwin-arm64/bin/") + toolName)
+            << (QStringLiteral("darwin-arm64-dev/bin/") + toolName)
+            << (QStringLiteral("linux-amd64/bin/") + toolName)
+            << (QStringLiteral("linux-amd64-dev/bin/") + toolName)
+            << (QStringLiteral("variants/darwin-arm64/bin/") + toolName)
+            << (QStringLiteral("variants/darwin-arm64-dev/bin/") + toolName)
+            << (QStringLiteral("variants/linux-amd64/bin/") + toolName)
+            << (QStringLiteral("variants/linux-amd64-dev/bin/") + toolName)
+            << (QStringLiteral("parallel_shelf_core/variants/darwin-arm64/bin/") + toolName)
+            << (QStringLiteral("parallel_shelf_core/variants/darwin-arm64-dev/bin/") + toolName)
+            << (QStringLiteral("parallel_shelf_core/variants/linux-amd64/bin/") + toolName)
+            << (QStringLiteral("parallel_shelf_core/variants/linux-amd64-dev/bin/") + toolName);
+}
+
+inline QStringList parallelShelfPdftoppmRelatives()
+{
+    return parallelShelfPopplerRelatives(QStringLiteral("pdftoppm"));
+}
+
+inline QStringList parallelShelfPdftotextRelatives()
+{
+    return parallelShelfPopplerRelatives(QStringLiteral("pdftotext"));
+}
+
+inline QStringList parallelShelfPdfinfoRelatives()
+{
+    return parallelShelfPopplerRelatives(QStringLiteral("pdfinfo"));
 }
 
 inline bool parallelShelfSkipPaintPath(const QString &path)
@@ -83,46 +93,30 @@ inline bool parallelShelfSkipPaintPath(const QString &path)
 inline QString parallelShelfPdfForCid(const QString &cid)
 {
     const QString hold = parallelShelfReadHold(cid);
-    if (!parallelShelfSkipPaintPath(hold) && parallelShelfFileSize(hold) > 4)
-        return hold;
+    if (!parallelShelfSkipPaintPath(hold) && parallelShelfAllowDiskRead(hold)
+            && parallelShelfFileSize(hold) > 4)
+        return parallelShelfResolvePath(hold);
     const QString src = parallelShelfReadSource(cid);
-    if (!parallelShelfSkipPaintPath(src) && parallelShelfFileSize(src) > 4)
-        return src;
+    if (!parallelShelfSkipPaintPath(src) && parallelShelfAllowDiskRead(src)
+            && parallelShelfFileSize(src) > 4)
+        return parallelShelfResolvePath(src);
     const QString file = parallelShelfHoldFile(cid);
-    if (!parallelShelfSkipPaintPath(file) && parallelShelfFileSize(file) > 4)
-        return file;
+    if (!parallelShelfSkipPaintPath(file) && parallelShelfAllowDiskRead(file)
+            && parallelShelfFileSize(file) > 4)
+        return parallelShelfResolvePath(file);
     return QString();
 }
 
-inline bool parallelShelfIsViewPngDest(const QString &raw)
+inline QString parallelShelfFileForCid(const QString &cid)
 {
-    const QString path = parallelShelfPath(raw);
-    if (path.isEmpty() || path.at(0) != QLatin1Char('/'))
-        return false;
-    if (!path.endsWith(QLatin1String(".png")))
-        return false;
-    if (path.contains(QLatin1String(".."))
-            || path.contains(QLatin1String("/Downloads/"))
-            || parallelShelfIsGlobalTmp(path))
-        return false;
-    const QString name = QFileInfo(path).fileName();
-    if (!name.startsWith(QLatin1String("page-"))
-            || !name.endsWith(QLatin1String(".png")))
-        return false;
-    if (name.contains(QLatin1Char('/')) || name.contains(QLatin1Char(':')))
-        return false;
-    const QString dir = QFileInfo(path).absolutePath();
-    if (dir.isEmpty() || dir.contains(QLatin1String(".qml")))
-        return false;
-    return QFileInfo(dir).isDir();
+    return parallelShelfPdfForCid(cid);
 }
 
 inline QString parallelShelfPagePngPath(const QString &cid, int page)
 {
-    QString dir = parallelShelfCacheDir();
-    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/'))
+    const QString dir = parallelShelfCacheDir();
+    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || !parallelShelfAllowMkdir(dir))
         return QString();
-    QDir().mkpath(dir);
     QString key;
     for (int i = 0; i < cid.size() && key.size() < 40; ++i) {
         const QChar c = cid.at(i);
@@ -131,28 +125,35 @@ inline QString parallelShelfPagePngPath(const QString &cid, int page)
     }
     if (key.isEmpty())
         key = QStringLiteral("page");
-    return QDir(dir).filePath(QStringLiteral("%1-p%2.png").arg(key, QString::number(qMax(0, page))));
+    const QString out = QDir(dir).filePath(QStringLiteral("%1-p%2.png").arg(key, QString::number(qMax(0, page))));
+    if (!parallelShelfAllowDiskWrite(out))
+        return QString();
+    QDir().mkpath(dir);
+    return parallelShelfResolvePath(out);
 }
 
 inline bool parallelShelfPngReady(const QString &path)
 {
-    if (path.isEmpty() || path.at(0) != QLatin1Char('/'))
+    if (path.isEmpty() || !parallelShelfAllowDiskRead(path))
         return false;
-    if (parallelShelfFileSize(path) < 32)
+    const QString resolved = parallelShelfResolvePath(path);
+    if (resolved.isEmpty() || resolved.at(0) != QLatin1Char('/'))
         return false;
-    QFile f(path);
+    if (parallelShelfFileSize(resolved) < 32)
+        return false;
+    QFile f(resolved);
     if (!f.open(QIODevice::ReadOnly))
         return false;
     const QByteArray head = f.read(8);
     return head.startsWith("\x89PNG");
 }
 
-inline void parallelShelfCollectPdftoppm(QStringList *bins, const QDir &start)
+inline void parallelShelfCollectPoppler(QStringList *bins, const QDir &start, const QString &toolName)
 {
     if (!bins)
         return;
     QDir dir = start;
-    const QStringList rel = parallelShelfPdftoppmRelatives();
+    const QStringList rel = parallelShelfPopplerRelatives(toolName);
     for (int i = 0; i < 16; ++i) {
         for (const QString &r : rel)
             parallelShelfAddPpm(bins, dir.filePath(r));
@@ -161,7 +162,14 @@ inline void parallelShelfCollectPdftoppm(QStringList *bins, const QDir &start)
     }
 }
 
-inline void parallelShelfCollectFromPluginFile(QStringList *bins, const QString &pluginPath)
+inline void parallelShelfCollectPdftoppm(QStringList *bins, const QDir &start)
+{
+    parallelShelfCollectPoppler(bins, start, QStringLiteral("pdftoppm"));
+}
+
+inline void parallelShelfCollectPopplerFromPluginFile(QStringList *bins,
+                                                      const QString &pluginPath,
+                                                      const QString &toolName)
 {
     if (!bins || pluginPath.isEmpty())
         return;
@@ -176,7 +184,12 @@ inline void parallelShelfCollectFromPluginFile(QStringList *bins, const QString 
     }
     if (!plug.exists() && QFileInfo::exists(path))
         plug = QFileInfo(path);
-    parallelShelfCollectPdftoppm(bins, plug.absoluteDir());
+    parallelShelfCollectPoppler(bins, plug.absoluteDir(), toolName);
+}
+
+inline void parallelShelfCollectFromPluginFile(QStringList *bins, const QString &pluginPath)
+{
+    parallelShelfCollectPopplerFromPluginFile(bins, pluginPath, QStringLiteral("pdftoppm"));
 }
 
 inline bool parallelShelfPpmLooksPresent(const QString &path)
@@ -191,18 +204,22 @@ inline bool parallelShelfPpmLooksPresent(const QString &path)
     return fi.exists() || QFile::exists(path);
 }
 
-inline QStringList parallelShelfPdftoppmCandidates()
+inline QStringList parallelShelfPopplerCandidates(const QString &toolName,
+                                                  const char *envOverride,
+                                                  const char *disableEnv)
 {
     QStringList bins;
-    if (!qgetenv("PARALLEL_SHELF_NO_PDFTOPPM").isEmpty())
+    if (disableEnv && !qgetenv(disableEnv).isEmpty())
         return bins;
 
-    const QByteArray env = qgetenv("PARALLEL_SHELF_PDFTOPPM");
-    if (!env.isEmpty())
-        parallelShelfAddPpm(&bins, QString::fromLocal8Bit(env));
+    if (envOverride) {
+        const QByteArray env = qgetenv(envOverride);
+        if (!env.isEmpty())
+            parallelShelfAddPpm(&bins, QString::fromLocal8Bit(env));
+    }
 
     // Prefer the binary shipped in this lgx under variants/<plat>/bin,
-    // never a sibling of the plugin. Mac logoscore PATH has no pdftoppm.
+    // never a sibling of the plugin. Mac logoscore PATH has no poppler tools.
 #if defined(Q_OS_UNIX)
     Dl_info info;
     info.dli_fname = nullptr;
@@ -211,7 +228,7 @@ inline QStringList parallelShelfPdftoppmCandidates()
     info.dli_saddr = nullptr;
     if (dladdr(parallelShelfPluginAnchor(), &info)
             && info.dli_fname && info.dli_fname[0])
-        parallelShelfCollectFromPluginFile(&bins, QString::fromLocal8Bit(info.dli_fname));
+        parallelShelfCollectPopplerFromPluginFile(&bins, QString::fromLocal8Bit(info.dli_fname), toolName);
 #endif
 #if defined(Q_OS_MACOS)
     const uint32_t nimg = _dyld_image_count();
@@ -221,13 +238,13 @@ inline QStringList parallelShelfPdftoppmCandidates()
             continue;
         if (!std::strstr(name, "parallel_shelf_core_plugin"))
             continue;
-        parallelShelfCollectFromPluginFile(&bins, QString::fromLocal8Bit(name));
+        parallelShelfCollectPopplerFromPluginFile(&bins, QString::fromLocal8Bit(name), toolName);
     }
 #endif
 
     const QString app = QCoreApplication::applicationDirPath();
     if (!app.isEmpty())
-        parallelShelfCollectPdftoppm(&bins, QDir(app));
+        parallelShelfCollectPoppler(&bins, QDir(app), toolName);
 
     const QList<QStandardPaths::StandardLocation> locs = {
         QStandardPaths::AppDataLocation,
@@ -241,22 +258,58 @@ inline QStringList parallelShelfPdftoppmCandidates()
         for (const QString &root : roots) {
             if (root.isEmpty())
                 continue;
-            parallelShelfCollectPdftoppm(&bins, QDir(root));
-            parallelShelfCollectPdftoppm(&bins, QDir(root + QStringLiteral("/modules")));
-            parallelShelfCollectPdftoppm(&bins, QDir(root + QStringLiteral("/Logos")));
-            parallelShelfCollectPdftoppm(&bins, QDir(root + QStringLiteral("/logoscore")));
-            parallelShelfCollectPdftoppm(&bins, QDir(root + QStringLiteral("/Basecamp")));
+            parallelShelfCollectPoppler(&bins, QDir(root), toolName);
+            parallelShelfCollectPoppler(&bins, QDir(root + QStringLiteral("/modules")), toolName);
+            parallelShelfCollectPoppler(&bins, QDir(root + QStringLiteral("/Logos")), toolName);
+            parallelShelfCollectPoppler(&bins, QDir(root + QStringLiteral("/logoscore")), toolName);
+            parallelShelfCollectPoppler(&bins, QDir(root + QStringLiteral("/Basecamp")), toolName);
         }
     }
 
-    const QString found = QStandardPaths::findExecutable(QStringLiteral("pdftoppm"));
+    const QString found = QStandardPaths::findExecutable(toolName);
     if (!found.isEmpty())
         parallelShelfAddPpm(&bins, found);
 
-    parallelShelfAddPpm(&bins, QStringLiteral("/usr/bin/pdftoppm"));
-    parallelShelfAddPpm(&bins, QStringLiteral("/opt/homebrew/bin/pdftoppm"));
-    parallelShelfAddPpm(&bins, QStringLiteral("/usr/local/bin/pdftoppm"));
-    parallelShelfAddPpm(&bins, QStringLiteral("/opt/local/bin/pdftoppm"));
+    parallelShelfAddPpm(&bins, QStringLiteral("/usr/bin/") + toolName);
+    parallelShelfAddPpm(&bins, QStringLiteral("/opt/homebrew/bin/") + toolName);
+    parallelShelfAddPpm(&bins, QStringLiteral("/usr/local/bin/") + toolName);
+    parallelShelfAddPpm(&bins, QStringLiteral("/opt/local/bin/") + toolName);
+    return bins;
+}
+
+inline QStringList parallelShelfPdftoppmCandidates()
+{
+    return parallelShelfPopplerCandidates(
+        QStringLiteral("pdftoppm"), "PARALLEL_SHELF_PDFTOPPM", "PARALLEL_SHELF_NO_PDFTOPPM");
+}
+
+inline QStringList parallelShelfPdftotextCandidates()
+{
+    QStringList bins = parallelShelfPopplerCandidates(
+        QStringLiteral("pdftotext"), "PARALLEL_SHELF_PDFTOTEXT", "PARALLEL_SHELF_NO_PDFTOTEXT");
+    if (qgetenv("PARALLEL_SHELF_NO_PDFTOTEXT").isEmpty()) {
+        const QByteArray ppmEnv = qgetenv("PARALLEL_SHELF_PDFTOPPM");
+        if (!ppmEnv.isEmpty()) {
+            const QString sibling = QFileInfo(QString::fromLocal8Bit(ppmEnv))
+                .absoluteDir().filePath(QStringLiteral("pdftotext"));
+            parallelShelfAddPpm(&bins, sibling);
+        }
+    }
+    return bins;
+}
+
+inline QStringList parallelShelfPdfinfoCandidates()
+{
+    QStringList bins = parallelShelfPopplerCandidates(
+        QStringLiteral("pdfinfo"), "PARALLEL_SHELF_PDFINFO", "PARALLEL_SHELF_NO_PDFINFO");
+    if (qgetenv("PARALLEL_SHELF_NO_PDFINFO").isEmpty()) {
+        const QByteArray ppmEnv = qgetenv("PARALLEL_SHELF_PDFTOPPM");
+        if (!ppmEnv.isEmpty()) {
+            const QString sibling = QFileInfo(QString::fromLocal8Bit(ppmEnv))
+                .absoluteDir().filePath(QStringLiteral("pdfinfo"));
+            parallelShelfAddPpm(&bins, sibling);
+        }
+    }
     return bins;
 }
 
@@ -270,10 +323,30 @@ inline QString parallelShelfPdftoppmBin()
     return QString();
 }
 
+inline QString parallelShelfPdftotextBin()
+{
+    const QStringList bins = parallelShelfPdftotextCandidates();
+    for (const QString &b : bins) {
+        if (parallelShelfPpmLooksPresent(b))
+            return QFileInfo(b).absoluteFilePath();
+    }
+    return QString();
+}
+
+inline QString parallelShelfPdfinfoBin()
+{
+    const QStringList bins = parallelShelfPdfinfoCandidates();
+    for (const QString &b : bins) {
+        if (parallelShelfPpmLooksPresent(b))
+            return QFileInfo(b).absoluteFilePath();
+    }
+    return QString();
+}
+
 // Do not chmod the bundled Mach-O (breaks codesign). Copy to AppData and
 // chmod the copy when the extract has no +x. Dylibs stay next to that copy,
 // never beside the plugin.
-inline QString parallelShelfPreparePdftoppm(const QString &bin)
+inline QString parallelShelfPreparePopplerBin(const QString &bin, const QString &toolName)
 {
     QFileInfo fi(bin);
     if (!parallelShelfPpmLooksPresent(bin))
@@ -285,21 +358,27 @@ inline QString parallelShelfPreparePdftoppm(const QString &bin)
     if (dir.isEmpty() || dir.at(0) != QLatin1Char('/'))
         return src;
     dir += QStringLiteral("/pdftoppm-bin");
+    if (!parallelShelfAllowMkdir(dir))
+        return src;
+    const QString dest = QDir(dir).filePath(toolName);
+    if (!parallelShelfAllowDiskWrite(dest))
+        return src;
     QDir().mkpath(dir);
-    const QString dest = QDir(dir).filePath(QStringLiteral("pdftoppm"));
     QFile::remove(dest);
     if (!QFile::copy(src, dest) && !QFile::exists(dest))
         return src;
     const QDir srcDir = fi.absoluteDir();
     const QStringList names = srcDir.entryList(QDir::Files);
     for (const QString &name : names) {
-        if (name == QLatin1String("pdftoppm"))
+        if (name == toolName)
             continue;
         if (!name.contains(QLatin1String("poppler"))
                 && !name.endsWith(QLatin1String(".dylib"))
                 && !name.contains(QLatin1String(".so")))
             continue;
         const QString to = QDir(dir).filePath(name);
+        if (!parallelShelfAllowDiskWrite(to))
+            continue;
         QFile::remove(to);
         QFile::copy(srcDir.filePath(name), to);
     }
@@ -310,6 +389,21 @@ inline QString parallelShelfPreparePdftoppm(const QString &bin)
     return dest;
 }
 
+inline QString parallelShelfPreparePdftoppm(const QString &bin)
+{
+    return parallelShelfPreparePopplerBin(bin, QStringLiteral("pdftoppm"));
+}
+
+inline QString parallelShelfPreparePdftotext(const QString &bin)
+{
+    return parallelShelfPreparePopplerBin(bin, QStringLiteral("pdftotext"));
+}
+
+inline QString parallelShelfPreparePdfinfo(const QString &bin)
+{
+    return parallelShelfPreparePopplerBin(bin, QStringLiteral("pdfinfo"));
+}
+
 inline void parallelShelfKillProc(QProcess *proc)
 {
     if (!proc || proc->state() == QProcess::NotRunning)
@@ -318,13 +412,16 @@ inline void parallelShelfKillProc(QProcess *proc)
     proc->waitForFinished(1000);
 }
 
-inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, int page, int width,
-                                     const QString &destHint)
+inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, int page, int width)
 {
-    QString dest = destHint;
-    if (!parallelShelfIsViewPngDest(dest))
-        dest = parallelShelfPagePngPath(cid, page);
-    if (dest.isEmpty())
+    Q_UNUSED(width);
+    if (!parallelShelfAllowDiskRead(pdf))
+        return QString();
+    const QString resolvedPdf = parallelShelfResolvePath(pdf);
+    if (resolvedPdf.isEmpty())
+        return QString();
+    const QString dest = parallelShelfPagePngPath(cid, page);
+    if (dest.isEmpty() || !parallelShelfAllowDiskWrite(dest))
         return QString();
     if (parallelShelfPngReady(dest))
         return dest;
@@ -339,7 +436,28 @@ inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, in
         return QString();
 
     const QString dir = QFileInfo(dest).absolutePath();
-    const QString prefix = QDir(dir).filePath(QStringLiteral("ppm-%1").arg(page));
+    if (!parallelShelfAllowMkdir(dir))
+        return QString();
+    static std::atomic<int> renderSeq{0};
+    const int seq = ++renderSeq;
+    const QString key = parallelShelfHoldName(cid).left(24);
+    const QString prefix = QDir(dir).filePath(
+        QStringLiteral("ppm-%1-%2-%3")
+            .arg(key.isEmpty() ? QStringLiteral("page") : key,
+                 QString::number(qMax(0, page)),
+                 QString::number(seq)));
+    const QString stem = QFileInfo(prefix).fileName();
+    auto cleanupTemps = [&](const QString &keep = QString()) {
+        const QStringList leftover = QDir(dir).entryList(
+            QStringList() << (stem + QLatin1String(".png"))
+                          << (stem + QLatin1String("-*.png")),
+            QDir::Files);
+        for (const QString &name : leftover) {
+            const QString p = QDir(dir).filePath(name);
+            if (p != keep && p != dest)
+                QFile::remove(p);
+        }
+    };
     const int dpi = 72;
     auto run = [&](const QString &rawBin, bool single) -> bool {
         const QString bin = parallelShelfPreparePdftoppm(rawBin);
@@ -361,7 +479,7 @@ inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, in
         args << QStringLiteral("-f") << QString::number(page + 1)
              << QStringLiteral("-l") << QString::number(page + 1)
              << QStringLiteral("-r") << QString::number(dpi)
-             << pdf
+             << resolvedPdf
              << prefix;
         proc.start(bin, args);
         if (!proc.waitForStarted(2000)) {
@@ -381,18 +499,20 @@ inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, in
             break;
         }
     }
-    if (!ran)
+    if (!ran) {
+        cleanupTemps();
         return QString();
+    }
 
     QString got = prefix + QStringLiteral(".png");
     if (!QFile::exists(got))
         got = prefix + QStringLiteral("-") + QString::number(page + 1)
                 + QStringLiteral(".png");
     if (!QFile::exists(got)) {
-        const QString stem = QFileInfo(prefix).fileName();
         const QStringList matches = QDir(dir).entryList(
                     QStringList() << (stem + QLatin1String(".png"))
-                                  << (stem + QLatin1String("-*.png")));
+                                  << (stem + QLatin1String("-*.png")),
+                    QDir::Files);
         if (matches.isEmpty())
             return QString();
         got = QDir(dir).filePath(matches.first());
@@ -402,11 +522,13 @@ inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, in
         if (!QFile::rename(got, dest)) {
             if (!QFile::copy(got, dest)) {
                 QFile::remove(got);
+                cleanupTemps();
                 return QString();
             }
             QFile::remove(got);
         }
     }
+    cleanupTemps();
     if (!parallelShelfPngReady(dest)) {
         QFile::remove(dest);
         return QString();
@@ -414,30 +536,194 @@ inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, in
     return dest;
 }
 
+inline constexpr qint64 kParallelShelfMaxSandboxImageBytes = qint64(6) * 1024 * 1024;
+
 inline QString parallelShelfRenderPage(const QString &rawCid, int page, int width,
                                       const QString &destHint = QString())
 {
     const QString cid = rawCid.trimmed();
     if (cid.isEmpty() || page < 0)
         return QString();
+
+    const QString trimmedDest = destHint.trimmed();
+    QString targetDest;
+    bool targetIsView = false;
+    if (!trimmedDest.isEmpty()) {
+        if (parallelShelfAllowDiskWrite(trimmedDest)) {
+            targetDest = parallelShelfResolvePath(trimmedDest);
+        } else if (parallelShelfIsViewPngPath(trimmedDest)) {
+            if (!parallelShelfLegacyViewWriteEnabled())
+                return QString();
+            targetDest = parallelShelfResolvePath(trimmedDest);
+            targetIsView = true;
+            // If this page PNG already exists and is a valid PNG in the view dir,
+            // return it without overwriting.
+            if (parallelShelfPngReady(targetDest))
+                return targetDest;
+            // Never overwrite an existing/shipped file in the view dir.
+            if (!parallelShelfAllowViewPngWrite(trimmedDest))
+                return QString();
+        } else {
+            return QString();
+        }
+        if (targetDest.isEmpty())
+            return QString();
+    }
+
     const QString cached = parallelShelfPagePngPath(cid, page);
-    QString viewDest;
-    if (parallelShelfIsViewPngDest(destHint))
-        viewDest = parallelShelfPath(destHint);
-    if (!viewDest.isEmpty()) {
-        if (parallelShelfPngReady(cached)
-                && parallelShelfCopyFile(cached, viewDest)
-                && parallelShelfPngReady(viewDest))
-            return viewDest;
+    if (cached.isEmpty())
+        return QString();
+
+    QString readyCache;
+    if (parallelShelfPngReady(cached)) {
+        readyCache = cached;
+    } else {
         const QString pdf = parallelShelfPdfForCid(cid);
         if (pdf.isEmpty())
             return QString();
-        return parallelShelfRasterPng(cid, pdf, page, qBound(400, width, 800), viewDest);
+        readyCache = parallelShelfRasterPng(cid, pdf, page, qBound(400, width, 800));
+        if (readyCache.isEmpty() || !parallelShelfPngReady(readyCache))
+            return QString();
     }
-    if (parallelShelfPngReady(cached))
-        return cached;
-    const QString pdf = parallelShelfPdfForCid(cid);
-    if (pdf.isEmpty())
+
+    if (targetDest.isEmpty() || targetDest == readyCache)
+        return readyCache;
+
+    if (targetIsView) {
+        if (!parallelShelfCopyNewFile(readyCache, targetDest))
+            return QString();
+        return parallelShelfPngReady(targetDest) ? targetDest : QString();
+    }
+
+    if (!parallelShelfCopyFile(readyCache, targetDest))
         return QString();
-    return parallelShelfRasterPng(cid, pdf, page, qBound(400, width, 800), QString());
+    return parallelShelfPngReady(targetDest) ? targetDest : QString();
+}
+
+// Basecamp 0.4.1+: render (or reuse the cached PNG in core's own data dir) and
+// return it as a PNG data URL for QML SandboxImages.sourceFor(). Never writes
+// into the plugin install folder and enforces the 6 MB sandbox image cap.
+inline QString parallelShelfRenderPageDataUrl(const QString &rawCid, int page, int width,
+                                              QString *errorOut = nullptr)
+{
+    const QString cid = rawCid.trimmed();
+    if (cid.isEmpty() || page < 0)
+        return QString();
+
+    const QString cached = parallelShelfRenderPage(cid, page, qBound(400, width, 800), QString());
+    if (cached.isEmpty())
+        return QString();
+
+    const QString resolved = parallelShelfResolvePath(cached);
+    if (resolved.isEmpty()
+            || !parallelShelfIsInsideAppFolder(resolved)
+            || parallelShelfIsInsideInstallDir(resolved)
+            || !parallelShelfPngReady(resolved))
+        return QString();
+
+    const qint64 sz = parallelShelfFileSize(resolved);
+    if (sz < 32)
+        return QString();
+    if (sz > kParallelShelfMaxSandboxImageBytes) {
+        if (errorOut)
+            *errorOut = QStringLiteral("Page image exceeds the 6 MB display limit.");
+        return QString();
+    }
+
+    QFile f(resolved);
+    if (!f.open(QIODevice::ReadOnly))
+        return QString();
+    const QByteArray bytes = f.read(kParallelShelfMaxSandboxImageBytes + 1);
+    f.close();
+    if (bytes.size() > kParallelShelfMaxSandboxImageBytes) {
+        if (errorOut)
+            *errorOut = QStringLiteral("Page image exceeds the 6 MB display limit.");
+        return QString();
+    }
+    if (bytes.size() < 32 || !bytes.startsWith("\x89PNG"))
+        return QString();
+
+    return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(bytes.toBase64());
+}
+
+inline int parallelShelfCountPdfPageTokens(const QByteArray &data)
+{
+    int n = 0;
+    const int len = data.size();
+    const char *s = data.constData();
+    int i = 0;
+    while (i < len) {
+        const char *hit = static_cast<const char *>(std::memchr(s + i, '/', size_t(len - i)));
+        if (!hit)
+            break;
+        const int at = int(hit - s);
+        if (at + 5 > len || std::memcmp(s + at, "/Type", 5) != 0) {
+            i = at + 1;
+            continue;
+        }
+        int j = at + 5;
+        while (j < len && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n' || s[j] == '\r'))
+            ++j;
+        if (j >= len || s[j] != '/') {
+            i = at + 5;
+            continue;
+        }
+        ++j;
+        if (j + 5 <= len && std::memcmp(s + j, "Pages", 5) == 0) {
+            i = j + 5;
+            continue;
+        }
+        if (j + 4 <= len && std::memcmp(s + j, "Page", 4) == 0) {
+            ++n;
+            i = j + 4;
+            continue;
+        }
+        i = at + 5;
+    }
+    return n;
+}
+
+inline int parallelShelfPdfPageCount(const QString &rawCid, const QString &rawPath = QString())
+{
+    QString target;
+    const QString trimmedPath = rawPath.trimmed();
+    if (!trimmedPath.isEmpty() && parallelShelfAllowDiskRead(trimmedPath))
+        target = parallelShelfResolvePath(trimmedPath);
+    if (target.isEmpty()) {
+        const QString cid = rawCid.trimmed();
+        if (!cid.isEmpty())
+            target = parallelShelfPdfForCid(cid);
+    }
+    if (target.isEmpty() || !parallelShelfAllowDiskRead(target))
+        return 0;
+
+    QFile f(target);
+    if (!f.open(QIODevice::ReadOnly))
+        return 0;
+
+    QByteArray tail;
+    int pages = 0;
+    bool first = true;
+    qint64 totalRead = 0;
+    for (;;) {
+        const QByteArray chunk = f.read(65536);
+        if (chunk.isEmpty())
+            break;
+        if (first) {
+            first = false;
+            if (!chunk.startsWith("%PDF-"))
+                return 0;
+        }
+        const QByteArray combined = tail + chunk;
+        const int combinedCount = parallelShelfCountPdfPageTokens(combined);
+        const int tailCount = parallelShelfCountPdfPageTokens(tail);
+        pages += (combinedCount - tailCount);
+        tail = combined.right(24);
+        totalRead += chunk.size();
+        if (totalRead > kParallelShelfMaxBufferBytes)
+            break;
+    }
+    if (first)
+        return 0;
+    return pages > 0 ? pages : 1;
 }

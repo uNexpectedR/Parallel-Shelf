@@ -9,9 +9,11 @@
 // mkdir is not consulted. No dest file is written.
 int main(int argc, char **argv)
 {
-    const QString pdf = argc > 1
-        ? QString::fromLocal8Bit(argv[1])
-        : QStringLiteral("/cursor/stores/bc-a13b448c-7ad4-47f5-a01c-a53f4b3ed883/internal/farewell-to-westphalia-foss-edition.pdf");
+    if (argc < 2) {
+        std::printf("usage: open_bytes <fixture pdf from run-ui.sh>\n");
+        return 2;
+    }
+    const QString pdf = QString::fromLocal8Bit(argv[1]);
     QFile file(pdf);
     if (!file.open(QIODevice::ReadOnly)) {
         std::printf("OPEN_BYTES missing %s\n", qPrintable(pdf));

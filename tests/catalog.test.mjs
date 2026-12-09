@@ -1214,3 +1214,127 @@ test("installRootFromQml returns empty without /plugins/parallel_shelf and write
   assert.equal(c.isForbiddenWritePath("/home/alice/.cache/Logos/LogosBasecamp/parallel-shelf/book.pdf", viewDir), false)
   assert.equal(c.isForbiddenWritePath("/Users/alice/Downloads/Parallel Shelf/book.pdf", viewDir), false)
 })
+
+test("catalogPointer puts own shared works first, F9 kept works second, then others within 50 works / 32 KiB", () => {
+  const works = []
+  // 5 old own shared works (addedAt 1..5)
+  for (let i = 0; i < 5; i++) {
+    works.push({
+      id: "own" + i,
+      title: "My Shared Book " + i,
+      author: "Me",
+      filename: "own-" + i + ".pdf",
+      cid: "zDvOwn" + i,
+      size: 1000 + i,
+      addedAt: i + 1,
+      mine: i < 3, // first 3 flagged via mine:true, last 2 via priority.ownCids
+    })
+  }
+  // 5 old kept works (addedAt 10..14)
+  for (let i = 0; i < 5; i++) {
+    works.push({
+      id: "kept" + i,
+      title: "Kept Book " + i,
+      author: "Friend",
+      filename: "kept-" + i + ".pdf",
+      cid: "zDvKept" + i,
+      size: 2000 + i,
+      addedAt: 10 + i,
+      kept: i < 2, // first 2 via kept:true, last 3 via priority.keptCids
+    })
+  }
+  // 80 newer works from other people (addedAt 100..179)
+  for (let i = 0; i < 80; i++) {
+    works.push({
+      id: "other" + i,
+      title: "Other Book " + i,
+      author: "Other",
+      filename: "other-" + i + ".pdf",
+      cid: "zDvOther" + i,
+      size: 3000 + i,
+      addedAt: 100 + i,
+    })
+  }
+
+  const msg = c.catalogPointer("zDvPriorityCat", works, {
+    ownCids: { zDvOwn3: true, zDvOwn4: true },
+    keptCids: ["zDvKept2", "zDvKept3", "zDvKept4"],
+  })
+  // Format remains backward compatible: pure ASCII, kind:"shelf", cid, works, no private flags.
+  assert.match(msg, /^[\x00-\x7e]*$/)
+  assert.ok(msg.length <= c.DELIVERY_BYTES_MAX)
+  assert.equal(msg.indexOf('"mine"'), -1)
+  assert.equal(msg.indexOf('"kept"'), -1)
+  const rawObj = JSON.parse(msg)
+  assert.equal(rawObj.kind, "shelf")
+  assert.equal(rawObj.cid, "zDvPriorityCat")
+  assert.equal(rawObj.works.length, c.DELIVERY_WORKS_MAX)
+
+  const ann = c.readAnnouncement(msg)
+  assert.equal(ann.cid, "zDvPriorityCat")
+  assert.equal(ann.works.length, 50)
+  const ids = new Set(ann.works.map((w) => w.id))
+  for (let i = 0; i < 5; i++) {
+    assert.ok(ids.has("own" + i), "own work " + i + " must be included")
+    assert.ok(ids.has("kept" + i), "kept work " + i + " must be included")
+  }
+  // Remaining 40 slots go to the newest 40 others (other40..other79), not oldest others.
+  assert.ok(ids.has("other79"))
+  assert.ok(ids.has("other40"))
+  assert.ok(!ids.has("other39"))
+  assert.ok(!ids.has("other0"))
+
+  // When own + kept exceed 50, own works win over kept works, and newest within each tier win.
+  const manyOwnAndKept = []
+  for (let i = 0; i < 40; i++) {
+    manyOwnAndKept.push({
+      id: "o" + i, title: "Own " + i, author: "Me", filename: "o" + i + ".pdf",
+      cid: "zDvO" + i, size: 100, addedAt: i + 1, mine: true,
+    })
+  }
+  for (let i = 0; i < 25; i++) {
+    manyOwnAndKept.push({
+      id: "k" + i, title: "Kept " + i, author: "Fr", filename: "k" + i + ".pdf",
+      cid: "zDvK" + i, size: 100, addedAt: 100 + i, kept: true,
+    })
+  }
+  for (let i = 0; i < 20; i++) {
+    manyOwnAndKept.push({
+      id: "x" + i, title: "Other " + i, author: "Ot", filename: "x" + i + ".pdf",
+      cid: "zDvX" + i, size: 100, addedAt: 500 + i,
+    })
+  }
+  const msg2 = c.catalogPointer("zDvOwnKeptCap", manyOwnAndKept)
+  const ann2 = c.readAnnouncement(msg2)
+  assert.equal(ann2.works.length, 50)
+  const ids2 = new Set(ann2.works.map((w) => w.id))
+  for (let i = 0; i < 40; i++) assert.ok(ids2.has("o" + i), "all 40 own works included")
+  for (let i = 15; i < 25; i++) assert.ok(ids2.has("k" + i), "10 newest kept works included")
+  assert.ok(!ids2.has("k14"), "older kept work dropped once 50 cap hit")
+  assert.ok(!ids2.has("x19"), "other works dropped when own+kept fill all 50 slots")
+
+  // Byte-size cap (32 KiB): own work with early addedAt still beats huge newer others.
+  const heavy = [{
+    id: "tinyown", title: "My Precious Book", author: "Me", filename: "mine.txt",
+    cid: "zDvTinyOwn", size: 42, addedAt: 1, mine: true,
+  }]
+  for (let i = 0; i < 150; i++) {
+    heavy.push({
+      id: "big" + i,
+      title: ("Long Title " + i + " " + "A".repeat(80)).slice(0, 80),
+      author: ("Long Author " + i + " " + "B".repeat(80)).slice(0, 80),
+      filename: "very-long-book-filename-" + i + "-" + "c".repeat(120) + ".pdf",
+      cid: "zDvHeavyCid" + i + "x".repeat(60),
+      size: 999999,
+      addedAt: 1000 + i,
+    })
+  }
+  const msg3 = c.catalogPointer("zDvByteCap", heavy)
+  assert.ok(msg3.length <= c.DELIVERY_BYTES_MAX)
+  const ann3 = c.readAnnouncement(msg3)
+  assert.ok(ann3.works.some((w) => w.id === "tinyown"), "own book kept under 32 KiB cap")
+
+  // eventPayload recognizes Delivery messageError plain objects.
+  const errObj = { messageHash: "0xabc", kind: "NotPropagated", error: "not propagated" }
+  same(c.eventPayload(errObj), errObj)
+})

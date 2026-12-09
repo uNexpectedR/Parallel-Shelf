@@ -122,6 +122,25 @@ Item {
     property var seenMessages: ({})
     property var seenMessageOrder: []
     property string unannounced: ""
+    property string lastAnnounceCid: ""
+    property string lastAnnounceHash: ""
+    property int announceBackoffStep: 0
+    property int announceGen: 0
+    property var announceBackoffMs: [5000, 30000, 120000, 600000]
+    property int periodicAnnounceMs: 900000
+    property bool announcePending: false
+    readonly property bool hasOwnWorks: {
+        var list = lib.works || []
+        var owned = lib.shelfOwned || {}
+        var i
+        for (i = 0; i < list.length; i++) {
+            var w = list[i]
+            if (!w) continue
+            if (w.mine || (w.cid && owned[w.cid]) || lib.isMine(w))
+                return true
+        }
+        return false
+    }
 
     property var queue: []
     property var job: null
@@ -304,6 +323,14 @@ Item {
     Timer { id: deliveryRetry; interval: 1500; onTriggered: lib.startDelivery() }
     Timer { id: deliveryProbe; interval: 1500; repeat: true; onTriggered: lib.probeDelivery() }
     Timer { id: historyFallback; interval: lib.historyFallbackMs; repeat: false; onTriggered: lib.onHistoryFallback() }
+    Timer { id: announceRetry; repeat: false; onTriggered: lib.retryAnnounce() }
+    Timer {
+        id: periodicAnnounce
+        interval: Math.max(100, lib.periodicAnnounceMs)
+        repeat: true
+        running: lib.deliveryState === "running" && lib.hasOwnWorks
+        onTriggered: lib.reannounceOwn()
+    }
     Timer { id: catalogChunkWatch; interval: lib.catalogChunkTimeoutMs; repeat: false; onTriggered: lib.catalogChunkTimedOut() }
     Timer { id: catalogWatch; interval: lib.catalogTimeoutMs; repeat: false; onTriggered: lib.catalogStepTimedOut() }
     Timer { id: shareWatch; interval: lib.shareTimeoutMs; repeat: false; onTriggered: lib.shareTimedOut() }
@@ -799,6 +826,11 @@ Item {
         saved.holds = ""
         saved.kept = ""
         saved.epoch = shelfEpoch
+        announceRetry.stop()
+        lastAnnounceCid = ""
+        lastAnnounceHash = ""
+        announceBackoffStep = 0
+        announcePending = false
     }
 
     function readKeptList() {
@@ -1347,8 +1379,9 @@ Item {
             err = part(data, 2)
         } else {
             var p = Catalog.eventPayload(data)
+            if (!p && data && typeof data === "object") p = data
             if (p) {
-                hash = p.messageHash ? String(p.messageHash) : ""
+                hash = p.messageHash ? String(p.messageHash) : (p.hash ? String(p.hash) : "")
                 kind = p.kind ? String(p.kind) : ""
                 err = p.error ? String(p.error) : ""
             }
@@ -1358,6 +1391,12 @@ Item {
             + (err ? (" error=" + err) : "")
         lastDeliveryError = line
         log(line)
+        if (hash && lastAnnounceHash && hash === lastAnnounceHash
+                && (lastAnnounceCid || hasOwnWorks)) {
+            if (lastAnnounceCid) unannounced = lastAnnounceCid
+            announcePending = true
+            scheduleAnnounceRetry()
+        }
     }
 
     function onDeliveryStarted() {
@@ -1384,7 +1423,8 @@ Item {
             deliveryState = "running"
             storePeer = 0
             historyFallback.restart()
-            announce()
+            if (unannounced) announce(true)
+            else if (hasOwnWorks) reannounceOwn()
         })
     }
 
@@ -1484,13 +1524,89 @@ Item {
         }, 20000)
     }
 
-    function announce() {
-        if (!unannounced || deliveryState !== "running") return
-        var cid = unannounced
-        var payload = Catalog.catalogPointer(cid, works)
+    function extractMessageHash(value) {
+        if (value === null || value === undefined) return ""
+        var v = value
+        if (typeof v === "string") {
+            var unwrapped = Catalog.unwrapJson(v)
+            if (unwrapped !== null && unwrapped !== undefined) v = unwrapped
+        }
+        if (typeof v === "string")
+            return Catalog.cleanText(v, 200)
+        if (v && typeof v === "object") {
+            var h = v.messageHash || v.hash || v.id || ""
+            return Catalog.cleanText(h, 200)
+        }
+        return ""
+    }
+
+    function announcePriority() {
+        var ownMap = {}
+        var keptMap = {}
+        var list = works || []
+        var i
+        for (i = 0; i < list.length; i++) {
+            var w = list[i]
+            var cid = w && Catalog.cleanText(w.cid, 200)
+            if (!cid) continue
+            if (isMine(w)) ownMap[cid] = true
+            else if (isKept(w)) keptMap[cid] = true
+        }
+        return { ownCids: ownMap, keptCids: keptMap }
+    }
+
+    function scheduleAnnounceRetry() {
+        if (deliveryState !== "running") return
+        var steps = (announceBackoffMs && announceBackoffMs.length)
+            ? announceBackoffMs : [5000, 30000, 120000, 600000]
+        var idx = Math.min(Math.max(0, announceBackoffStep), steps.length - 1)
+        var delay = Math.max(10, Number(steps[idx]) || 5000)
+        announceBackoffStep = Math.min(announceBackoffStep + 1, steps.length - 1)
+        announceRetry.interval = delay
+        announceRetry.restart()
+    }
+
+    function retryAnnounce() {
+        if (deliveryState !== "running") return
+        if (!unannounced && lastAnnounceCid) unannounced = lastAnnounceCid
+        announcePending = true
+        announce(false)
+    }
+
+    function reannounceOwn() {
+        if (deliveryState !== "running" || !hasOwnWorks) return
+        if (!unannounced) {
+            var cid = lastAnnounceCid || Catalog.cleanText(saved.catalog, 200)
+            if (cid) unannounced = cid
+        }
+        announcePending = true
+        announce(true)
+    }
+
+    function announce(resetBackoff) {
+        if (deliveryState !== "running") return
+        var cid = unannounced || (announcePending ? (lastAnnounceCid || Catalog.cleanText(saved.catalog, 200)) : "")
+        if (!cid && !(announcePending && hasOwnWorks)) return
+        if (resetBackoff) {
+            announceBackoffStep = 0
+            announceRetry.stop()
+        }
+        var gen = ++announceGen
+        lastAnnounceCid = cid
+        var payload = Catalog.catalogPointer(cid, works, announcePriority())
         call("delivery_module", "send", [lib.catalogTopic, payload], function (sent) {
-            if (!sent.ok) log("announce: " + sent.error)
-            else if (unannounced === cid) unannounced = ""
+            if (gen !== announceGen) return
+            if (!sent.ok) {
+                log("announce: " + sent.error)
+                if (!unannounced && cid) unannounced = cid
+                announcePending = true
+                scheduleAnnounceRetry()
+                return
+            }
+            var hash = extractMessageHash(sent.value)
+            if (hash) lastAnnounceHash = hash
+            if (unannounced === cid) unannounced = ""
+            announcePending = false
         }, Math.max(200, Math.min(15000, lib.shareTimeoutMs)))
     }
 
@@ -4668,8 +4784,12 @@ Item {
         rememberFetchedCatalog(cid)
         largestCatalog = Math.max(largestCatalog, catalogCount)
         saved.catalog = cid
+        announceRetry.stop()
+        announceBackoffStep = 0
+        lastAnnounceCid = cid
         unannounced = cid
-        announce()
+        announcePending = true
+        announce(true)
         if (sharing) {
             var title = draft.title
             endShare()

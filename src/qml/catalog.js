@@ -799,35 +799,78 @@ function publicWork(w) {
     return item
 }
 
+function cidSetOf(spec) {
+    var set = {}
+    if (!spec) return set
+    if (Array.isArray(spec)) {
+        var i
+        for (i = 0; i < spec.length; i++) {
+            var c = cleanText(spec[i], 200)
+            if (c) set[c] = true
+        }
+        return set
+    }
+    if (typeof spec === "object") {
+        var k
+        for (k in spec) {
+            if (Object.prototype.hasOwnProperty.call(spec, k) && spec[k]) {
+                var clean = cleanText(k, 200)
+                if (clean) set[clean] = true
+            }
+        }
+    }
+    return set
+}
+
 // Builds a Delivery message announcing the catalog CID and (optionally) a
-// capped set of the most recent works inline. Keeps kind:"shelf" and cid at
-// the top level so 0.1.x installs still parse it; 0.2.0 fills the shelf even
-// when the catalog CID cannot be fetched from Storage.
+// capped set of works inline. Keeps kind:"shelf" and cid at the top level so
+// 0.1.x installs still parse it; 0.2.0 fills the shelf even when the catalog
+// CID cannot be fetched from Storage.
 // Delivery max message size is 150 KiB on logos.dev / logos.test; we cap at
 // DELIVERY_WORKS_MAX entries and DELIVERY_BYTES_MAX bytes (32 KiB) for margin.
-function catalogPointer(cid, works) {
+// Priority order within the cap: own shared works first, F9 kept works second,
+// then others (newest-first within each tier).
+function catalogPointer(cid, works, priority) {
     cid = cleanText(cid, 200)
     if (!works || !works.length) {
         return JSON.stringify({ kind: "shelf", cid: cid })
     }
-    var ordered = byAddTime(uniqueCid(works))
+    var ownSet = cidSetOf(priority && priority.ownCids)
+    var keptSet = cidSetOf(priority && priority.keptCids)
+    var deduped = uniqueCid(works)
+    var own = []
+    var kept = []
+    var other = []
+    var i
+    for (i = 0; i < deduped.length; i++) {
+        var w = deduped[i]
+        if (!w) continue
+        var wcid = cleanText(w.cid, 200)
+        if (w.mine === true || (wcid && ownSet[wcid])) own.push(w)
+        else if (w.kept === true || (wcid && keptSet[wcid])) kept.push(w)
+        else other.push(w)
+    }
+    var tiers = [byAddTime(own), byAddTime(kept), byAddTime(other)]
     var picked = []
     var base = escapeAscii(JSON.stringify({ kind: "shelf", cid: cid, works: [] }))
     var used = base.length
-    var i
-    for (i = ordered.length - 1; i >= 0 && picked.length < DELIVERY_WORKS_MAX; i--) {
-        var entry = publicWork(ordered[i])
-        if (!entry) continue
-        var encoded = escapeAscii(JSON.stringify(entry))
-        var addLen = encoded.length + (picked.length > 0 ? 1 : 0)
-        if (used + addLen > DELIVERY_BYTES_MAX) break
-        picked.push(entry)
-        used += addLen
+    var t
+    for (t = 0; t < tiers.length && picked.length < DELIVERY_WORKS_MAX; t++) {
+        var list = tiers[t]
+        for (i = list.length - 1; i >= 0 && picked.length < DELIVERY_WORKS_MAX; i--) {
+            var entry = publicWork(list[i])
+            if (!entry) continue
+            var encoded = escapeAscii(JSON.stringify(entry))
+            var addLen = encoded.length + (picked.length > 0 ? 1 : 0)
+            if (used + addLen > DELIVERY_BYTES_MAX) continue
+            picked.push(entry)
+            used += addLen
+        }
     }
-    picked.reverse()
     if (!picked.length) {
         return JSON.stringify({ kind: "shelf", cid: cid })
     }
+    picked = byAddTime(picked)
     return escapeAscii(JSON.stringify({ kind: "shelf", cid: cid, works: picked }))
 }
 
@@ -952,7 +995,8 @@ function eventPayload(data) {
     if (typeof data === "string") return unwrapJson(data)
     if (typeof data === "object") {
         if (data.chunk || data.sessionId || data.manifest
-                || data.success !== undefined || data.cid || data.bytes !== undefined)
+                || data.success !== undefined || data.cid || data.bytes !== undefined
+                || data.messageHash !== undefined || data.error !== undefined)
             return data
         if (data.length !== undefined && data.length > 0) {
             var first = data[0]

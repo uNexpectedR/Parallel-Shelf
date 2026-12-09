@@ -112,6 +112,11 @@ Item {
 
     signal moduleEventReceived(string moduleName, string eventName, var data)
 
+    Component.onDestruction: {
+        if (network && typeof network.unsubscribe === "function")
+            network.unsubscribe(fake)
+    }
+
     property var listening: ({})
     property var pending: []
     property bool storageCreated: false
@@ -881,8 +886,8 @@ Item {
         }
         if (method === "send") {
             if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
-            network.send(fake, args[0], args[1])
-            return ok()
+            var msgHash = network.send(fake, args[0], args[1])
+            return ok(msgHash || "")
         }
         if (method === "storeQuery") {
             if (wrong(method, args, ["string", "string", "number"])) return failed("bad arguments")

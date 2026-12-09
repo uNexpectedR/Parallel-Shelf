@@ -126,7 +126,12 @@ Item {
     property string jobBytes: ""
     property int jobWant: 0
     property int jobSeen: 0
+    property int jobDiskBytes: 0
+    property bool jobPollInFlight: false
     property int jobProgressBytes: 0
+    property int fetchPollIntervalMs: 2000
+    property int fetchStallMs: 90000
+    property var activeDestFetches: ({})
     property int fileProgressBytes: 0
     property int storageStartPolls: 0
     property bool ignoreStandardPaths: false
@@ -300,8 +305,8 @@ Item {
     Timer { id: shareWatch; interval: lib.shareTimeoutMs; repeat: false; onTriggered: lib.shareTimedOut() }
     Timer { id: sharePullWatch; interval: 15000; repeat: false; onTriggered: lib.sharePullTimedOut() }
     Timer { id: stopRemoveWatch; interval: Math.max(50, lib.stopRemoveTimeoutMs); repeat: false; onTriggered: lib.onStopRemoveTimeout() }
-    Timer { id: jobWatch; interval: 60000; onTriggered: lib.jobTimedOut() }
-    Timer { id: jobPoll; interval: 400; repeat: true; onTriggered: lib.pollJob() }
+    Timer { id: jobWatch; interval: Math.max(50, lib.fetchStallMs); onTriggered: lib.jobTimedOut() }
+    Timer { id: jobPoll; interval: Math.max(20, lib.fetchPollIntervalMs); repeat: true; onTriggered: lib.pollJob() }
     Timer { id: jobGrace; interval: 800; onTriggered: lib.jobStreamClosed() }
     Timer { id: bgRetry; interval: 20000; repeat: true; onTriggered: lib.runBgRetry() }
     Timer { id: republish; onTriggered: if (lib.works.length > lib.largestCatalog) lib.publishCatalog() }
@@ -398,7 +403,7 @@ Item {
         var s = String(why || "")
         if (!s)
             return Catalog.OFFLINE_BOOK
-        if (s === Catalog.OFFLINE_BOOK || s === Catalog.CHOOSE_AGAIN)
+        if (s === Catalog.OFFLINE_BOOK || s === Catalog.STALLED_BOOK || s === Catalog.CHOOSE_AGAIN)
             return s
         var low = s.toLowerCase()
         if (s.indexOf("no writable dest") >= 0 || s.indexOf("fetchDest") >= 0
@@ -971,10 +976,11 @@ Item {
     function destPdfReady(n) {
         n = Number(n) || 0
         if (n < 1000) return false
-        if (!job || job.kind !== "file" || !job.path) return false
-        if (!(job.work && Catalog.extensionOf(job.work.filename) === "pdf"))
+        if (!job || (job.kind !== "file" && !job.wantOpen) || !job.path) return false
+        var w = job.openWork || job.work
+        if (!(w && Catalog.extensionOf(w.filename) === "pdf"))
             return false
-        var want = jobWant || (job.work.size > 0 ? job.work.size : 0)
+        var want = jobWant || (w.size > 0 ? w.size : 0)
         if (want > 0) return n >= want
         return n > 1000
     }
@@ -982,26 +988,41 @@ Item {
     function destEpubReady(n) {
         n = Number(n) || 0
         if (n < 22) return false
-        if (!job || job.kind !== "file" || !job.path) return false
-        if (!(job.work && Catalog.isEpub(job.work.filename)))
+        if (!job || (job.kind !== "file" && !job.wantOpen) || !job.path) return false
+        var w = job.openWork || job.work
+        if (!(w && Catalog.isEpub(w.filename)))
             return false
-        var want = jobWant || (job.work.size > 0 ? job.work.size : 0)
+        var want = jobWant || (w.size > 0 ? w.size : 0)
         if (want > 0) return n >= want
         return n >= 22
     }
 
     function fetchedEnough() {
-        if (destPdfReady(jobSeen) || destEpubReady(jobSeen)) return true
+        if (destPdfReady(jobDiskBytes) || destEpubReady(jobDiskBytes)) return true
         if (!job || !jobBytes.length) return false
         if (job.kind === "catalog") return false
-        if (job.kind === "file" && job.work && Catalog.extensionOf(job.work.filename) === "pdf"
+        var w = job.openWork || job.work
+        if ((job.kind === "file" || job.wantOpen) && w && Catalog.extensionOf(w.filename) === "pdf"
                 && !Catalog.isPdf(jobBytes))
             return false
-        if (job.kind === "file" && job.work && Catalog.isEpub(job.work.filename)
+        if ((job.kind === "file" || job.wantOpen) && w && Catalog.isEpub(w.filename)
                 && !Catalog.isEpubBytes(jobBytes))
             return false
         if (!job.streamDone && jobWant > 0 && jobBytes.length < jobWant) return false
         return true
+    }
+
+    function liveSizeOf(path, done) {
+        if (typeof done !== "function") return
+        if (files && typeof files.liveFileSize === "function") {
+            files.liveFileSize(path, done)
+            return
+        }
+        if (files && typeof files.stat === "function") {
+            files.stat(path, done)
+            return
+        }
+        done(-1)
     }
 
     function onDownloadDone(p) {
@@ -1019,10 +1040,11 @@ Item {
                 return
             }
             job.streamDone = true
-            if (job.path && files && typeof files.probe === "function") {
+            if (job.path) {
                 var started = job
-                files.probe(started.path, function (n) {
+                liveSizeOf(started.path, function (n) {
                     if (job !== started) return
+                    if (n > jobDiskBytes) jobDiskBytes = n
                     finishJob(n > 0, n > 0 ? "" : Catalog.OFFLINE_BOOK)
                 })
                 return
@@ -1928,6 +1950,49 @@ Item {
             done("")
     }
 
+    function findInFlightJob(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return null
+        if (job && job.kind !== "catalog" && job.cid === cid)
+            return job
+        var i
+        for (i = 0; i < queue.length; i++) {
+            if (queue[i] && queue[i].kind !== "catalog" && queue[i].cid === cid)
+                return queue[i]
+        }
+        return null
+    }
+
+    function joinOpenJob(existing, work) {
+        if (!existing || !work) return
+        existing.wantOpen = true
+        existing.openWork = work
+        if (!existing.work) existing.work = work
+        openingWork = work
+        holdLoading = false
+        openWatch.stop()
+        fetchProgress = Math.max(fetchProgress, existing.progress || 0)
+        log("fetch join in-flight cid=" + existing.cid)
+    }
+
+    function joinSaveJob(existing, work, dest) {
+        if (!existing || !work || !dest) return
+        existing.wantSave = true
+        if (!existing.saveWaiters) existing.saveWaiters = []
+        var i
+        var seen = false
+        for (i = 0; i < existing.saveWaiters.length; i++) {
+            if (existing.saveWaiters[i].dest === dest) {
+                seen = true
+                break
+            }
+        }
+        if (!seen)
+            existing.saveWaiters.push({ work: work, dest: dest })
+        saveProgress = Math.max(saveProgress, existing.progress || fetchProgress || 0)
+        log("save join in-flight cid=" + existing.cid)
+    }
+
     function dropJob() {
         if (job && job.kind === "catalog" && job.cid && !job.inlineApplied) {
             var cid = job.cid
@@ -1951,6 +2016,8 @@ Item {
         jobBytes = ""
         jobWant = 0
         jobSeen = 0
+        jobDiskBytes = 0
+        jobPollInFlight = false
         jobProgressBytes = 0
     }
 
@@ -1959,19 +2026,64 @@ Item {
             fetchFromChain(work, "open", "")
             return
         }
+        var cid = work ? Catalog.cleanText(work.cid, 200) : ""
+        if (cid) {
+            var existing = findInFlightJob(cid)
+            if (existing) {
+                joinOpenJob(existing, work)
+                return
+            }
+            var pending = activeDestFetches[cid]
+            if (pending) {
+                pending.work = work
+                pending.wantOpen = true
+                openingWork = work
+                holdLoading = false
+                openWatch.stop()
+                return
+            }
+            activeDestFetches[cid] = { work: work, wantOpen: true, saveWaiters: [] }
+        }
         destFor(work, function (dest) {
-            if (!openingWork || openingWork.cid !== work.cid) return
+            var entry = cid ? activeDestFetches[cid] : null
+            if (cid && activeDestFetches[cid] === entry)
+                delete activeDestFetches[cid]
+            var targetWork = (entry && entry.work) ? entry.work : work
+            var waiters = (entry && entry.saveWaiters) ? entry.saveWaiters : []
+            var stillOpening = !!(openingWork && targetWork && openingWork.cid === targetWork.cid)
+            if (!stillOpening && !waiters.length) return
+            var nowRunning = cid ? findInFlightJob(cid) : null
+            if (nowRunning) {
+                if (stillOpening) joinOpenJob(nowRunning, targetWork)
+                var wi
+                for (wi = 0; wi < waiters.length; wi++)
+                    joinSaveJob(nowRunning, waiters[wi].work, waiters[wi].dest)
+                return
+            }
             if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)) {
-                log("open dest cid=" + work.cid + " path=" + dest)
-                fetchFromStorage(work, dest)
+                log("open dest cid=" + targetWork.cid + " path=" + dest)
+                if (stillOpening) {
+                    fetchFromStorage(targetWork, dest, waiters)
+                } else if (waiters.length) {
+                    saveAfter = { work: waiters[0].work, dest: waiters[0].dest, stage: dest }
+                    queueSaveFetch(waiters[0].work, dest, waiters)
+                }
                 return
             }
-            if (Catalog.validChainCid(work.chain)) {
-                fetchFromChain(work, "open", "")
+            if (waiters.length) {
+                saveBusy = false
+                saveProgress = 0
+                var si
+                for (si = 0; si < waiters.length; si++)
+                    saveFailed(waiters[si].work, "Could not write the file.")
+            }
+            if (!stillOpening) return
+            if (Catalog.validChainCid(targetWork.chain)) {
+                fetchFromChain(targetWork, "open", "")
                 return
             }
-            if (!isMine(work)) scheduleRetryWork(work)
-            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
+            if (!isMine(targetWork)) scheduleRetryWork(targetWork)
+            fetchFailed(targetWork, isMine(targetWork) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
         })
     }
 
@@ -1980,14 +2092,30 @@ Item {
         lastFetchFrom = ""
         chainReadGen++
         chainFallbackWatch.stop()
+        if (!work || !work.cid) {
+            holdLoading = false
+            openingWork = work
+            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
+            return
+        }
+        var inflight = findInFlightJob(work.cid)
+        if (inflight) {
+            joinOpenJob(inflight, work)
+            return
+        }
+        var pendingDest = activeDestFetches[Catalog.cleanText(work.cid, 200)]
+        if (pendingDest) {
+            pendingDest.work = work
+            pendingDest.wantOpen = true
+            openingWork = work
+            holdLoading = false
+            openWatch.stop()
+            return
+        }
         holdLoading = true
         openingWork = work
         openWatch.restart()
         fetchProgress = 0
-        if (!work || !work.cid) {
-            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
-            return
-        }
         var cached = isMine(work) ? viewBytes(work) : ""
         if (cached) {
             lastFetchFrom = "lastShare"
@@ -2437,6 +2565,18 @@ Item {
                     fail(isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
                     return
                 }
+                var cid = Catalog.cleanText(work.cid, 200)
+                var existing = findInFlightJob(cid)
+                if (existing) {
+                    joinSaveJob(existing, work, dest)
+                    return
+                }
+                var pending = activeDestFetches[cid]
+                if (pending) {
+                    if (!pending.saveWaiters) pending.saveWaiters = []
+                    pending.saveWaiters.push({ work: work, dest: dest })
+                    return
+                }
                 if (storageState !== "running") {
                     if (Catalog.validChainCid(work.chain)) {
                         fetchFromChain(work, "save", dest)
@@ -2448,6 +2588,11 @@ Item {
                     return
                 }
                 destFor(work, function (stagePath) {
+                    var nowRunning = findInFlightJob(cid)
+                    if (nowRunning) {
+                        joinSaveJob(nowRunning, work, dest)
+                        return
+                    }
                     if (!stagePath || stagePath.charAt(0) !== "/" || Catalog.isGlobalTmp(stagePath)) {
                         fail("Could not write the file.")
                         return
@@ -2456,7 +2601,7 @@ Item {
                         try { files.ensureDir(stagePath, function () {}) } catch (e) {}
                     }
                     saveAfter = { work: work, dest: dest, stage: stagePath }
-                    queueSaveFetch(work, stagePath)
+                    queueSaveFetch(work, stagePath, [{ work: work, dest: dest }])
                 })
             }
             function fromDest() {
@@ -2484,6 +2629,11 @@ Item {
                 files.caller("parallel_shelf_core", "readSource", [work.cid], function (r) {
                     copyPath(Catalog.pathOf(r && r.value), fromDest)
                 })
+            }
+            var saveCid = work ? Catalog.cleanText(work.cid, 200) : ""
+            if (saveCid && (findInFlightJob(saveCid) || activeDestFetches[saveCid])) {
+                fromStorage()
+                return
             }
             if ((isMine(work) || Catalog.validChainCid(work.chain))
                     && files && typeof files.caller === "function") {
@@ -2539,7 +2689,7 @@ Item {
         }
     }
 
-    function fetchFromStorage(work, dest) {
+    function fetchFromStorage(work, dest, saveWaiters) {
         if (!dest || dest.charAt(0) !== "/" || Catalog.isGlobalTmp(dest)) {
             openHoldOrFail(work)
             return
@@ -2566,7 +2716,7 @@ Item {
                 }
                 if (!(n > 1000))
                     log("open dest missing cid=" + work.cid + " n=" + n)
-                queueMusterFetch(work, dest)
+                queueMusterFetch(work, dest, saveWaiters)
             })
             return
         }
@@ -2574,17 +2724,31 @@ Item {
             openFromDest(work, dest)
             return
         }
-        queueMusterFetch(work, dest)
+        queueMusterFetch(work, dest, saveWaiters)
     }
 
-    function queueMusterFetch(work, dest) {
+    function queueMusterFetch(work, dest, saveWaiters) {
         holdLoading = false
         openWatch.stop()
+        var existing = findInFlightJob(work.cid)
+        if (existing) {
+            joinOpenJob(existing, work)
+            var wi
+            for (wi = 0; wi < (saveWaiters || []).length; wi++)
+                joinSaveJob(existing, saveWaiters[wi].work, saveWaiters[wi].dest)
+            return
+        }
         var isText = Catalog.isText(work.filename)
+        var waiters = (saveWaiters || []).slice(0)
         var wanted = {
             cid: work.cid, kind: isText ? "text" : "file", work: work, path: dest,
             local: false,
-            limit: isText ? Catalog.TEXT_BYTES_MAX : Catalog.FILE_BYTES_MAX
+            limit: isText ? Catalog.TEXT_BYTES_MAX : Catalog.FILE_BYTES_MAX,
+            wantOpen: true,
+            openWork: work,
+            wantSave: waiters.length > 0,
+            saveWaiters: waiters,
+            progress: 0
         }
         queue = [wanted].concat(queue)
         if (storageState !== "running" && work && Catalog.validChainCid(work.chain)) {
@@ -2594,22 +2758,47 @@ Item {
         next()
     }
 
-    function queueSaveFetch(work, dest) {
+    function queueSaveFetch(work, dest, saveWaiters) {
+        var waiters = (saveWaiters && saveWaiters.length)
+            ? saveWaiters.slice(0)
+            : ((saveAfter && saveAfter.dest) ? [{ work: work, dest: saveAfter.dest }] : [])
+        var existing = findInFlightJob(work.cid)
+        if (existing) {
+            var wi
+            for (wi = 0; wi < waiters.length; wi++)
+                joinSaveJob(existing, waiters[wi].work, waiters[wi].dest)
+            return
+        }
         var wanted = {
             cid: work.cid, kind: "save", work: work, path: dest,
             local: false,
-            limit: Catalog.FILE_BYTES_MAX
+            limit: Catalog.FILE_BYTES_MAX,
+            wantOpen: false,
+            openWork: null,
+            wantSave: true,
+            saveWaiters: waiters,
+            progress: 0
         }
         queue = [wanted].concat(queue)
         next()
     }
 
     function queueFetch(work, path) {
+        var existing = findInFlightJob(work.cid)
+        if (existing) {
+            joinOpenJob(existing, work)
+            return
+        }
         var isText = Catalog.isText(work.filename)
         var wanted = {
             cid: work.cid, kind: isText ? "text" : "file", work: work, path: path,
             local: false,
-            limit: isText ? Catalog.TEXT_BYTES_MAX : Catalog.FILE_BYTES_MAX
+            limit: isText ? Catalog.TEXT_BYTES_MAX : Catalog.FILE_BYTES_MAX,
+            wantOpen: true,
+            openWork: work,
+            wantSave: false,
+            saveWaiters: [],
+            progress: 0
         }
         queue = [wanted].concat(queue)
         next()
@@ -2630,12 +2819,14 @@ Item {
             finishJob(true, "")
             return
         }
-        if (!started.path || !files || typeof files.stat !== "function") {
+        if (!started.path) {
             notYet()
             return
         }
-        files.stat(started.path, function (n) {
+        liveSizeOf(started.path, function (n) {
             if (job !== started) return
+            if (n > jobDiskBytes) jobDiskBytes = n
+            if (n > jobSeen) jobSeen = n
             var want = jobWant || (started.work && started.work.size > 0 ? started.work.size : 0)
             if (n > 0 && (started.streamDone || want <= 0 || n >= want)) {
                 if (destPdfReady(n) || destEpubReady(n)) {
@@ -2680,8 +2871,11 @@ Item {
         jobBytes = ""
         jobWant = (started.work && started.work.size > 0) ? started.work.size : 0
         jobSeen = 0
+        jobDiskBytes = 0
+        jobPollInFlight = false
         jobProgressBytes = 0
-        fetchProgress = 0
+        if (started.wantOpen || started.kind === "file" || started.kind === "text")
+            fetchProgress = 0
         started.asked = false
         if (started.local === undefined)
             started.local = started.kind === "file" || started.kind === "text"
@@ -2695,8 +2889,12 @@ Item {
         } else {
             chainFallbackWatch.stop()
         }
-        if (started.path) jobPoll.start()
-        else jobPoll.stop()
+        if (started.path) {
+            jobPoll.interval = Math.max(20, lib.fetchPollIntervalMs)
+            jobPoll.restart()
+        } else {
+            jobPoll.stop()
+        }
         log("fetch " + started.kind + " cid=" + started.cid
             + (started.path ? (" path=" + started.path) : "")
             + (started.kind === "catalog" ? " downloadChunks" : " downloadToUrl"))
@@ -2704,11 +2902,9 @@ Item {
     }
 
     function fileJobTimeout(started) {
-        var base = 60000
-        var want = jobWant || (started.work && started.work.size > 0 ? started.work.size : 0)
-        if (want > 0)
-            return Math.min(600000, Math.max(base, Math.floor(want / 40000) * 1000))
-        return base
+        if (started && started.kind === "catalog")
+            return 60000
+        return Math.max(50, lib.fetchStallMs)
     }
 
     function startDownload(started) {
@@ -2916,31 +3112,43 @@ Item {
     }
 
     function pollJob() {
-        if (!job || !job.path || !files || typeof files.stat !== "function") return
+        if (!job || !job.path || jobPollInFlight) return
         if (fetchedEnough()) {
             finishJob(true, "")
             return
         }
         var started = job
-        var want = jobWant
-        files.stat(started.path, function (n) {
+        jobPollInFlight = true
+        liveSizeOf(started.path, function (n) {
+            jobPollInFlight = false
             if (job !== started) return
-            if (n > jobSeen) {
-                jobSeen = n
+            n = Number(n) || 0
+            var want = jobWant || (started.work && started.work.size > 0 ? started.work.size : 0)
+            if (n > jobDiskBytes) {
+                jobDiskBytes = n
+                if (n > jobSeen) jobSeen = n
                 jobWatch.restart()
                 if (chainFallbackWatch.running) chainFallbackWatch.restart()
             }
             if (want > 0 && n > 0) {
                 var ratio = Math.min(1, n / want)
-                if (started.kind === "save") saveProgress = Math.max(saveProgress, ratio)
-                else if (started.kind === "add") chainFetchProgress = Math.max(chainFetchProgress, 0.15 + ratio * 0.75)
-                else fetchProgress = Math.max(fetchProgress, ratio)
+                started.progress = Math.max(started.progress || 0, ratio)
+                if (started.wantSave || started.kind === "save")
+                    saveProgress = Math.max(saveProgress, ratio)
+                if (started.kind === "add")
+                    chainFetchProgress = Math.max(chainFetchProgress, 0.15 + ratio * 0.75)
+                if (started.wantOpen || started.kind === "file" || started.kind === "text")
+                    fetchProgress = Math.max(fetchProgress, ratio)
+            }
+            if (want <= 0 && n > 0 && !started.pulled) {
+                pullPieces(started)
+                return
             }
             if (fetchedEnough()) {
                 finishJob(true, "")
                 return
             }
-            if (n > 0 && (want <= 0 || n >= want)) {
+            if (n > 0 && ((want > 0 && n >= want) || (want <= 0 && (started.streamDone || started.pulledDone)))) {
                 if (started.kind === "save" || started.kind === "add") {
                     finishJob(true, "")
                     return
@@ -2960,9 +3168,12 @@ Item {
             if (!fetchedEnough()) retryWithoutLocal(job)
             return
         }
-        jobWatch.restart()
-        if (chainFallbackWatch.running && (p.chunk || (Number(p.bytes) || 0) > 0))
-            chainFallbackWatch.restart()
+        var delta = Number(p.bytes) || 0
+        if (p.chunk || delta > 0) {
+            jobWatch.restart()
+            if (chainFallbackWatch.running)
+                chainFallbackWatch.restart()
+        }
         var size = 0
         if (p.chunk) {
             var piece = Catalog.b64decode(p.chunk)
@@ -2972,7 +3183,11 @@ Item {
             var dest = job.path ? job.path : ("memory:" + job.cid)
             if (files && typeof files.writePiece === "function" && piece.length)
                 files.writePiece(dest, at, piece, function () {})
-            if (jobWant > 0) fetchProgress = Math.min(1, size / jobWant)
+            if (jobWant > 0) {
+                var chunkPct = Math.min(1, size / jobWant)
+                job.progress = Math.max(job.progress || 0, chunkPct)
+                fetchProgress = Math.max(fetchProgress, chunkPct)
+            }
             if (size > jobSeen) jobSeen = size
             if (fetchedEnough()) {
                 finishJob(true, "")
@@ -2981,13 +3196,17 @@ Item {
         } else if (p.bytes || p.total) {
             size = p.total > 0 ? p.total : 0
             // storage_module_plugin.cpp:193-206 emits incremental delta bytes per event.
-            jobProgressBytes += (Number(p.bytes) || 0)
+            jobProgressBytes += delta
             if (size > 0 && jobProgressBytes > size) jobProgressBytes = size
             if (size > 0) {
                 var pct = Math.min(1, jobProgressBytes / size)
-                if (job.kind === "save") saveProgress = Math.max(saveProgress, pct)
-                else if (job.kind === "add") chainFetchProgress = Math.max(chainFetchProgress, 0.15 + pct * 0.75)
-                else fetchProgress = Math.max(fetchProgress, pct)
+                job.progress = Math.max(job.progress || 0, pct)
+                if (job.wantSave || job.kind === "save")
+                    saveProgress = Math.max(saveProgress, pct)
+                if (job.kind === "add")
+                    chainFetchProgress = Math.max(chainFetchProgress, 0.15 + pct * 0.75)
+                if (job.wantOpen || job.kind === "file" || job.kind === "text")
+                    fetchProgress = Math.max(fetchProgress, pct)
             }
             if (jobProgressBytes > jobSeen) jobSeen = jobProgressBytes
             if (p.total > jobWant) jobWant = p.total
@@ -3013,7 +3232,10 @@ Item {
                     size = found[i].size
             }
             if (size > 0) jobWant = size
+            started.pulledDone = true
             if (fetchedEnough()) finishJob(true, "")
+            else if (started.path && jobDiskBytes > 0 && (jobWant <= 0 || jobDiskBytes >= jobWant))
+                pollJob()
         })
     }
 
@@ -3033,10 +3255,36 @@ Item {
             finishJob(true, "")
             return
         }
-        if (started.path && files && typeof files.stat === "function") {
-            files.stat(started.path, function (n) {
+        var stallMsg = started.kind === "catalog"
+            ? (lastCallError || "The catalog could not be read.")
+            : Catalog.STALLED_BOOK
+        if (started.path) {
+            liveSizeOf(started.path, function (n) {
                 if (job !== started) return
-                if (n > 0 && (jobWant <= 0 || n >= jobWant)) {
+                n = Number(n) || 0
+                var want = jobWant || (started.work && started.work.size > 0 ? started.work.size : 0)
+                if (n > jobDiskBytes) {
+                    jobDiskBytes = n
+                    if (n > jobSeen) jobSeen = n
+                    if (n > 0 && want > 0 && n >= want) {
+                        if (started.kind === "save" || started.kind === "add") {
+                            finishJob(true, "")
+                            return
+                        }
+                        if (destPdfReady(n) || destEpubReady(n)) {
+                            finishJob(true, "")
+                            return
+                        }
+                        readDestIntoJob(started, n, function () {
+                            if (job !== started) return
+                            openHoldThenFinish(started, stallMsg)
+                        })
+                        return
+                    }
+                    jobWatch.restart()
+                    return
+                }
+                if (n > 0 && (want <= 0 || n >= want)) {
                     if (started.kind === "save" || started.kind === "add") {
                         finishJob(true, "")
                         return
@@ -3047,15 +3295,90 @@ Item {
                     }
                     readDestIntoJob(started, n, function () {
                         if (job !== started) return
-                        openHoldThenFinish(started, lastCallError || Catalog.OFFLINE_BOOK)
+                        openHoldThenFinish(started, stallMsg)
                     })
                     return
                 }
-                openHoldThenFinish(started, lastCallError || Catalog.OFFLINE_BOOK)
+                openHoldThenFinish(started, stallMsg)
             })
             return
         }
-        openHoldThenFinish(started, lastCallError || Catalog.OFFLINE_BOOK)
+        openHoldThenFinish(started, stallMsg)
+    }
+
+    function deliverJoinedSaves(done, ok, failWhy) {
+        var waiters = (done.saveWaiters || []).slice(0)
+        if (saveAfter && saveAfter.dest && done.work && saveAfter.work && saveAfter.work.id === done.work.id) {
+            var already = false
+            var j
+            for (j = 0; j < waiters.length; j++) {
+                if (waiters[j].dest === saveAfter.dest) { already = true; break }
+            }
+            if (!already)
+                waiters.push({ work: saveAfter.work, dest: saveAfter.dest })
+            saveAfter = null
+        }
+        if (!waiters.length) return false
+        if (!ok) {
+            saveBusy = false
+            saveProgress = 0
+            var fi
+            for (fi = 0; fi < waiters.length; fi++)
+                saveFailed(waiters[fi].work, failWhy)
+            return true
+        }
+        var remaining = waiters.length
+        function copyOne(w) {
+            if (w.dest && done.path && w.dest !== done.path
+                    && files && typeof files.copyFile === "function") {
+                files.copyFile(done.path, w.dest, function (copied) {
+                    remaining--
+                    if (remaining <= 0) saveBusy = false
+                    if (copied) {
+                        saveProgress = 1
+                        saveReady(w.work, w.dest)
+                    } else {
+                        saveProgress = 0
+                        saveFailed(w.work, "Could not write the file.")
+                    }
+                })
+                return
+            }
+            remaining--
+            if (remaining <= 0) saveBusy = false
+            saveProgress = 1
+            saveReady(w.work, w.dest || done.path)
+        }
+        var i
+        for (i = 0; i < waiters.length; i++)
+            copyOne(waiters[i])
+        return true
+    }
+
+    function openJoinedFromDisk(openWork, path) {
+        if (!openWork || !path) return
+        if (Catalog.isText(openWork.filename)) {
+            if (files && typeof files.readAll === "function") {
+                files.readAll(path, 0, function () {}, function (bytes) {
+                    if (bytes && bytes.length)
+                        textReady(openWork, Catalog.utf8decode(bytes))
+                    else
+                        fetchFailed(openWork, Catalog.OFFLINE_BOOK)
+                })
+            } else {
+                fetchFailed(openWork, Catalog.OFFLINE_BOOK)
+            }
+            return
+        }
+        if (Catalog.isEpub(openWork.filename)) {
+            openEpubFromDisk(openWork, path, "downloadToUrl")
+            return
+        }
+        if (Catalog.extensionOf(openWork.filename) === "pdf") {
+            openFromDest(openWork, path)
+            return
+        }
+        fileReady(openWork, path)
     }
 
     function finishJob(ok, why) {
@@ -3070,11 +3393,15 @@ Item {
         jobBytes = ""
         jobWant = 0
         jobSeen = 0
+        jobDiskBytes = 0
+        jobPollInFlight = false
         jobProgressBytes = 0
         jobWatch.stop()
         jobPoll.stop()
         jobGrace.stop()
         chainFallbackWatch.stop()
+
+        var openWork = done.openWork || done.work
 
         if (done.kind === "catalog") {
             var listed = ok ? Catalog.readCatalog(Catalog.utf8decode(bytes)) : null
@@ -3103,120 +3430,83 @@ Item {
             next()
             return
         } else if (done.kind === "save") {
-            var targetDest = (saveAfter && saveAfter.dest) ? saveAfter.dest : ""
-            saveAfter = null
+            var targetDest = (saveAfter && saveAfter.dest) ? saveAfter.dest
+                : ((done.saveWaiters && done.saveWaiters.length) ? done.saveWaiters[0].dest : "")
             if (ok) {
                 clearRetryWork(done.cid)
                 rememberDownloaded(done.cid)
-                if (targetDest && done.path && targetDest !== done.path
-                        && files && typeof files.copyFile === "function") {
-                    files.copyFile(done.path, targetDest, function (copied) {
-                        saveBusy = false
-                        if (copied) {
-                            saveProgress = 1
-                            saveReady(done.work, targetDest)
-                        } else {
-                            saveProgress = 0
-                            saveFailed(done.work, "Could not write the file.")
-                        }
-                        next()
-                    })
-                    return
-                }
-                saveBusy = false
-                saveProgress = 1
-                saveReady(done.work, targetDest || done.path)
+                deliverJoinedSaves(done, true, "")
+                if (done.wantOpen && openWork && done.path)
+                    openJoinedFromDisk(openWork, done.path)
             } else if (done.work && Catalog.validChainCid(done.work.chain)) {
+                saveAfter = null
                 fetchFromChain(done.work, "save", targetDest)
                 return
             } else {
-                saveBusy = false
-                saveProgress = 0
                 if (done.work && !isMine(done.work))
                     scheduleRetryWork(done.work)
                 var errMsg = (done.work && isMine(done.work))
                     ? Catalog.CHOOSE_AGAIN
                     : (Catalog.alreadyInitialized(why) ? Catalog.OFFLINE_BOOK : (readerWhy(why) || Catalog.OFFLINE_BOOK))
-                saveFailed(done.work, errMsg)
+                deliverJoinedSaves(done, false, errMsg)
+                if (done.wantOpen && openWork)
+                    fetchFailed(openWork, errMsg)
             }
-        } else if (ok && !bytes.length && done.path && done.work && Catalog.extensionOf(done.work.filename) === "pdf") {
+        } else if (ok && !bytes.length && done.path && openWork && Catalog.extensionOf(openWork.filename) === "pdf") {
             clearRetryWork(done.cid)
             rememberDownloaded(done.cid)
-            openFromDest(done.work, done.path)
+            deliverJoinedSaves(done, true, "")
+            openFromDest(openWork, done.path)
             next()
             return
-        } else if (ok && done.path && done.work && Catalog.isEpub(done.work.filename)) {
+        } else if (ok && done.path && openWork && Catalog.isEpub(openWork.filename)) {
             clearRetryWork(done.cid)
             rememberDownloaded(done.cid)
-            openEpubFromDisk(done.work, done.path, "downloadToUrl")
+            deliverJoinedSaves(done, true, "")
+            openEpubFromDisk(openWork, done.path, "downloadToUrl")
             return
         } else if (!ok) {
-            if (done.work && Catalog.validChainCid(done.work.chain)) {
-                var savedTarget = (saveAfter && saveAfter.work && saveAfter.work.id === done.work.id)
+            if (openWork && Catalog.validChainCid(openWork.chain)) {
+                var savedTarget = (saveAfter && saveAfter.work && saveAfter.work.id === openWork.id)
                     ? saveAfter.dest : ""
                 if (savedTarget) saveAfter = null
-                fetchFromChain(done.work, savedTarget ? "save" : "open", savedTarget)
+                fetchFromChain(openWork, savedTarget ? "save" : "open", savedTarget)
                 return
             }
-            var failWhy = (done.work && isMine(done.work))
+            var failWhy = (openWork && isMine(openWork))
                 ? Catalog.CHOOSE_AGAIN
                 : (Catalog.alreadyInitialized(why) ? Catalog.OFFLINE_BOOK : (readerWhy(why) || Catalog.OFFLINE_BOOK))
-            if (done.work && !isMine(done.work))
-                scheduleRetryWork(done.work)
-            if (saveAfter && saveAfter.work && done.work && saveAfter.work.id === done.work.id) {
-                saveAfter = null
-                saveBusy = false
-                saveProgress = 0
-                saveFailed(done.work, failWhy)
-            } else {
-                fetchFailed(done.work, failWhy)
-            }
-        } else if (saveAfter && saveAfter.work && done.work && saveAfter.work.id === done.work.id) {
-            var dest = saveAfter.dest
-            saveAfter = null
-            if (!bytes.length || (Catalog.extensionOf(done.work.filename) === "pdf" && !Catalog.isPdf(bytes))) {
-                saveBusy = false
-                saveProgress = 0
-                if (done.work && !isMine(done.work)) scheduleRetryWork(done.work)
-                saveFailed(done.work, Catalog.OFFLINE_BOOK)
-            } else if (done.path && files && typeof files.copyFile === "function") {
-                clearRetryWork(done.cid)
-                rememberDownloaded(done.cid)
-                files.copyFile(done.path, dest, function (copied) {
-                    saveBusy = false
-                    saveProgress = copied ? 1 : 0
-                    if (copied) saveReady(done.work, dest)
-                    else saveFailed(done.work, "Could not write the file.")
-                    next()
-                })
-                return
-            } else {
-                saveBusy = false
-                saveProgress = 0
-                saveFailed(done.work, "Could not write the file.")
-            }
+            if (openWork && !isMine(openWork))
+                scheduleRetryWork(openWork)
+            var hadSaves = deliverJoinedSaves(done, false, failWhy)
+            if (done.wantOpen || !hadSaves)
+                fetchFailed(openWork, failWhy)
         } else if (done.kind === "text") {
             if (!bytes.length) {
-                if (done.work && !isMine(done.work)) scheduleRetryWork(done.work)
-                fetchFailed(done.work, Catalog.OFFLINE_BOOK)
+                if (openWork && !isMine(openWork)) scheduleRetryWork(openWork)
+                deliverJoinedSaves(done, false, Catalog.OFFLINE_BOOK)
+                fetchFailed(openWork, Catalog.OFFLINE_BOOK)
             } else {
                 clearRetryWork(done.cid)
                 rememberDownloaded(done.cid)
-                textReady(done.work, Catalog.utf8decode(bytes))
+                deliverJoinedSaves(done, true, "")
+                textReady(openWork, Catalog.utf8decode(bytes))
             }
-        } else if (bytes.length && (Catalog.extensionOf(done.work && done.work.filename) !== "pdf"
+        } else if (bytes.length && (Catalog.extensionOf(openWork && openWork.filename) !== "pdf"
                 || Catalog.isPdf(bytes))) {
             clearRetryWork(done.cid)
             rememberDownloaded(done.cid)
-            if (isMine(done.work))
-                holdShared(done.work.cid, bytes)
+            deliverJoinedSaves(done, true, "")
+            if (isMine(openWork))
+                holdShared(openWork.cid, bytes)
             if (!lastFetchFrom)
                 lastFetchFrom = done.path ? "downloadToUrl" : "hold"
-            bytesReady(done.work, bytes)
-            if (done.path) fileReady(done.work, done.path)
+            bytesReady(openWork, bytes)
+            if (done.path) fileReady(openWork, done.path)
         } else {
-            if (done.work && !isMine(done.work)) scheduleRetryWork(done.work)
-            fetchFailed(done.work, Catalog.OFFLINE_BOOK)
+            if (openWork && !isMine(openWork)) scheduleRetryWork(openWork)
+            deliverJoinedSaves(done, false, Catalog.OFFLINE_BOOK)
+            fetchFailed(openWork, Catalog.OFFLINE_BOOK)
         }
         next()
     }

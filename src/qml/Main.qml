@@ -52,6 +52,7 @@ Item {
     // PDF/text page memory: false while pages load, so the reader's reset
     // to page 0 never overwrites the saved page.
     property bool readingPosReady: false
+    property bool readingFailed: false
     property bool closingReader: false
     property var pdfTextCache: ({})
     property int pdfTextGen: 0
@@ -809,6 +810,7 @@ Item {
             reading = work
             readingPages = []
             readingNote = "Opening…"
+            readingFailed = false
             readingPdf = ""
             root.clearReaderPdfUrl()
             readingPath = ""
@@ -910,6 +912,7 @@ Item {
         root.clearReaderPdfUrl()
         readingPath = ""
         readingNote = ""
+        readingFailed = false
         readingEpubInfo = null
         readingChapter = 0
         readingChapterCache = ({})
@@ -1092,12 +1095,14 @@ Item {
 
         onFetchFailed: function (work, why) {
             var note = String(why || "")
+            if (root.isOpen(root.reading, work))
+                root.readingFailed = true
             if (library.isMine(work) && note.indexOf("Choose file") >= 0) {
                 if (root.isOpen(root.listening, work)) root.listeningNote = Catalog.CHOOSE_AGAIN
                 else if (root.isOpen(root.reading, work)) root.readingNote = Catalog.CHOOSE_AGAIN
                 return
             }
-            if (note === Catalog.OFFLINE_BOOK || note === Catalog.CHAIN_MODULES_MISSING) {
+            if (note === Catalog.OFFLINE_BOOK || note === Catalog.STALLED_BOOK || note === Catalog.CHAIN_MODULES_MISSING) {
                 if (root.isOpen(root.listening, work)) root.listeningNote = note
                 else if (root.isOpen(root.reading, work)) root.readingNote = note
                 return
@@ -1550,8 +1555,10 @@ Item {
         textChapter: root.readingChapter
         textFontSize: root.textFontSize
         canStopSharing: root.reading !== null && root.isOwn(root.reading)
+        canRetry: root.readingFailed
         stoppingShare: library.stoppingShare
         onClosed: root.closeReader()
+        onRetryRequested: function (w) { if (w) root.open(w) }
         onEditRequested: function (w) { root.openEdit(w) }
         onDownloadRequested: function (w) {
             root.readerSaveNote = ""

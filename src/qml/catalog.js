@@ -1054,6 +1054,7 @@ function utf8decode(bytes) {
 
 var CHOOSE_AGAIN = "This file is no longer on this computer. Choose file again to add it."
 var OFFLINE_BOOK = "Nobody who has this book is online right now. Try again later."
+var STALLED_BOOK = "No one who has this book is reachable right now. Try again later."
 
 function sizeLabel(bytes) {
     if (typeof bytes !== "number" || bytes !== bytes || bytes <= 0) return ""

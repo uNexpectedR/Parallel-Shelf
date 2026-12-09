@@ -42,6 +42,8 @@ Rectangle {
     property bool saveBusy: false
     property string saveNote: ""
     property alias downloadButton: readerDownloadBtn
+    property alias retryButton: retryBtn
+    property bool canRetry: false
     property bool stoppingShare: false
     readonly property bool pdfReady: pdfEngine.status === Loader.Ready
             && pdfEngine.item
@@ -59,6 +61,7 @@ Rectangle {
     signal editRequested(var work)
     signal downloadRequested(var work)
     signal stopSharingRequested(var work)
+    signal retryRequested(var work)
     property bool fullScreen: false
     readonly property bool narrow: panel.width < 480
     property real zoom: 1
@@ -1205,16 +1208,36 @@ Rectangle {
         }
     }
 
-    Text {
+    Column {
         anchors.centerIn: parent
-        width: parent.width - 80
-        horizontalAlignment: Text.AlignHCenter
-        wrapMode: Text.WordWrap
-        textFormat: Text.PlainText
-        color: panel.pal.mute
-        font.pixelSize: 14
+        width: Math.max(40, parent.width - 80)
+        spacing: 14
         visible: !panel.hasActiveContent
-        text: panel.note
+
+        Text {
+            objectName: "readerNoteText"
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            color: panel.pal.mute
+            font.pixelSize: 14
+            text: panel.note
+        }
+
+        ShelfButton {
+            id: retryBtn
+            objectName: "readerRetryButton"
+            anchors.horizontalCenter: parent.horizontalCenter
+            pal: panel.pal
+            primary: true
+            visible: panel.canRetry && !panel.fetching && panel.note.length > 0
+            text: "Retry"
+            onClicked: {
+                if (panel.work)
+                    panel.retryRequested(panel.work)
+            }
+        }
     }
 
     Item {

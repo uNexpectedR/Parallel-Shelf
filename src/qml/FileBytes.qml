@@ -104,6 +104,46 @@ Item {
         return -1
     }
 
+    function forgetSize(path) {
+        path = Catalog.pathOf(path)
+        if (!path || !files.sizes || files.sizes[path] === undefined) return
+        var next = {}
+        var k
+        for (k in files.sizes) {
+            if (k !== path) next[k] = files.sizes[k]
+        }
+        files.sizes = next
+    }
+
+    // Uncached live file size from core, used while polling an in-flight
+    // downloadToUrl so a growing file on disk is never masked by a stale
+    // partial size cached earlier in files.sizes.
+    function liveFileSize(path, done) {
+        if (typeof done !== "function") return
+        path = Catalog.pathOf(path)
+        if (!path || path.charAt(0) !== "/") {
+            done(-1)
+            return
+        }
+        if (typeof files.caller !== "function") {
+            done(files.fileSize(path))
+            return
+        }
+        files.coreFileSize(path, function (r) {
+            if (Catalog.alreadyInitialized(r && r.error)) {
+                done(files.fileSize(path) > 0 ? files.fileSize(path) : -1)
+                return
+            }
+            var got = Number(r && r.ok ? r.value : -1)
+            if (got > 0) {
+                files.remember(path, got)
+                done(got)
+                return
+            }
+            done(0)
+        }, 8000)
+    }
+
     function fetchDest(id, ext, done) {
         if (typeof done !== "function") return
         if (typeof files.caller !== "function") {

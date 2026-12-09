@@ -22,6 +22,7 @@ Item {
     property var lnsRecords: ({})                   // optional test map: name -> resolve object or null
     property var lezBlobs: ({})                     // optional test map: cid -> { path?, base64?, sha256?, content_type, filename, source? }
     property bool hangDownloadToUrl: false          // downloadToUrl returns ok but never sends progress/done
+    property string lastDownloadToUrlDest: ""       // dest path of the most recent downloadToUrl call
     property bool holdChainCalls: false             // hold names.resolve / fetch_cid_blob until flushChainCalls()
     property bool lnsBrowserCoreNotStarted: false   // installed but its app not opened: calls never answer (as in Basecamp)
     property int lnsBrowserCoreTimeouts: 0          // fail first N lns_browser_core calls with timeout after timeoutMs
@@ -806,8 +807,10 @@ Item {
             return failed("cannot write path")
         }
         if (fake.hangDownloadToUrl) {
+            fake.lastDownloadToUrlDest = path
             return ok(cid)
         }
+        fake.lastDownloadToUrlDest = path
         if (bytes === undefined) return failed("manifest not found")
         if (fake.downloadEmptyDone) {
             events.push(function () {

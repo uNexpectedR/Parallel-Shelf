@@ -477,6 +477,69 @@ int main(int argc, char **argv)
         check(parallelShelfAllowDownloadWrite(dlEpub), "Downloads/Parallel Shelf/novel.epub allowed");
     }
 
+    // 10. Never write inside the installed app on Linux, AppImage, or macOS
+    //     (even without a core binary override). Sibling module_data/ stays allowed.
+    {
+        parallelShelfSetCoreBinaryForTest(QString());
+        parallelShelfSetViewDirForTest(QString());
+        parallelShelfSetLegacyViewWrite(false);
+
+        const QString linuxPluginDir = home + QStringLiteral("/.local/share/Logos/LogosBasecamp/plugins/parallel_shelf");
+        const QString linuxPluginPng = linuxPluginDir + QStringLiteral("/page-0.png");
+        const QString linuxModuleFile = home + QStringLiteral("/.local/share/Logos/LogosBasecamp/modules/parallel_shelf_core/x.dat");
+        const QString linuxModuleData = home + QStringLiteral("/.local/share/Logos/LogosBasecamp/module_data/parallel_shelf_core/parallel-shelf/hold.pdf");
+
+        const QString appImagePng = QStringLiteral("/tmp/.mount_LogosB123/plugins/parallel_shelf/page-0.png");
+        const QString appImageCover = QStringLiteral("/tmp/.mount_LogosB123/usr/share/parallel_shelf/cover.png");
+
+        const QString macPluginDir = home + QStringLiteral("/Library/Application Support/Logos/LogosBasecamp/plugins/parallel_shelf/qml");
+        const QString macPluginPng = macPluginDir + QStringLiteral("/page-0.png");
+        const QString macModuleFile = home + QStringLiteral("/Library/Application Support/Logos/LogosBasecamp/modules/parallel_shelf_core/x.dat");
+        const QString macModuleData = home + QStringLiteral("/Library/Application Support/Logos/LogosBasecamp/module_data/parallel_shelf_core/parallel-shelf/hold.pdf");
+
+        // Linux ~/.local/share/Logos/LogosBasecamp/plugins & modules
+        check(parallelShelfIsInsideInstallDir(linuxPluginPng), "Linux plugins/ path flagged as install dir");
+        check(parallelShelfIsInsideInstallDir(linuxModuleFile), "Linux modules/ path flagged as install dir");
+        check(!parallelShelfAllowWrite(linuxPluginPng), "Linux plugins/ write refused");
+        check(!parallelShelfAllowDiskWrite(linuxPluginPng), "Linux plugins/ disk write refused");
+        check(!parallelShelfAllowMkdir(linuxPluginDir), "Linux plugins/ mkdir refused");
+        check(!parallelShelfAllowWrite(linuxModuleFile), "Linux modules/ write refused");
+        check(parallelShelfTryRoot(linuxPluginDir, true).isEmpty(), "Linux plugins/ tryRoot refused");
+        check(parallelShelfRenderPage(testCid, 0, 640, linuxPluginPng).isEmpty(),
+              "Linux plugins/ renderPage refused");
+        check(!QFileInfo::exists(linuxPluginPng), "Linux plugins/ page-0.png not created");
+
+        // AppImage /tmp/.mount_*/...
+        check(parallelShelfIsAppImageMount(appImagePng), "AppImage mount detected");
+        check(parallelShelfIsInsideInstallDir(appImagePng), "AppImage plugins/ flagged as install dir");
+        check(parallelShelfIsInsideInstallDir(appImageCover), "AppImage usr/share flagged as install dir");
+        check(!parallelShelfAllowWrite(appImagePng), "AppImage plugins/ write refused");
+        check(!parallelShelfAllowWrite(appImageCover), "AppImage cover write refused");
+        check(!parallelShelfAllowMkdir(QStringLiteral("/tmp/.mount_LogosB123/plugins/parallel_shelf")),
+              "AppImage mkdir refused");
+        check(parallelShelfTryRoot(QStringLiteral("/tmp/.mount_LogosB123/usr"), false).isEmpty(),
+              "AppImage tryRoot refused");
+        parallelShelfSetLegacyViewWrite(true);
+        check(!parallelShelfAllowViewPngWrite(appImagePng), "AppImage refused even in legacy view mode");
+        parallelShelfSetLegacyViewWrite(false);
+
+        // macOS ~/Library/Application Support/Logos/LogosBasecamp/plugins & modules
+        check(parallelShelfIsInsideInstallDir(macPluginPng), "macOS plugins/ path flagged as install dir");
+        check(parallelShelfIsInsideInstallDir(macModuleFile), "macOS modules/ path flagged as install dir");
+        check(!parallelShelfAllowWrite(macPluginPng), "macOS plugins/ write refused");
+        check(!parallelShelfAllowDiskWrite(macPluginPng), "macOS plugins/ disk write refused");
+        check(!parallelShelfAllowMkdir(macPluginDir), "macOS plugins/ mkdir refused");
+        check(!parallelShelfAllowWrite(macModuleFile), "macOS modules/ write refused");
+        check(parallelShelfTryRoot(macPluginDir, true).isEmpty(), "macOS plugins/ tryRoot refused");
+        check(parallelShelfRenderPage(testCid, 0, 640, macPluginPng).isEmpty(),
+              "macOS plugins/ renderPage refused");
+        check(!QFileInfo::exists(macPluginPng), "macOS plugins/ page-0.png not created");
+
+        // Sibling module_data/ must NOT be flagged as an install dir.
+        check(!parallelShelfIsInsideInstallDir(linuxModuleData), "Linux module_data/ is not an install dir");
+        check(!parallelShelfIsInsideInstallDir(macModuleData), "macOS module_data/ is not an install dir");
+    }
+
     // Clean up temporary files created inside cacheDir / workDir.
     for (const QString &f : cleanupFiles)
         QFile::remove(f);

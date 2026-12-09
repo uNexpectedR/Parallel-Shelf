@@ -290,6 +290,50 @@ inline QString parallelShelfModuleDataRoot()
     return QDir(root).filePath(QStringLiteral("module_data/parallel_shelf_core"));
 }
 
+// AppImage runtime mounts live under /tmp/.mount_* (or /private/tmp/.mount_*).
+inline bool parallelShelfIsAppImageMount(const QString &resolved)
+{
+    if (resolved.isEmpty() || !resolved.startsWith(QLatin1Char('/')))
+        return false;
+    return resolved.startsWith(QLatin1String("/tmp/.mount_"))
+        || resolved.startsWith(QLatin1String("/private/tmp/.mount_"));
+}
+
+// Refuse writes under any Basecamp /plugins/ or /modules/ directory on any
+// platform (Linux ~/.local/share/Logos/..., macOS ~/Library/Application Support/Logos/...,
+// AppData, /usr, /opt, /Applications, or the detected Basecamp install root),
+// while still allowing sibling module_data/.
+inline bool parallelShelfIsBasecampInstallSubpath(const QString &resolved)
+{
+    if (resolved.isEmpty() || !resolved.startsWith(QLatin1Char('/')))
+        return false;
+    const QString withSlash = resolved.endsWith(QLatin1Char('/'))
+        ? resolved : (resolved + QLatin1Char('/'));
+    const QString root = parallelShelfBasecampRoot();
+    if (!root.isEmpty() && root.startsWith(QLatin1Char('/')) && root != QLatin1String("/")) {
+        const QString rootSlash = root.endsWith(QLatin1Char('/')) ? root : (root + QLatin1Char('/'));
+        if (withSlash.startsWith(rootSlash + QLatin1String("plugins/"))
+                || withSlash.startsWith(rootSlash + QLatin1String("modules/")))
+            return true;
+    }
+    const int idxPlugins = withSlash.indexOf(QLatin1String("/plugins/"));
+    const int idxModules = withSlash.indexOf(QLatin1String("/modules/"));
+    const int idx = (idxPlugins >= 0 && idxModules >= 0)
+        ? (idxPlugins < idxModules ? idxPlugins : idxModules)
+        : (idxPlugins >= 0 ? idxPlugins : idxModules);
+    if (idx < 0)
+        return false;
+    const QString prefix = withSlash.left(idx + 1).toLower();
+    return prefix.contains(QLatin1String("/logosbasecamp/"))
+        || prefix.contains(QLatin1String("/logos/"))
+        || prefix.contains(QLatin1String("/.local/share/"))
+        || prefix.contains(QLatin1String("/library/application support/"))
+        || prefix.contains(QLatin1String("/appdata/"))
+        || prefix.startsWith(QLatin1String("/usr/"))
+        || prefix.startsWith(QLatin1String("/opt/"))
+        || prefix.startsWith(QLatin1String("/applications/"));
+}
+
 inline QString parallelShelfJoinCache(const QString &root)
 {
     if (root.trimmed().isEmpty() || root.contains(QChar(0)))
@@ -317,13 +361,16 @@ inline QString parallelShelfTryRoot(const QString &root, bool skipGlobalTmp)
     const QString dir = parallelShelfJoinCache(root);
     if (dir.isEmpty())
         return QString();
+    if (parallelShelfIsAppImageMount(dir) || parallelShelfIsBasecampInstallSubpath(dir))
+        return QString();
     QDir().mkpath(dir);
     return dir;
 }
 
 inline bool parallelShelfCanWriteDir(const QString &dir)
 {
-    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir))
+    if (dir.isEmpty() || dir.at(0) != QLatin1Char('/') || parallelShelfIsGlobalTmp(dir)
+            || parallelShelfIsAppImageMount(dir) || parallelShelfIsBasecampInstallSubpath(dir))
         return false;
     QDir().mkpath(dir);
     if (!QFileInfo(dir).isDir())
@@ -420,7 +467,10 @@ inline bool parallelShelfIsValidAppFolder(const QString &rawDir)
     if (canon.isEmpty() || !canon.startsWith(QLatin1Char('/'))
             || canon == QLatin1String("/") || !fi.isDir())
         return false;
-    if (parallelShelfIsGlobalTmp(canon) || parallelShelfIsGlobalTmp(rawDir))
+    if (parallelShelfIsGlobalTmp(canon) || parallelShelfIsGlobalTmp(rawDir)
+            || parallelShelfIsAppImageMount(canon) || parallelShelfIsAppImageMount(rawDir)
+            || parallelShelfIsBasecampInstallSubpath(canon)
+            || parallelShelfIsBasecampInstallSubpath(rawDir))
         return false;
     if (QFileInfo(canon).fileName() != QLatin1String("parallel-shelf"))
         return false;
@@ -858,6 +908,8 @@ inline bool parallelShelfIsInsideInstallDir(const QString &resolved)
 {
     if (resolved.isEmpty() || !resolved.startsWith(QLatin1Char('/')))
         return false;
+    if (parallelShelfIsAppImageMount(resolved) || parallelShelfIsBasecampInstallSubpath(resolved))
+        return true;
     const QString dirs[] = { parallelShelfViewDir(), parallelShelfPluginInstallDir() };
     for (const QString &d : dirs) {
         if (d.isEmpty() || !d.startsWith(QLatin1Char('/')) || d == QLatin1String("/"))
@@ -871,7 +923,8 @@ inline bool parallelShelfIsInsideInstallDir(const QString &resolved)
 // Narrow write rule for rendered pages: only new page-*.png directly inside
 // the core-derived view dir, and ONLY when legacy mode is explicitly enabled
 // (older Basecamp without SandboxImages). Never writes .qml, .js, qmldir,
-// subdirectories, caller-chosen dirs, or overwrites any existing/shipped file.
+// subdirectories, caller-chosen dirs, AppImage mounts, or overwrites any
+// existing/shipped file.
 inline bool parallelShelfAllowViewPngWrite(const QString &raw)
 {
     if (!parallelShelfLegacyViewWriteEnabled())
@@ -880,6 +933,8 @@ inline bool parallelShelfAllowViewPngWrite(const QString &raw)
         return false;
     const QString resolved = parallelShelfResolvePath(raw);
     if (resolved.isEmpty())
+        return false;
+    if (parallelShelfIsAppImageMount(resolved))
         return false;
     if (parallelShelfPathExistsOrSymlink(resolved))
         return false;
@@ -919,7 +974,7 @@ inline bool parallelShelfAllowDownloadWrite(const QString &raw)
     if (dlDir.isEmpty())
         return false;
     const QString resolved = parallelShelfResolvePath(raw);
-    if (resolved.isEmpty())
+    if (resolved.isEmpty() || parallelShelfIsInsideInstallDir(resolved))
         return false;
     const QFileInfo fi(resolved);
     if (fi.absolutePath() != dlDir)

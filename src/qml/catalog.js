@@ -238,10 +238,9 @@ function destPath(work, appData) {
     return root + "/parallel-shelf/" + destFileName(work)
 }
 
-// AppData of THIS install, from a QML file URL. StandardPaths is often
-// empty in the view sandbox; destFor must not fall back to another
-// machine's home. "/plugins/" + "parallel_shelf" is split so tests that
-// ban a plugins/parallel_shelf/qml literal still pass.
+// AppData of THIS install, from a QML file URL. Only returns the Basecamp
+// root when the URL is explicitly under "/plugins/" + "parallel_shelf";
+// never falls back to the QML file's own folder (which IS the install dir).
 function installRootFromQml(qmlPath) {
     var s = pathOf(qmlPath)
     if (!s || s.charAt(0) !== "/" || isGlobalTmp(s))
@@ -250,11 +249,85 @@ function installRootFromQml(qmlPath) {
     var at = s.indexOf(needle)
     if (at > 0)
         return s.substring(0, at)
-    var folder = folderOf(s)
-    if (folder && folder.charAt(0) === "/" && !isGlobalTmp(folder)
-            && folder.indexOf(".qml") < 0)
-        return folder
     return ""
+}
+
+function normalizeWritePath(raw) {
+    var s = pathOf(raw).replace(/\\/g, "/")
+    if (!s || s.charAt(0) !== "/")
+        return ""
+    var parts = s.split("/")
+    var stack = []
+    var i
+    for (i = 0; i < parts.length; i++) {
+        var seg = parts[i]
+        if (!seg || seg === ".")
+            continue
+        if (seg === "..") {
+            if (stack.length > 0) stack.pop()
+            continue
+        }
+        stack.push(seg)
+    }
+    return "/" + stack.join("/")
+}
+
+function isAppImageMount(normPath) {
+    if (!normPath) return false
+    return normPath.indexOf("/tmp/.mount_") === 0
+        || normPath.indexOf("/private/tmp/.mount_") === 0
+}
+
+function isBasecampInstallSubpath(normPath) {
+    if (!normPath || normPath.charAt(0) !== "/") return false
+    var parts = normPath.substring(1).split("/")
+    var i
+    for (i = 0; i < parts.length; i++) {
+        var seg = parts[i].toLowerCase()
+        if (seg !== "plugins" && seg !== "modules")
+            continue
+        if (i === 0) continue
+        var prev = parts[i - 1].toLowerCase()
+        var prev2 = i >= 2 ? parts[i - 2].toLowerCase() : ""
+        if (prev.indexOf("basecamp") >= 0 || prev === "logos"
+                || prev2.indexOf("basecamp") >= 0 || prev2 === "logos")
+            return true
+        var prefix = "/" + parts.slice(0, i).join("/")
+        if (prefix.indexOf("/.local/share/") >= 0 || prefix.indexOf("/.local/share") === prefix.length - 13
+                || prefix.indexOf("/Library/Application Support/") >= 0
+                || prefix.indexOf("/Library/Application Support") === prefix.length - 28
+                || prefix.indexOf("/AppData/") >= 0
+                || prefix.indexOf("/usr/") === 0 || prefix === "/usr"
+                || prefix.indexOf("/opt/") === 0 || prefix === "/opt"
+                || prefix.indexOf("/Applications/") === 0)
+            return true
+    }
+    return false
+}
+
+// Single write guard shared by every QML write: refuses any path inside the
+// view's own folder (and its parent plugin dir when ending in /qml), under
+// /plugins/ or /modules/ below a Basecamp user/install dir, or under a
+// /tmp/.mount_ AppImage mount.
+function isForbiddenWritePath(rawPath, viewDir) {
+    var norm = normalizeWritePath(rawPath)
+    if (!norm || norm.charAt(0) !== "/")
+        return true
+    if (isAppImageMount(norm))
+        return true
+    if (isBasecampInstallSubpath(norm))
+        return true
+    var vd = normalizeWritePath(viewDir)
+    if (vd && vd !== "/") {
+        if (norm === vd || norm.indexOf(vd + "/") === 0)
+            return true
+        if (vd.length > 4 && vd.substring(vd.length - 4) === "/qml") {
+            var plug = vd.substring(0, vd.length - 4)
+            if (plug && plug !== "/" && (norm === plug || norm.indexOf(plug + "/") === 0))
+                return true
+        }
+    }
+    return false
 }
 
 function holdName(cid) {

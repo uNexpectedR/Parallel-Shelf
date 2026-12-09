@@ -1162,3 +1162,55 @@ test("kept works store cleans, dedupes by CID, removes, and survives serializati
   assert.equal(c.isKeptCid(raw, night.cid), true)
   assert.equal(c.readKept(raw).length, 1)
 })
+
+test("installRootFromQml returns empty without /plugins/parallel_shelf and write guard blocks install paths on every platform", () => {
+  // installRootFromQml: only strips /plugins/parallel_shelf, never falls back to the QML folder itself.
+  assert.equal(
+    c.installRootFromQml("file:///home/alice/.local/share/Logos/LogosBasecamp/plugins/parallel_shelf/qml/Library.qml"),
+    "/home/alice/.local/share/Logos/LogosBasecamp",
+  )
+  assert.equal(
+    c.installRootFromQml("file:///Users/alice/Library/Application Support/Logos/LogosBasecamp/plugins/parallel_shelf/Library.qml"),
+    "/Users/alice/Library/Application Support/Logos/LogosBasecamp",
+  )
+  // AppImage mounts live under /tmp/.mount_*, so installRootFromQml refuses them too.
+  assert.equal(
+    c.installRootFromQml("file:///tmp/.mount_LogosB123/plugins/parallel_shelf/qml/Library.qml"),
+    "",
+  )
+  // Without /plugins/parallel_shelf, must return "" (never the QML file's own folder).
+  assert.equal(c.installRootFromQml("file:///opt/parallel-shelf/src/qml/Library.qml"), "")
+  assert.equal(c.installRootFromQml("file:///tmp/.mount_LogosB123/usr/qml/Library.qml"), "")
+  assert.equal(c.installRootFromQml("file:///Users/alice/app/qml/Library.qml"), "")
+  assert.equal(c.installRootFromQml(""), "")
+
+  // Single write guard: refuses view folder, Linux/macOS Basecamp plugins/ & modules/, and AppImage mounts.
+  const viewDir = "/Users/alice/dev/parallel-shelf/src/qml"
+  assert.equal(c.isForbiddenWritePath(viewDir + "/page-abc-0.png", viewDir), true)
+  assert.equal(c.isForbiddenWritePath("file://" + viewDir + "/cover.png", viewDir), true)
+  assert.equal(c.isForbiddenWritePath(viewDir + "/sub/../page-abc-0.png", viewDir), true)
+  assert.equal(c.isForbiddenWritePath(viewDir, viewDir), true)
+
+  // Linux user dir
+  assert.equal(c.isForbiddenWritePath("/home/alice/.local/share/Logos/LogosBasecamp/plugins/parallel_shelf/page-0.png", ""), true)
+  assert.equal(c.isForbiddenWritePath("/home/alice/.local/share/Logos/LogosBasecamp/plugins/parallel_shelf/qml/cover.png", ""), true)
+  assert.equal(c.isForbiddenWritePath("/home/alice/.local/share/Logos/LogosBasecamp/modules/parallel_shelf_core/hold.pdf", ""), true)
+  assert.equal(c.isForbiddenWritePath("/home/alice/.local/share/Logos/LogosBasecamp/module_data/../plugins/parallel_shelf/x.png", ""), true)
+
+  // AppImage mount
+  assert.equal(c.isForbiddenWritePath("/tmp/.mount_LogosB123/plugins/parallel_shelf/page-0.png", ""), true)
+  assert.equal(c.isForbiddenWritePath("/tmp/.mount_LogosB123/usr/share/parallel_shelf/cover.png", ""), true)
+  assert.equal(c.isForbiddenWritePath("/private/tmp/.mount_LogosB999/anything.pdf", ""), true)
+
+  // macOS user dir and app bundle
+  assert.equal(c.isForbiddenWritePath("/Users/alice/Library/Application Support/Logos/LogosBasecamp/plugins/parallel_shelf/page-0.png", ""), true)
+  assert.equal(c.isForbiddenWritePath("/Users/alice/Library/Application Support/Logos/LogosBasecamp/plugins/parallel_shelf/qml/page-0.png", ""), true)
+  assert.equal(c.isForbiddenWritePath("/Users/alice/Library/Application Support/Logos/LogosBasecamp/modules/parallel_shelf_core/x.dat", ""), true)
+  assert.equal(c.isForbiddenWritePath("/Applications/LogosBasecamp.app/Contents/Resources/plugins/parallel_shelf/page-0.png", ""), true)
+
+  // Allowed writable locations (module_data, caches, Downloads)
+  assert.equal(c.isForbiddenWritePath("/home/alice/.local/share/Logos/LogosBasecamp/module_data/parallel_shelf_core/parallel-shelf/hold.pdf", viewDir), false)
+  assert.equal(c.isForbiddenWritePath("/Users/alice/Library/Application Support/Logos/LogosBasecamp/module_data/parallel_shelf_core/parallel-shelf/page-0.png", viewDir), false)
+  assert.equal(c.isForbiddenWritePath("/home/alice/.cache/Logos/LogosBasecamp/parallel-shelf/book.pdf", viewDir), false)
+  assert.equal(c.isForbiddenWritePath("/Users/alice/Downloads/Parallel Shelf/book.pdf", viewDir), false)
+})

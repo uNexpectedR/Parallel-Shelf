@@ -1552,11 +1552,19 @@ Item {
         return listed.length
     }
 
+    function isForbiddenWritePath(path) {
+        if (files && typeof files.isForbiddenWritePath === "function")
+            return files.isForbiddenWritePath(path)
+        var viewDir = Catalog.folderOf(Catalog.pathOf(Qt.resolvedUrl("Library.qml")))
+        return Catalog.isForbiddenWritePath(path, viewDir)
+    }
+
     function tryLocation(loc) {
         if (ignoreStandardPaths) return ""
         try {
             var root = Catalog.pathOf(StandardPaths.writableLocation(loc)).replace(/\/+$/, "")
-            if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root))
+            if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root)
+                    && !isForbiddenWritePath(root))
                 return root
         } catch (e) {
         }
@@ -1564,31 +1572,33 @@ Item {
     }
 
     function destRoot() {
-        if (ignoreStandardPaths) return ""
-        // Muster swarmWorkDir is instance persistence / AppData, not Cache.
-        var keys = []
-        try { keys.push(StandardPaths.AppDataLocation) } catch (e) {}
-        try { keys.push(StandardPaths.AppLocalDataLocation) } catch (e) {}
-        try { keys.push(StandardPaths.GenericDataLocation) } catch (e) {}
-        try { keys.push(StandardPaths.CacheLocation) } catch (e) {}
-        try { keys.push(StandardPaths.GenericCacheLocation) } catch (e) {}
-        try { keys.push(StandardPaths.TempLocation) } catch (e) {}
-        try { keys.push(StandardPaths.DocumentsLocation) } catch (e) {}
-        try { keys.push(StandardPaths.DesktopLocation) } catch (e) {}
-        try { keys.push(StandardPaths.HomeLocation) } catch (e) {}
-        var i, root
-        for (i = 0; i < keys.length; i++) {
-            root = tryLocation(keys[i])
-            if (root) return root
+        // When StandardPaths gives nothing, use core's module_data folder
+        // (via files.holdRoot() / coreDataDir), never anything derived from
+        // the QML file's location (Catalog.installRootFromQml is not used as
+        // a writable fallback).
+        if (!ignoreStandardPaths) {
+            // Muster swarmWorkDir is instance persistence / AppData, not Cache.
+            var keys = []
+            try { keys.push(StandardPaths.AppDataLocation) } catch (e) {}
+            try { keys.push(StandardPaths.AppLocalDataLocation) } catch (e) {}
+            try { keys.push(StandardPaths.GenericDataLocation) } catch (e) {}
+            try { keys.push(StandardPaths.CacheLocation) } catch (e) {}
+            try { keys.push(StandardPaths.GenericCacheLocation) } catch (e) {}
+            try { keys.push(StandardPaths.TempLocation) } catch (e) {}
+            try { keys.push(StandardPaths.DocumentsLocation) } catch (e) {}
+            try { keys.push(StandardPaths.DesktopLocation) } catch (e) {}
+            try { keys.push(StandardPaths.HomeLocation) } catch (e) {}
+            var i, root
+            for (i = 0; i < keys.length; i++) {
+                root = tryLocation(keys[i])
+                if (root) return root
+            }
         }
-        // View sandbox often has empty StandardPaths. Derive THIS
-        // install's AppData from the live QML file, never a hardcoded home.
-        root = Catalog.installRootFromQml(Qt.resolvedUrl("Library.qml"))
-        if (root) return root
         if (files && typeof files.holdRoot === "function") {
-            root = files.holdRoot() || ""
-            if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root))
-                return root
+            var held = files.holdRoot() || ""
+            if (held && held.charAt(0) === "/" && !Catalog.isGlobalTmp(held)
+                    && !isForbiddenWritePath(held))
+                return held
         }
         return ""
     }
@@ -1628,7 +1638,8 @@ Item {
             }
         }
         root = root.replace(/\/+$/, "")
-        if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root)) {
+        if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root)
+                && !isForbiddenWritePath(root)) {
             if (root.indexOf("/Downloads") >= 0) return root
             return root + "/Downloads"
         }
@@ -1640,9 +1651,14 @@ Item {
             }
         }
         root = root.replace(/\/+$/, "")
-        if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root))
+        if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root)
+                && !isForbiddenWritePath(root + "/Downloads"))
             return root + "/Downloads"
-        if (homeDir) return String(homeDir).replace(/\/+$/, "") + "/Downloads"
+        if (homeDir) {
+            var hd = String(homeDir).replace(/\/+$/, "") + "/Downloads"
+            if (!isForbiddenWritePath(hd))
+                return hd
+        }
         return ""
     }
 
@@ -2030,7 +2046,8 @@ Item {
             var ext = Catalog.extensionOf(work && work.filename) || "pdf"
             files.fetchDest(id, ext, function (dest) {
                 log("destFor cid=" + (work && work.cid) + " dest=" + dest)
-                if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)) {
+                if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)
+                        && !isForbiddenWritePath(dest)) {
                     rememberDest(work, dest)
                     done(dest)
                     return
@@ -2042,8 +2059,7 @@ Item {
         var root = destRoot()
         var fallback = Catalog.destPath(work, root)
         log("destFor cid=" + (work && work.cid) + " dest=" + fallback)
-        if (files && files.sandboxMode && typeof files.isInInstallDir === "function"
-                && files.isInInstallDir(fallback)) {
+        if (isForbiddenWritePath(fallback)) {
             done("")
             return
         }
@@ -3795,10 +3811,13 @@ Item {
                         var holdPath = Catalog.pathOf(hr && hr.value)
                         if (!(hr && hr.ok && holdPath && holdPath.charAt(0) === "/"
                                 && !Catalog.isGlobalTmp(holdPath)
-                                && holdPath.indexOf("/Downloads/") < 0)) {
+                                && holdPath.indexOf("/Downloads/") < 0
+                                && !isForbiddenWritePath(holdPath))) {
                             failChain("Could not keep the file from LEZ.")
                             return
                         }
+                        if (typeof files.rememberCoreDataDir === "function")
+                            files.rememberCoreDataDir(holdPath)
                         files.commitVerifiedFile(tempPath, holdPath, blob.sha256, function (verifiedHold, vErr) {
                             if (stale()) return
                             if (!verifiedHold) {
@@ -4400,10 +4419,13 @@ Item {
                     if (gen !== shareGen || !sharing) return
                     var holdPath = Catalog.pathOf(r && r.value)
                     if (!holdPath || holdPath.charAt(0) !== "/" || Catalog.isGlobalTmp(holdPath)
-                            || holdPath.indexOf("/Downloads/") >= 0) {
+                            || holdPath.indexOf("/Downloads/") >= 0
+                            || isForbiddenWritePath(holdPath)) {
                         afterHold(false, "")
                         return
                     }
+                    if (typeof files.rememberCoreDataDir === "function")
+                        files.rememberCoreDataDir(holdPath)
                     files.ensureDir(holdPath, function () {
                         if (gen !== shareGen || !sharing) return
                         call("storage_module", "downloadToUrl",

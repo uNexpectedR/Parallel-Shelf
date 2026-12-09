@@ -198,13 +198,11 @@ test("Open retrieves with downloadToUrl, Share uses uploadUrl like muster", () =
   assert.match(catalog, /function stampAddedAt/)
   assert.match(main, /Catalog\.byAddTime/)
   assert.match(bookcase, /Download/)
-  assert.match(bookcase, /downloadButton/)
-  assert.match(bookcase, /sizeLabel/)
-  const download = bookcase.slice(bookcase.indexOf('objectName: "downloadButton"'),
-                                 bookcase.indexOf('objectName: "cardSize"'))
-  assert.match(download, /anchors.bottom: parent.bottom/)
-  assert.match(download, /Download\(/)
-  assert.doesNotMatch(download, /anchors.top/)
+  // Download lives in the book view since 4566e85; shelf cards carry no buttons.
+  assert.doesNotMatch(bookcase, /objectName: "downloadButton"/)
+  const readerSrc = readFileSync(new URL("../src/qml/ReaderPanel.qml", import.meta.url), "utf8")
+  assert.match(readerSrc, /objectName: "readerDownloadButton"/)
+  assert.match(readerSrc, /panel\.downloadRequested\(panel\.work\)/)
   const saveBarAt = bookcase.indexOf('objectName: "cardSaveBar"')
   const barBlock = bookcase.slice(saveBarAt, saveBarAt + 1400)
   assert.match(barBlock, /anchors.bottom: cover.bottom/)

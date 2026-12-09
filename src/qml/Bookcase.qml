@@ -468,7 +468,7 @@ Item {
                                 color: "#ffe7b3"
                                 font.pixelSize: 10
                                 font.family: "Avenir Next"
-                                text: "Audio playback is not available in this Basecamp. Use Download below."
+                                text: "Audio playback is not available in this Basecamp. Open it and use Download."
                             }
                         }
                     }
@@ -608,39 +608,6 @@ Item {
                             Behavior on width {
                                 NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
                             }
-                        }
-                    }
-                }
-
-                Text {
-                    objectName: "downloadButton"
-                    property bool savingThis: !!(bay.library && bay.library.saveBusy && bay.app
-                                                 && bay.app.saving && card.modelData
-                                                 && bay.app.saving.id === card.modelData.id)
-                    z: 6
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 4
-                    color: "#f5fbff"
-                    font.pixelSize: 13
-                    font.family: "Avenir Next"
-                    font.bold: true
-                    style: Text.Outline
-                    styleColor: "#071018"
-                    opacity: (bay.library && bay.library.saveBusy && !savingThis) ? 0.55 : 1
-                    text: {
-                        if (savingThis) return "Downloading…"
-                        var mb = Catalog.sizeLabel(card.modelData.size)
-                        return mb ? "Download(" + mb + ")" : "Download"
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        anchors.margins: -6
-                        enabled: !(bay.library && bay.library.saveBusy)
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (bay.app)
-                                bay.app.download(bay.library.filledWork(card.modelData) || card.modelData)
                         }
                     }
                 }

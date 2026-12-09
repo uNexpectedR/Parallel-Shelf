@@ -1020,13 +1020,9 @@ Item {
             verify(ana.shelf.library.fetchProgress >= 0)
             compare(chunksFor(ana, work.cid), 0)
             verify(ana.shelf.fetchBar.height >= 6)
-            var download = ana.shelf.downloadButton()
-            var size = findChild(ana.shelf, "cardSize")
-            var face = findChild(ana.shelf, "cardFace")
-            verify(download && size && face)
-            verify(download.parent !== face)
-            verify(download.anchors.bottomMargin === 4)
-            verify(String(download.text).indexOf("Download") === 0)
+            compare(ana.shelf.downloadButton(), null, "no Download on the shelf card")
+            verify(ana.shelf.readerPanel.downloadButton.visible, "Download is in the book view")
+            verify(String(ana.shelf.readerPanel.downloadButton.text).indexOf("Download") === 0)
         }
 
         function test_open_from_thin_card_after_share() {
@@ -1270,28 +1266,16 @@ Item {
             compare(chunksFor(ana, "zDvShelfOwnedCid"), 0)
         }
 
-        function test_download_is_on_the_bottom_of_the_card() {
+        function test_shelf_card_has_no_actions() {
             var ana = install()
             running(ana)
             share(ana, "Card Bottom", "Ana", file("card-bottom.pdf", "%PDF- bottom"))
             tryVerify(function () { return ana.shelf.shown.length === 1 }, 2000)
             wait(80)
-            var btn = ana.shelf.downloadButton()
-            var face = findChild(ana.shelf, "cardFace")
-            var size = findChild(ana.shelf, "cardSize")
-            var bar = ana.shelf.cardBar()
-            verify(btn, "Download is on the plank")
-            verify(face)
-            verify(size)
-            verify(btn.visible)
-            verify(ana.shelf.addButton.visible)
-            verify(btn.parent !== face)
-            verify(btn.y > 80, "Download sits on the plank under the book")
-            verify(String(btn.text).indexOf("Download") === 0)
-            if (bar) {
-                compare(bar.parent, face)
-                verify(bar.y > 80, "Download bar sits on the cover")
-            }
+            verify(findChild(ana.shelf, "cardFace"), "the card is on the shelf")
+            compare(ana.shelf.downloadButton(), null, "Download is only in the book view")
+            compare(findChild(ana.shelf, "cardEditButton"), null, "Edit is only in the book view")
+            compare(findChild(ana.shelf, "cardStopSharingButton"), null, "Stop sharing is only in the book view")
         }
 
         function test_book_view_download_saves_and_says_where() {

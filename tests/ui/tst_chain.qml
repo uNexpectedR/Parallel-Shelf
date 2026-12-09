@@ -42,6 +42,7 @@ Item {
             memory.setValue("readingPositions", "")
             memory.setValue("overrides", "")
             memory.setValue("withdrawn", "")
+            memory.setValue("kept", "")
             memory.sync()
         }
 

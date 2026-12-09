@@ -350,7 +350,10 @@ Item {
         } else if (stoppingWork) {
             if (!library.stoppingShare) closeStopSharing()
         } else if (reading) {
-            if (reader.chaptersOpen) {
+            if (reader.confirmingRemoveKept) {
+                reader.confirmingRemoveKept = false
+                reader.focusReader()
+            } else if (reader.chaptersOpen) {
                 reader.chaptersOpen = false
                 reader.focusReader()
             } else if (reader.fullScreen) {
@@ -431,6 +434,10 @@ Item {
         return !!(library && library.isMine(work))
     }
 
+    function isKept(work) {
+        return !!(library && library.isKept(work))
+    }
+
     function refresh() {
         var visibleWorks = library.displayWorks(Catalog.filterWithdrawn(library.works, library.savedWithdrawn))
         var mine = []
@@ -440,13 +447,20 @@ Item {
             var w = visibleWorks[i]
             if (!Catalog.matches(w, query))
                 continue
-            if (root.isOwn(w))
+            if (root.isOwn(w)) {
                 mine.push(w)
-            else
+            } else if (root.isKept(w)) {
+                var keptCopy = {}
+                var k
+                for (k in w) keptCopy[k] = w[k]
+                keptCopy.kept = true
+                mine.push(keptCopy)
+            } else {
                 others.push(w)
+            }
         }
-        // A book you shared that also comes back from the catalog history
-        // stands on Your Shelf only.
+        // A book you shared or kept that also comes back from the catalog
+        // history stands on Your Shelf only.
         var mineCids = {}
         for (i = 0; i < mine.length; i++)
             if (mine[i] && mine[i].cid) mineCids[String(mine[i].cid)] = true
@@ -849,7 +863,7 @@ Item {
             : work
         if (library && typeof library.displayWork === "function")
             target = library.displayWork(target) || target
-        if (!target || !target.cid) return
+        if (!target || !target.cid || root.isKept(target)) return
         editingWork = target
         editDialog.openFor(target)
     }
@@ -981,6 +995,23 @@ Item {
                 root.reading = library.displayWork(library.filledWork(root.reading) || root.reading)
             if (root.listening && root.listening.cid)
                 root.listening = library.displayWork(library.filledWork(root.listening) || root.listening)
+        }
+
+        onKeptRevChanged: {
+            root.refresh()
+            if (root.reading && root.reading.cid)
+                root.reading = library.displayWork(library.filledWork(root.reading) || root.reading)
+            if (root.listening && root.listening.cid)
+                root.listening = library.displayWork(library.filledWork(root.listening) || root.listening)
+        }
+
+        onKeptRemoved: function (cid, title) {
+            if (root.reading && root.reading.cid && String(root.reading.cid) === String(cid))
+                root.closeReader()
+            if (root.listening && root.listening.cid && String(root.listening.cid) === String(cid))
+                root.closePlayer()
+            root.notice = "Removed “" + title + "” from Your Shelf."
+            root.refresh()
         }
 
         onStopShareDone: function (cid, title, ok, message) {
@@ -1554,12 +1585,15 @@ Item {
         textChapters: (root.readingEpubInfo && root.readingEpubInfo.chapters) ? root.readingEpubInfo.chapters : []
         textChapter: root.readingChapter
         textFontSize: root.textFontSize
+        isKept: (library.keptRev >= 0) && root.reading !== null && root.isKept(root.reading)
+        canEdit: (library.keptRev >= 0) && root.reading !== null && !root.isKept(root.reading)
         canStopSharing: root.reading !== null && root.isOwn(root.reading)
         canRetry: root.readingFailed
         stoppingShare: library.stoppingShare
         onClosed: root.closeReader()
         onRetryRequested: function (w) { if (w) root.open(w) }
         onEditRequested: function (w) { root.openEdit(w) }
+        onRemoveFromShelfRequested: function (w) { if (w) library.removeKept(w) }
         onDownloadRequested: function (w) {
             root.readerSaveNote = ""
             if (w) root.download(w)

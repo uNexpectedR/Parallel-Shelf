@@ -25,6 +25,7 @@ var TEXT_FONT_DEFAULT = 17
 var POSITIONS_MAX = 500
 var OVERRIDES_MAX = 500
 var WITHDRAWN_MAX = 500
+var KEPT_MAX = 500
 var LNS_NAME_MAX = 64
 var LNS_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
 var SHA256_RE = /^[0-9a-f]{64}$/
@@ -1551,6 +1552,71 @@ function filterWithdrawn(works, rawOrList) {
         out.push(w)
     }
     return out
+}
+
+function readKept(raw) {
+    var arr = Array.isArray(raw) ? raw : readJson(String(raw || ""))
+    if (!Array.isArray(arr)) return []
+    var out = []
+    var seen = {}
+    var i
+    for (i = 0; i < arr.length; i++) {
+        var item = publicWork(arr[i])
+        if (!item || seen[item.cid]) continue
+        seen[item.cid] = true
+        out.push(item)
+    }
+    if (out.length > KEPT_MAX)
+        out = out.slice(out.length - KEPT_MAX)
+    return out
+}
+
+function addKept(raw, work) {
+    var item = publicWork(work)
+    var list = readKept(raw)
+    if (!item) return JSON.stringify(list)
+    var i
+    var found = -1
+    for (i = 0; i < list.length; i++) {
+        if (list[i].cid === item.cid) {
+            found = i
+            break
+        }
+    }
+    if (found >= 0) {
+        var prev = list[found]
+        if (prev.addedAt > 0 && (!item.addedAt || prev.addedAt < item.addedAt))
+            item.addedAt = prev.addedAt
+        list.splice(found, 1)
+    }
+    list.push(item)
+    if (list.length > KEPT_MAX)
+        list = list.slice(list.length - KEPT_MAX)
+    return JSON.stringify(list)
+}
+
+function removeKept(raw, cid) {
+    var key = cleanText(cid, 200)
+    var list = readKept(raw)
+    if (!key) return JSON.stringify(list)
+    var out = []
+    var i
+    for (i = 0; i < list.length; i++) {
+        if (list[i].cid !== key)
+            out.push(list[i])
+    }
+    return JSON.stringify(out)
+}
+
+function isKeptCid(rawOrList, cid) {
+    var key = cleanText(cid, 200)
+    if (!key) return false
+    var list = readKept(rawOrList)
+    var i
+    for (i = 0; i < list.length; i++) {
+        if (list[i].cid === key) return true
+    }
+    return false
 }
 
 // Map a PDF page index (0-based) to the corresponding block index in pageBlocks.

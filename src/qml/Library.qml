@@ -62,6 +62,7 @@ Item {
     property string lastLocalMiss: ""
     property var shelfOwned: ({})
     property int overridesRev: 0
+    property int keptRev: 0
     property bool stoppingShare: false
     property string stoppingCid: ""
     property int stopShareGen: 0
@@ -89,6 +90,7 @@ Item {
     signal saveFailed(var work, string why)
     signal workAvailable(var work)
     signal stopShareDone(string cid, string title, bool ok, string message)
+    signal keptRemoved(string cid, string title)
     signal chainFetchReady(string stagedPath, int size, string chainCid, string lnsName, string sourceLabel)
     signal chainFetchFailed(string why)
 
@@ -217,6 +219,7 @@ Item {
         property string readingPositions: ""
         property string overrides: ""
         property string withdrawn: ""
+        property string kept: ""
         // Test runs set this to a /parallel-shelf-test/... topic (Catalog.topicFor).
         property string topicOverride: ""
     }
@@ -224,6 +227,7 @@ Item {
     readonly property string catalogTopic: Catalog.topicFor(saved.topicOverride)
     readonly property alias savedOverrides: saved.overrides
     readonly property alias savedWithdrawn: saved.withdrawn
+    readonly property alias savedKept: saved.kept
 
     function savedTextFontSize() {
         return Catalog.clampFontSize(saved.textFontSize)
@@ -735,6 +739,8 @@ Item {
         var mine = onlyMine(works)
         var i
         for (i = 0; i < mine.length; i++) add(mine[i].cid)
+        var keptList = readKeptList()
+        for (i = 0; i < keptList.length; i++) add(keptList[i].cid)
         var dl = readDownloaded()
         for (i = 0; i < dl.length; i++) add(dl[i])
         if (saved.catalog) add(saved.catalog)
@@ -791,7 +797,92 @@ Item {
         saved.shelf = ""
         saved.locals = ""
         saved.holds = ""
+        saved.kept = ""
         saved.epoch = shelfEpoch
+    }
+
+    function readKeptList() {
+        return Catalog.readKept(saved.kept)
+    }
+
+    function isKept(work) {
+        if (!work || !work.cid) return false
+        if (isMine(work)) return false
+        return Catalog.isKeptCid(saved.kept, work.cid)
+    }
+
+    function keepWork(work, localPath, rawBytes) {
+        if (!work || !work.cid || isMine(work)) return
+        var cid = Catalog.cleanText(work.cid, 200)
+        if (!cid || isWithdrawnCid(cid)) return
+        var resolvedPath = Catalog.safeSource(localPath)
+        saved.kept = Catalog.addKept(saved.kept, work)
+        rememberDownloaded(cid)
+        if (resolvedPath) {
+            rememberHold(cid, resolvedPath)
+            if (files && typeof files.bindHold === "function") {
+                files.bindHold(cid, resolvedPath, function (ok, stored) {
+                    if (ok && stored) rememberHold(cid, stored)
+                })
+            }
+            if (files && typeof files.rememberSource === "function"
+                    && (Catalog.extensionOf(work.filename) === "pdf" || Catalog.isEpub(work.filename))) {
+                files.rememberSource(cid, resolvedPath, function () {})
+            }
+        } else if (rawBytes && rawBytes.length && !Catalog.isPageStub(rawBytes)
+                && files && typeof files.persistHold === "function") {
+            files.persistHold(cid, rawBytes, function (ok, holdPath) {
+                if (ok && holdPath) rememberHold(cid, holdPath)
+            })
+        }
+        keptRev++
+    }
+
+    function removeKept(work, done) {
+        var cid = work ? Catalog.cleanText(work.cid, 200) : ""
+        if (!work || !cid || !isKept(work)) {
+            if (typeof done === "function") done(false)
+            return
+        }
+        var shownWork = displayWork(work) || work
+        var title = shownWork && shownWork.title ? String(shownWork.title) : ""
+        var oldHold = cardHold(work)
+        var oldDest = destPath(work)
+
+        dropCachedBytes(cid)
+        var k
+        var nextFiles = {}
+        for (k in lastShareFile) if (String(k) !== cid) nextFiles[k] = lastShareFile[k]
+        lastShareFile = nextFiles
+        var nextByCid = {}
+        for (k in byCid) if (String(k) !== cid) nextByCid[k] = byCid[k]
+        byCid = nextByCid
+        var nextDest = {}
+        var workDestKey = destKey(work)
+        for (k in destById) {
+            if (String(k) !== cid && String(k) !== workDestKey)
+                nextDest[k] = destById[k]
+        }
+        destById = nextDest
+        clearRetryWork(cid)
+        forgetHoldSetting(cid)
+        forgetDownloaded(cid)
+        if (files && typeof files.forgetSize === "function") {
+            if (oldHold) files.forgetSize(oldHold)
+            if (oldDest) files.forgetSize(oldDest)
+        }
+        saved.kept = Catalog.removeKept(saved.kept, cid)
+        keptRev++
+
+        function finish() {
+            keptRemoved(cid, title)
+            if (typeof done === "function") done(true)
+        }
+        if (files && typeof files.forgetHold === "function") {
+            files.forgetHold(cid, function () { finish() })
+            return
+        }
+        finish()
     }
 
     function readLocals() {
@@ -956,6 +1047,7 @@ Item {
 
     function restoreShelf() {
         forgetOldShelf()
+        var keptList = Catalog.filterWithdrawn(readKeptList(), saved.withdrawn)
         if (works.length) {
             var owned = 0
             var i
@@ -964,11 +1056,19 @@ Item {
             }
             if (!owned && saved.shelf)
                 restoreMine()
+            if (keptList.length) {
+                var merged = Catalog.filterWithdrawn(Catalog.merge(works, keptList), saved.withdrawn)
+                if (merged.length !== works.length)
+                    works = stampLocals(merged)
+            }
             return
         }
         var listed = Catalog.filterWithdrawn(onlyMine(Catalog.readCatalog(saved.shelf, true) || []), saved.withdrawn)
-        if (listed.length) {
-            works = stampLocals(listed)
+        var combined = keptList.length
+            ? Catalog.filterWithdrawn(Catalog.merge(listed, keptList), saved.withdrawn)
+            : listed
+        if (combined.length) {
+            works = stampLocals(combined)
             persistShelf()
         }
     }
@@ -1719,6 +1819,10 @@ Item {
             if (source) view.source = source
             if (hold) view.holdPath = hold
             view.mine = true
+        } else if (isKept(view)) {
+            var keptHold = cardHold(view)
+            if (keptHold) view.holdPath = keptHold
+            view.kept = true
         }
         return view
     }
@@ -2116,7 +2220,7 @@ Item {
         openingWork = work
         openWatch.restart()
         fetchProgress = 0
-        var cached = isMine(work) ? viewBytes(work) : ""
+        var cached = (isMine(work) || isKept(work)) ? viewBytes(work) : ""
         if (cached) {
             lastFetchFrom = "lastShare"
             fetchProgress = 1
@@ -2182,7 +2286,7 @@ Item {
         }
 
         function askCoreHold() {
-            var canCheckHold = isMine(work) || !!(work && Catalog.validChainCid(work.chain))
+            var canCheckHold = isMine(work) || isKept(work) || !!(work && Catalog.validChainCid(work.chain))
             if (triedCoreHold || !canCheckHold || !files || typeof files.caller !== "function") {
                 askCoreSource()
                 return
@@ -2242,7 +2346,22 @@ Item {
                 }
                 if (n > 1000)
                     beginDisk(path, origin)
-                else {
+                else if (n > 0 && Catalog.extensionOf(work.filename) === "pdf"
+                        && typeof files.readAll === "function") {
+                    files.readAll(path, 0, function (p) {
+                        if (p > fetchProgress && p < 1) fetchProgress = p
+                    }, function (bytes) {
+                        if (!openingWork || openingWork.cid !== work.cid) return
+                        if (bytes && Catalog.isPdf(bytes)) {
+                            lastFetchFrom = origin || "hold"
+                            dropJob()
+                            openFromHold(work, bytes)
+                            next()
+                            return
+                        }
+                        onMiss()
+                    })
+                } else {
                     log("open miss local cid=" + work.cid + " path=" + path + " n=" + n)
                     onMiss()
                 }
@@ -2253,20 +2372,20 @@ Item {
         var disk = ""
         var diskOrigin = "hold"
         var hasChain = !!(work && Catalog.validChainCid(work.chain))
-        // Others never stream a catalog dest/source. Works with `chain` try
-        // the local hold first, then Logos Storage, then LEZ.
+        // Others never stream a catalog dest/source. Kept works and works with
+        // `chain` try the local hold first, then Logos Storage, then LEZ.
         if (isMine(work)) {
             disk = cardHold(filled) || ""
             if (!disk) {
                 disk = cardSource(filled) || ""
                 if (disk) diskOrigin = "source"
             }
-        } else if (hasChain) {
+        } else if (isKept(work) || hasChain) {
             disk = cardHold(filled) || ""
         }
         if (disk)
             considerPath(disk, askCoreHold, diskOrigin)
-        else if (isMine(work) || hasChain)
+        else if (isMine(work) || isKept(work) || hasChain)
             askCoreHold()
         else
             beginStorage()
@@ -2274,7 +2393,7 @@ Item {
 
     function openHoldOrFail(work) {
         var want = work && work.size > 0 ? work.size : 0
-        if (!isMine(work) || !files || typeof files.loadHold !== "function") {
+        if (!(isMine(work) || isKept(work)) || !files || typeof files.loadHold !== "function") {
             if (!isMine(work)) scheduleRetryWork(work)
             fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
             return
@@ -2287,7 +2406,7 @@ Item {
                 openFromHold(work, bytes)
                 return
             }
-            fetchFailed(work, Catalog.CHOOSE_AGAIN)
+            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
         }, function (p) {
             if (p > fetchProgress && p < 1) fetchProgress = p
         })
@@ -2533,6 +2652,8 @@ Item {
                         next()
                         return
                     }
+                    if (!isMine(work))
+                        keepWork(work, path, "")
                     finishOk()
                 })
             }
@@ -2635,7 +2756,7 @@ Item {
                 fromStorage()
                 return
             }
-            if ((isMine(work) || Catalog.validChainCid(work.chain))
+            if ((isMine(work) || isKept(work) || Catalog.validChainCid(work.chain))
                     && files && typeof files.caller === "function") {
                 files.caller("parallel_shelf_core", "readHold", [work.cid], function (r) {
                     copyPath(Catalog.pathOf(r && r.value), isMine(work) ? fromSource : fromDest)
@@ -2702,14 +2823,14 @@ Item {
         if (files && typeof files.probe === "function") {
             files.probe(dest, function (n) {
                 if (!openingWork || openingWork.cid !== work.cid) return
-                // Others always downloadToUrl the CID. Mine opens a dest
-                // already cached on this machine when present.
-                if (isMine(work) && Catalog.isEpub(work.filename) && n >= 22) {
+                // Others always downloadToUrl the CID. Mine and kept works open a
+                // dest already cached on this machine when present.
+                if ((isMine(work) || isKept(work)) && Catalog.isEpub(work.filename) && n >= 22) {
                     log("open dest already cid=" + work.cid + " n=" + n)
                     openEpubFromDisk(work, dest, "downloadToUrl")
                     return
                 }
-                if (isMine(work) && n > 1000) {
+                if ((isMine(work) || isKept(work)) && n > 1000) {
                     log("open dest already cid=" + work.cid + " n=" + n)
                     openFromDest(work, dest)
                     return
@@ -2972,7 +3093,7 @@ Item {
         }
         started.triedHold = true
         var work = started.work
-        if (!isMine(work) || !work || !files || typeof files.loadHold !== "function") {
+        if (!(isMine(work) || isKept(work)) || !work || !files || typeof files.loadHold !== "function") {
             finishJob(false, isMine(work) ? Catalog.CHOOSE_AGAIN : miss)
             return
         }
@@ -2986,7 +3107,7 @@ Item {
                 finishJob(true, "")
                 return
             }
-            finishJob(false, Catalog.CHOOSE_AGAIN)
+            finishJob(false, isMine(work) ? Catalog.CHOOSE_AGAIN : miss)
         }, function (p) {
             if (p > fetchProgress && p < 1) fetchProgress = p
         })
@@ -3435,6 +3556,8 @@ Item {
             if (ok) {
                 clearRetryWork(done.cid)
                 rememberDownloaded(done.cid)
+                if (done.work && !isMine(done.work))
+                    keepWork(done.work, done.path, bytes)
                 deliverJoinedSaves(done, true, "")
                 if (done.wantOpen && openWork && done.path)
                     openJoinedFromDisk(openWork, done.path)
@@ -3455,6 +3578,8 @@ Item {
         } else if (ok && !bytes.length && done.path && openWork && Catalog.extensionOf(openWork.filename) === "pdf") {
             clearRetryWork(done.cid)
             rememberDownloaded(done.cid)
+            if (!isMine(openWork))
+                keepWork(openWork, done.path, "")
             deliverJoinedSaves(done, true, "")
             openFromDest(openWork, done.path)
             next()
@@ -3462,6 +3587,8 @@ Item {
         } else if (ok && done.path && openWork && Catalog.isEpub(openWork.filename)) {
             clearRetryWork(done.cid)
             rememberDownloaded(done.cid)
+            if (!isMine(openWork))
+                keepWork(openWork, done.path, "")
             deliverJoinedSaves(done, true, "")
             openEpubFromDisk(openWork, done.path, "downloadToUrl")
             return
@@ -3489,6 +3616,8 @@ Item {
             } else {
                 clearRetryWork(done.cid)
                 rememberDownloaded(done.cid)
+                if (!isMine(openWork))
+                    keepWork(openWork, done.path, bytes)
                 deliverJoinedSaves(done, true, "")
                 textReady(openWork, Catalog.utf8decode(bytes))
             }
@@ -3496,6 +3625,8 @@ Item {
                 || Catalog.isPdf(bytes))) {
             clearRetryWork(done.cid)
             rememberDownloaded(done.cid)
+            if (!isMine(openWork))
+                keepWork(openWork, done.path, bytes)
             deliverJoinedSaves(done, true, "")
             if (isMine(openWork))
                 holdShared(openWork.cid, bytes)
@@ -3679,6 +3810,8 @@ Item {
                                 if (stale()) return
                                 rememberHold(work.cid, finalHold)
                                 clearRetryWork(work.cid)
+                                if (!isMine(work))
+                                    keepWork(work, finalHold, "")
                                 lastFetchFrom = "lez"
                                 if (mode === "save") {
                                     if (!saveDest || typeof files.copyFile !== "function") {

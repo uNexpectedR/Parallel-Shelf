@@ -1133,3 +1133,32 @@ test("LNS resolve, fetch_cid_blob parsing, missing-module detection, and type ch
   assert.equal(c.sniffExtension("PK\x03\x04epub"), "epub")
   assert.equal(c.sniffExtension("Hello plain book\n"), "txt")
 })
+
+test("kept works store cleans, dedupes by CID, removes, and survives serialization", () => {
+  let raw = ""
+  same(c.readKept(raw), [])
+  assert.equal(c.isKeptCid(raw, river.cid), false)
+
+  raw = c.addKept(raw, { ...river, source: "/Users/me/secret.txt", mine: true })
+  assert.equal(c.isKeptCid(raw, river.cid), true)
+  const list1 = c.readKept(raw)
+  assert.equal(list1.length, 1)
+  assert.equal(list1[0].cid, river.cid)
+  assert.equal(list1[0].mine, undefined)
+  assert.equal(list1[0].source, undefined)
+
+  // Adding the same CID again updates in place without duplicating and preserves earlier addedAt.
+  raw = c.addKept(raw, { ...river, addedAt: river.addedAt + 5000 })
+  const list2 = c.readKept(raw)
+  assert.equal(list2.length, 1)
+  assert.equal(list2[0].addedAt, river.addedAt)
+
+  raw = c.addKept(raw, night)
+  assert.equal(c.readKept(raw).length, 2)
+  assert.equal(c.isKeptCid(raw, night.cid), true)
+
+  raw = c.removeKept(raw, river.cid)
+  assert.equal(c.isKeptCid(raw, river.cid), false)
+  assert.equal(c.isKeptCid(raw, night.cid), true)
+  assert.equal(c.readKept(raw).length, 1)
+})

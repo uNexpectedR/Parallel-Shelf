@@ -36,7 +36,13 @@ Rectangle {
     property alias chaptersButton: chaptersBtn
     property alias editButton: readerEditBtn
     property alias stopSharingButton: readerStopBtn
+    property alias removeFromShelfButton: readerRemoveKeptBtn
+    property alias confirmRemoveKeptButton: confirmRemoveKeptBtn
+    property alias cancelRemoveKeptButton: cancelRemoveKeptBtn
+    property bool isKept: false
+    property bool canEdit: true
     property bool canStopSharing: false
+    property bool confirmingRemoveKept: false
     // Download from inside the book: same save as the shelf's Download.
     property bool saving: false
     property bool saveBusy: false
@@ -61,6 +67,7 @@ Rectangle {
     signal editRequested(var work)
     signal downloadRequested(var work)
     signal stopSharingRequested(var work)
+    signal removeFromShelfRequested(var work)
     signal retryRequested(var work)
     property bool fullScreen: false
     readonly property bool narrow: panel.width < 480
@@ -364,6 +371,15 @@ Rectangle {
             panel.focusReader()
     }
 
+    onWorkChanged: {
+        panel.confirmingRemoveKept = false
+    }
+
+    onIsKeptChanged: {
+        if (!panel.isKept)
+            panel.confirmingRemoveKept = false
+    }
+
     onVisibleChanged: {
         if (visible) {
             panel.focusReader()
@@ -375,6 +391,7 @@ Rectangle {
             panel.resetWheelState()
             panel._pendingScrollEdge = ""
             panel.chaptersOpen = false
+            panel.confirmingRemoveKept = false
         }
     }
 
@@ -382,7 +399,10 @@ Rectangle {
         if (!panel.visible)
             return
         if (event.key === Qt.Key_Escape) {
-            if (panel.chaptersOpen) {
+            if (panel.confirmingRemoveKept) {
+                panel.confirmingRemoveKept = false
+                panel.focusReader()
+            } else if (panel.chaptersOpen) {
                 panel.chaptersOpen = false
                 panel.focusReader()
             } else if (panel.fullScreen) {
@@ -712,6 +732,7 @@ Rectangle {
                 objectName: "readerEditButton"
                 pal: panel.pal
                 compact: true
+                visible: panel.canEdit
                 text: "Edit"
                 onClicked: {
                     if (panel.work)
@@ -733,6 +754,81 @@ Rectangle {
                 }
             }
 
+            ShelfButton {
+                id: readerRemoveKeptBtn
+                objectName: "readerRemoveFromShelfButton"
+                pal: panel.pal
+                compact: true
+                visible: panel.isKept && !panel.confirmingRemoveKept
+                text: "Remove from my shelf"
+                onClicked: {
+                    panel.confirmingRemoveKept = true
+                }
+            }
+
+        }
+
+        Rectangle {
+            id: removeKeptConfirmBox
+            objectName: "readerRemoveConfirmBox"
+            visible: panel.isKept && panel.confirmingRemoveKept
+            width: parent.width
+            height: removeKeptConfirmCol.implicitHeight + 16
+            radius: 6
+            color: panel.pal.paper
+            border.width: 1
+            border.color: panel.pal.line
+
+            Column {
+                id: removeKeptConfirmCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.margins: 10
+                spacing: 6
+
+                Text {
+                    objectName: "readerRemoveConfirmText"
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    color: panel.pal.ink
+                    font.pixelSize: 12
+                    text: "Remove this book from Your Shelf and delete its local copy? It will stay on Parallel Shelf."
+                }
+
+                Flow {
+                    id: removeKeptConfirmActions
+                    width: parent.width
+                    spacing: 8
+
+                    ShelfButton {
+                        id: confirmRemoveKeptBtn
+                        objectName: "readerRemoveConfirmButton"
+                        pal: panel.pal
+                        compact: true
+                        primary: true
+                        text: "Remove"
+                        onClicked: {
+                            panel.confirmingRemoveKept = false
+                            if (panel.work)
+                                panel.removeFromShelfRequested(panel.work)
+                        }
+                    }
+
+                    ShelfButton {
+                        id: cancelRemoveKeptBtn
+                        objectName: "readerRemoveCancelButton"
+                        pal: panel.pal
+                        compact: true
+                        text: "Cancel"
+                        onClicked: {
+                            panel.confirmingRemoveKept = false
+                            panel.focusReader()
+                        }
+                    }
+                }
+            }
         }
 
         Text {

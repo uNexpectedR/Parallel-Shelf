@@ -37,6 +37,11 @@ Rectangle {
     property alias editButton: readerEditBtn
     property alias stopSharingButton: readerStopBtn
     property bool canStopSharing: false
+    // Download from inside the book: same save as the shelf's Download.
+    property bool saving: false
+    property bool saveBusy: false
+    property string saveNote: ""
+    property alias downloadButton: readerDownloadBtn
     property bool stoppingShare: false
     readonly property bool pdfReady: pdfEngine.status === Loader.Ready
             && pdfEngine.item
@@ -52,6 +57,7 @@ Rectangle {
     signal chapterRequested(int chapterIndex, bool goToEnd)
     signal textPositionChanged(int chapterIndex, int blockIndex)
     signal editRequested(var work)
+    signal downloadRequested(var work)
     signal stopSharingRequested(var work)
     property bool fullScreen: false
     property real zoom: 1
@@ -644,6 +650,19 @@ Rectangle {
             }
 
             ShelfButton {
+                id: readerDownloadBtn
+                objectName: "readerDownloadButton"
+                pal: panel.pal
+                compact: true
+                enabled: !panel.saveBusy
+                text: panel.saving ? "Downloading…" : "Download"
+                onClicked: {
+                    if (panel.work)
+                        panel.downloadRequested(panel.work)
+                }
+            }
+
+            ShelfButton {
                 id: readerEditBtn
                 objectName: "readerEditButton"
                 pal: panel.pal
@@ -667,6 +686,19 @@ Rectangle {
                     if (panel.work)
                         panel.stopSharingRequested(panel.work)
                 }
+            }
+
+            Text {
+                objectName: "readerSaveNote"
+                visible: panel.saveNote.length > 0
+                anchors.verticalCenter: readerEditBtn.verticalCenter
+                width: Math.max(80, heading.width - x)
+                elide: Text.ElideMiddle
+                textFormat: Text.PlainText
+                color: panel.pal.mute
+                font.pixelSize: 12
+                font.family: "Avenir Next"
+                text: panel.saveNote
             }
         }
     }

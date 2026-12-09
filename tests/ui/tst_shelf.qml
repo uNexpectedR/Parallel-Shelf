@@ -1294,6 +1294,35 @@ Item {
             }
         }
 
+        function test_book_view_download_saves_and_says_where() {
+            var ana = install()
+            running(ana)
+            var body = "%PDF-1.4\n/Type/Page\n" + Array(900).join(" ")
+            share(ana, "Book View Save", "Ana", file("book-view-save.pdf", body))
+            var work = ana.shelf.shown[0]
+            waitPersist(ana, work.cid, work.size)
+            tryVerify(function () { return ana.basecamp.pending.length === 0 }, 3000)
+
+            ana.shelf.open(work)
+            tryVerify(function () { return ana.shelf.readerPanel.visible }, 3000)
+            var btn = ana.shelf.readerPanel.downloadButton
+            verify(btn && btn.visible, "Download is in the book view")
+            compare(String(btn.text), "Download")
+            var savedPath = ""
+            ana.shelf.library.saveReady.connect(function (w, path) { savedPath = path })
+            waitForRendering(ana.shelf.readerPanel)
+            mouseClick(btn)
+            tryVerify(function () { return savedPath.length > 0 }, 20000, "book view Download wrote the file")
+            verify(savedPath.indexOf("/Downloads/Parallel Shelf/") >= 0)
+            compare(Bytes.readFile(savedPath), body)
+            var note = findNamed(ana.shelf.readerPanel, "readerSaveNote")
+            tryVerify(function () {
+                return note && note.visible && String(note.text).indexOf("Saved to Downloads/Parallel Shelf/") === 0
+            }, 3000, "book view says where it was saved")
+            compare(String(btn.text), "Download")
+            ana.shelf.closeReader()
+        }
+
         function test_download_writes_farewell_to_downloads() {
             var pdf = dir + "/farewell-to-westphalia-foss-edition.pdf"
             var bytes = Bytes.readFile(pdf)

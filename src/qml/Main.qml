@@ -36,6 +36,7 @@ Item {
     // Below this width the two bookcases stack and the header wraps.
     readonly property bool narrow: width < 700
     property var saving: null
+    property string readerSaveNote: ""
     property var reading: null
     property var readingPages: []
     property string readingNote: ""
@@ -802,6 +803,7 @@ Item {
             readingPath = ""
             readingEpub = Catalog.isEpub(work.filename)
             readingPosReady = false
+            readerSaveNote = ""
             readingEpubInfo = null
             readingChapter = 0
             readingChapterCache = ({})
@@ -1101,11 +1103,15 @@ Item {
             root.notice = msg
             if (root.listening && work && root.listening.id === work.id)
                 root.listeningNote = msg
+            if (root.reading && work && root.reading.id === work.id)
+                root.readerSaveNote = msg
         }
 
         onSaveFailed: function (work, why) {
             root.saving = null
             root.notice = why
+            if (root.reading && work && root.reading.id === work.id)
+                root.readerSaveNote = why
         }
     }
 
@@ -1523,6 +1529,13 @@ Item {
         stoppingShare: library.stoppingShare
         onClosed: root.closeReader()
         onEditRequested: function (w) { root.openEdit(w) }
+        onDownloadRequested: function (w) {
+            root.readerSaveNote = ""
+            if (w) root.download(w)
+        }
+        saving: !!(root.saving && root.reading && root.saving.id === root.reading.id)
+        saveBusy: library.saveBusy
+        saveNote: root.readerSaveNote
         onStopSharingRequested: function (w) { root.openStopSharing(w) }
         onPdfPageReady: {
             paintWatch.stop()

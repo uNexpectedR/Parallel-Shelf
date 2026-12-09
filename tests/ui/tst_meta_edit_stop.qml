@@ -224,16 +224,18 @@ Item {
 
             var leftCase = findNamed(ana.shelf, "leftCase")
             verify(leftCase !== null)
-            tryVerify(function () { return findNamed(leftCase, "cardEditButton") !== null }, 3000)
+            tryVerify(function () { return findNamed(leftCase, "cardEditedMark") !== null }, 3000)
+            compare(findNamed(leftCase, "cardEditButton"), null, "Edit is not on the shelf card")
             var editedMark = findNamed(leftCase, "cardEditedMark")
             verify(editedMark !== null)
             compare(editedMark.visible, false)
 
             var sendsBefore = network.history.length
-            // Cards are rebuilt as covers paint: look the button up right before the click.
-            waitForRendering(leftCase)
-            wait(300)
-            mouseClick(findNamed(leftCase, "cardEditButton"))
+            // Edit lives in the book view.
+            ana.shelf.open(ana.shelf.shownMine[0])
+            tryVerify(function () { return ana.shelf.readerPanel.visible }, 3000)
+            waitForRendering(ana.shelf.readerPanel)
+            mouseClick(ana.shelf.readerPanel.editButton)
 
             var dlg = ana.shelf.editDialog
             tryVerify(function () { return dlg.visible }, 2000)
@@ -249,6 +251,7 @@ Item {
             waitForRendering(dlg.saveButton)
             mouseClick(dlg.saveButton)
             tryVerify(function () { return !dlg.visible }, 2000)
+            ana.shelf.closeReader()
 
             // Card updates, shows "edited" mark, no catalog re-announcement happens.
             compare(ana.shelf.shownMine[0].title, "Corrected Title")
@@ -296,16 +299,16 @@ Item {
             compare(ana2.shelf.shownMine[0].edited, true)
 
             // "Use original" restores original title & author and clears edited mark.
-            var leftCase2 = findNamed(ana2.shelf, "leftCase")
-            tryVerify(function () { return findNamed(leftCase2, "cardEditButton") !== null }, 3000)
-            var editBtn2 = findNamed(leftCase2, "cardEditButton")
-            waitForRendering(editBtn2)
-            mouseClick(editBtn2)
+            ana2.shelf.open(ana2.shelf.shownMine[0])
+            tryVerify(function () { return ana2.shelf.readerPanel.visible }, 3000)
+            waitForRendering(ana2.shelf.readerPanel)
+            mouseClick(ana2.shelf.readerPanel.editButton)
             var dlg2 = ana2.shelf.editDialog
             tryVerify(function () { return dlg2.visible }, 2000)
             waitForRendering(dlg2.originalButton)
             mouseClick(dlg2.originalButton)
             tryVerify(function () { return !dlg2.visible }, 2000)
+            ana2.shelf.closeReader()
 
             compare(ana2.shelf.shownMine[0].title, "Original Title")
             compare(ana2.shelf.shownMine[0].author, "Original Author")
@@ -343,13 +346,8 @@ Item {
 
             var leftCase = findNamed(ana.shelf, "leftCase")
             var rightCase = findNamed(ana.shelf, "rightCase")
-            tryVerify(function () { return findNamed(leftCase, "cardStopSharingButton") !== null }, 3000)
-            tryVerify(function () { return findNamed(rightCase, "cardStopSharingButton") !== null }, 3000)
-
-            var ownStopBtn = findNamed(leftCase, "cardStopSharingButton")
-            var otherStopBtn = findNamed(rightCase, "cardStopSharingButton")
-            compare(ownStopBtn.visible, true, "Stop sharing shown on own book card")
-            compare(otherStopBtn.visible, false, "Stop sharing NOT offered on other person's book card")
+            compare(findNamed(leftCase, "cardStopSharingButton"), null, "Stop sharing is not on the shelf card")
+            compare(findNamed(rightCase, "cardStopSharingButton"), null, "Stop sharing is not on the shelf card")
 
             // Reader header also hides Stop sharing on other person's book and shows it on own book.
             ana.shelf.open(ana.shelf.shownOthers[0])
@@ -367,8 +365,10 @@ Item {
             var callsBefore = ana.basecamp.calls.length
             var historyBefore = network.history.length
 
-            waitForRendering(ownStopBtn)
-            mouseClick(ownStopBtn)
+            ana.shelf.open(ana.shelf.shownMine[0])
+            tryVerify(function () { return ana.shelf.readerPanel.visible }, 3000)
+            waitForRendering(ana.shelf.readerPanel)
+            mouseClick(ana.shelf.readerPanel.stopSharingButton)
             var stopDlg = ana.shelf.stopDialog
             tryVerify(function () { return stopDlg.visible }, 2000)
             waitForRendering(stopDlg.confirmButton)

@@ -688,18 +688,20 @@ Rectangle {
                 }
             }
 
-            Text {
-                objectName: "readerSaveNote"
-                visible: panel.saveNote.length > 0
-                anchors.verticalCenter: readerEditBtn.verticalCenter
-                width: Math.max(80, heading.width - x)
-                elide: Text.ElideMiddle
-                textFormat: Text.PlainText
-                color: panel.pal.mute
-                font.pixelSize: 12
-                font.family: "Avenir Next"
-                text: panel.saveNote
-            }
+        }
+
+        Text {
+            objectName: "readerSaveNote"
+            visible: panel.saveNote.length > 0
+            width: parent.width
+            wrapMode: Text.WrapAnywhere
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            color: panel.pal.mute
+            font.pixelSize: 12
+            font.family: "Avenir Next"
+            text: panel.saveNote
         }
     }
 

@@ -54,12 +54,24 @@ Rectangle {
     property int _metaGen: 0
     property string _metaPath: ""
     property int metaDebounceMs: 300
+    property int metaRetryMs: 1500
 
     Timer {
         id: metaDebounce
         interval: Math.max(10, panel.metaDebounceMs)
         repeat: false
         onTriggered: panel.requestMeta(panel._metaPath)
+    }
+
+    Timer {
+        id: metaRetry
+        property string path: ""
+        interval: Math.max(10, panel.metaRetryMs)
+        repeat: false
+        onTriggered: {
+            if (metaRetry.path && metaRetry.path === panel._metaPath)
+                panel.requestMeta(metaRetry.path, 1)
+        }
     }
 
     function applyFileMeta(meta) {
@@ -90,8 +102,10 @@ Rectangle {
                            || (panel.authorAuto && authorField.text.length > 0)
     }
 
-    function requestMeta(rawPath) {
+    function requestMeta(rawPath, attempt) {
         metaDebounce.stop()
+        metaRetry.stop()
+        var tryNum = attempt ? Number(attempt) : 0
         var clean = Catalog.pathOf(rawPath).replace(/\/+$/, "")
         panel._metaPath = clean
         var gen = ++panel._metaGen
@@ -102,7 +116,18 @@ Rectangle {
         panel.files.fileMeta(clean, function (meta) {
             if (gen !== panel._metaGen || clean !== panel._metaPath)
                 return
-            if (!meta) return
+            if (!meta) {
+                if (tryNum === 0) {
+                    panel.applyFileMeta({
+                        title: Catalog.titleFromFilename(clean),
+                        author: "",
+                        source: "filename"
+                    })
+                    metaRetry.path = clean
+                    metaRetry.restart()
+                }
+                return
+            }
             panel.applyFileMeta(meta)
         })
     }
@@ -110,6 +135,8 @@ Rectangle {
     function reset() {
         if (dialog.item && dialog.item.picking) dialog.item.close()
         metaDebounce.stop()
+        metaRetry.stop()
+        metaRetry.path = ""
         panel._metaGen++
         panel._metaPath = ""
         panel._fillingMeta = true
@@ -386,6 +413,8 @@ Rectangle {
                 if (clean === panel._metaPath) return
                 panel._metaGen++
                 panel._metaPath = clean
+                metaRetry.stop()
+                metaRetry.path = ""
                 if (clean && clean.charAt(0) === "/" && Catalog.kindOf(Catalog.fileNameOf(clean)))
                     metaDebounce.restart()
                 else

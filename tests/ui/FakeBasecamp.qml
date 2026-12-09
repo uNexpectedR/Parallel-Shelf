@@ -57,6 +57,7 @@ Item {
     property bool holdFileMeta: false               // hold fileMeta replies until flushFileMeta()
     property var heldFileMetaSteps: []
     property var fileMetaMap: ({})                  // optional test map: path -> {title, author, source}
+    property int fileMetaTimeouts: 0                // fail first N core fileMeta calls with timeout
     property int fileSizeTimeouts: 0                // fail first N core fileSize calls with timeout
     property var watchers: ({})
     property bool sandboxImagesEnabled: false       // Basecamp 0.4.1+ SandboxImages QML API
@@ -496,6 +497,10 @@ Item {
         }
         if (method === "fileMeta") {
             if (wrong(method, args, ["string"])) return failed("bad arguments")
+            if (fake.fileMetaTimeouts > 0) {
+                fake.fileMetaTimeouts--
+                return failed("timeout")
+            }
             var metaPath = String(args[0] || "")
             if (fake.fileMetaMap && fake.fileMetaMap[metaPath])
                 return ok(fake.fileMetaMap[metaPath])

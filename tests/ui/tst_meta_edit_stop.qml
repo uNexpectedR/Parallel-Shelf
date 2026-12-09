@@ -214,6 +214,41 @@ Item {
             compare(upload.authorInput.text, "Fresh Author")
         }
 
+        function test_autofill_survives_first_meta_timeout() {
+            var path = file("Documents/my-first-book.txt", "hello world")
+            var map = {}
+            map[path] = { title: "Core Title", author: "Core Author", source: "epub" }
+
+            var ana = install({ fileMetaMap: map, fileMetaTimeouts: 1 })
+            running(ana)
+
+            waitForRendering(ana.shelf.addButton)
+            mouseClick(ana.shelf.addButton)
+            var upload = ana.shelf.uploadPanel
+            tryVerify(function () { return upload.visible }, 2000)
+            waitForRendering(upload)
+
+            upload.metaRetryMs = 100
+            upload.setSource(path)
+
+            var fallbackTitle = Catalog.titleFromFilename(path)
+            tryVerify(function () { return upload.titleInput.text === fallbackTitle }, 3000,
+                      "filename title applied after first meta timeout")
+            tryVerify(function () {
+                return upload.titleInput.text === "Core Title"
+                    && upload.authorInput.text === "Core Author"
+            }, 3000, "retry replaced filename title with core metadata")
+
+            var metaCalls = 0
+            var i
+            for (i = 0; i < ana.basecamp.calls.length; i++) {
+                var c = ana.basecamp.calls[i]
+                if (c.module === "parallel_shelf_core" && c.method === "fileMeta")
+                    metaCalls++
+            }
+            compare(metaCalls, 2)
+        }
+
         function test_edit_override_search_mark_original_and_restart() {
             var ana = install()
             running(ana)

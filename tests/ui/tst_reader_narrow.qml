@@ -305,5 +305,105 @@ Item {
             verify(saveNote !== null && saveNote.visible, "readerSaveNote is visible")
             verify(saveNote.width > 100, "readerSaveNote width > 100 (got " + saveNote.width + ")")
         }
+
+        function test_turner_fits_at_590_and_330() {
+            var epub = dir + "/pride-and-prejudice-pg1342-noimages.epub"
+            var ana = install({ sandboxImagesEnabled: true })
+            ana.width = 622
+            ana.height = 800
+            running(ana)
+
+            share(ana, "Pride and Prejudice", "Jane Austen", epub)
+            ana.shelf.open(ana.shelf.shown[0])
+
+            var panel = ana.shelf.readerPanel
+            tryVerify(function () {
+                return panel.visible
+                    && panel.showingEpub
+                    && panel.inTextReader
+                    && panel.textChapters.length > 1
+                    && panel.textReader.screenCount > 0
+            }, 20000, "EPUB opened at 590 panel width")
+
+            function checkTurner(label) {
+                waitForRendering(panel)
+                var names = ["prevButton", "pageJump", "goButton", "pageIndicator", "nextButton"]
+                var map = {}
+                var list = []
+                var i
+                var j
+                for (i = 0; i < names.length; i++) {
+                    var item = findNamed(panel, names[i])
+                    verify(item !== null && item.visible, label + ": " + names[i] + " visible")
+                    var b = box(panel, item)
+                    verify(b.w > 0 && b.h > 0, label + ": " + names[i] + " non-empty")
+                    insidePanel(panel, b, label + " " + names[i])
+                    verify(b.y >= 0, label + " " + names[i] + " y >= 0 (got " + b.y + ")")
+                    verify(b.y + b.h <= panel.height,
+                           label + " " + names[i] + " bottom <= panel.height (" + (b.y + b.h) + " <= " + panel.height + ")")
+                    map[names[i]] = b
+                    list.push(b)
+                }
+                for (i = 0; i < list.length; i++) {
+                    for (j = i + 1; j < list.length; j++) {
+                        verify(!intersects(list[i], list[j]),
+                               label + ": " + names[i] + " and " + names[j] + " must not intersect")
+                    }
+                }
+                return map
+            }
+
+            function centerY(b) {
+                return b.y + b.h / 2
+            }
+
+            function checkSingleRowWide(b, label) {
+                verify(b.pageIndicator.w > 40, label + ": pageIndicator visible width > 40 (got " + b.pageIndicator.w + ")")
+                var cy = centerY(b.prevButton)
+                verify(Math.abs(centerY(b.pageJump) - cy) <= 1, label + ": pageJump shares vertical centre")
+                verify(Math.abs(centerY(b.goButton) - cy) <= 1, label + ": goButton shares vertical centre")
+                verify(Math.abs(centerY(b.pageIndicator) - cy) <= 1, label + ": pageIndicator shares vertical centre")
+                verify(Math.abs(centerY(b.nextButton) - cy) <= 1, label + ": nextButton shares vertical centre")
+                verify(Math.abs(b.prevButton.y - b.goButton.y) <= 1, label + ": prevButton and goButton share y")
+                verify(Math.abs(b.prevButton.y - b.nextButton.y) <= 1, label + ": prevButton and nextButton share y")
+                verify(b.prevButton.x + b.prevButton.w <= b.pageJump.x, label + ": prevButton left of pageJump")
+                verify(b.pageJump.x + b.pageJump.w <= b.goButton.x, label + ": pageJump left of goButton")
+                verify(b.goButton.x + b.goButton.w <= b.pageIndicator.x, label + ": goButton left of pageIndicator")
+                verify(b.pageIndicator.x + b.pageIndicator.w <= b.nextButton.x, label + ": pageIndicator left of nextButton")
+            }
+
+            // 590 px panel width: unchanged single-line wide row
+            compare(panel.width, 590)
+            var b590 = checkTurner("590")
+            checkSingleRowWide(b590, "590")
+
+            // 330 px panel width: line 1 = page label centred, line 2 = Previous · [field][Go] · Next
+            ana.width = 362
+            ana.height = 800
+            compare(panel.width, 330)
+            var b330 = checkTurner("330")
+            verify(b330.pageIndicator.y + b330.pageIndicator.h <= b330.prevButton.y,
+                   "330: pageIndicator sits above Previous")
+            var cy330 = centerY(b330.prevButton)
+            verify(Math.abs(centerY(b330.pageJump) - cy330) <= 1, "330: pageJump shares line 2 centre")
+            verify(Math.abs(centerY(b330.goButton) - cy330) <= 1, "330: goButton shares line 2 centre")
+            verify(Math.abs(centerY(b330.nextButton) - cy330) <= 1, "330: nextButton shares line 2 centre")
+            verify(b330.prevButton.x + b330.prevButton.w <= b330.pageJump.x, "330: prevButton left of pageJump")
+            verify(b330.pageJump.x + b330.pageJump.w <= b330.goButton.x, "330: pageJump left of goButton")
+            verify(b330.goButton.x + b330.goButton.w <= b330.nextButton.x, "330: goButton left of nextButton")
+
+            // 258 px panel width (390 real window / 290 install): 3-row fallback, zero overlap
+            ana.width = 290
+            ana.height = 800
+            compare(panel.width, 258)
+            checkTurner("258")
+
+            // Return to 590 px panel width: wide single-line row restores cleanly with no stale state
+            ana.width = 622
+            ana.height = 800
+            compare(panel.width, 590)
+            var b590Back = checkTurner("590-back")
+            checkSingleRowWide(b590Back, "590-back")
+        }
     }
 }

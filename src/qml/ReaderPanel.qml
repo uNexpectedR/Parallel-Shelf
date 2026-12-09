@@ -1223,16 +1223,59 @@ Rectangle {
         anchors.left: rule.left
         anchors.right: rule.right
         anchors.bottomMargin: 18
-        height: panel.narrow ? 124 : 44
         visible: panel.hasActiveContent
+
+        readonly property real gap: 8
+        readonly property real prevW: Math.ceil(prevBtn.implicitWidth)
+        readonly property real nextW: Math.ceil(nextBtn.implicitWidth)
+        readonly property real goToW: Math.ceil(goToLabel.implicitWidth)
+        readonly property real jumpW: jump.width
+        readonly property real goW: Math.ceil(goBtn.implicitWidth)
+        readonly property real indW: Math.ceil(pageIndicatorMeasure.implicitWidth)
+
+        readonly property real wideCenterW: goToW + gap + jumpW + gap + goW + gap + indW
+        readonly property real compactJumpW: jumpW + gap + goW
+        readonly property real compactGoToJumpW: goToW + gap + compactJumpW
+
+        readonly property bool wideMode: width >= prevW + gap + wideCenterW + gap + nextW
+        readonly property bool twoRowMode: !wideMode && width >= prevW + gap + compactJumpW + gap + nextW
+        readonly property bool showGoTo: wideMode || (twoRowMode && width >= prevW + gap + compactGoToJumpW + gap + nextW)
+
+        readonly property real row2Y: Math.max(22, Math.ceil(pageIndicatorMeasure.implicitHeight) + 6)
+        readonly property real row3Y: row2Y + 52
+        readonly property real navRowY: wideMode ? 0 : row2Y
+        readonly property real jumpRowY: wideMode ? 0 : (twoRowMode ? row2Y : row3Y)
+
+        readonly property real centerGroupX: {
+            if (wideMode) {
+                var ideal = Math.round((width - wideCenterW) / 2)
+                var minX = Math.ceil(prevW + gap)
+                var maxX = Math.floor(width - nextW - gap - wideCenterW)
+                return Math.max(minX, Math.min(maxX, ideal))
+            }
+            if (twoRowMode) {
+                var row2W = showGoTo ? compactGoToJumpW : compactJumpW
+                var gapW = width - prevW - nextW
+                return Math.round(prevW + (gapW - row2W) / 2)
+            }
+            return Math.max(0, Math.round((width - compactJumpW) / 2))
+        }
+
+        height: wideMode ? 44 : (twoRowMode ? (row2Y + 44) : (row3Y + 44))
+
+        // Unconstrained probe so elide in narrow mode can never shrink the measured width.
+        Text {
+            id: pageIndicatorMeasure
+            visible: false
+            font.pixelSize: 12
+            text: pageIndicator.text
+        }
 
         ShelfButton {
             id: prevBtn
             objectName: "prevButton"
-            anchors.left: parent.left
-            anchors.verticalCenter: panel.narrow ? undefined : parent.verticalCenter
-            anchors.top: panel.narrow ? parent.top : undefined
-            anchors.topMargin: panel.narrow ? 22 : 0
+            x: 0
+            y: turner.navRowY
             pal: panel.pal
             text: "Previous"
             enabled: panel.canPrev()
@@ -1242,65 +1285,59 @@ Rectangle {
             }
         }
 
-        Row {
-            id: skipRow
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.horizontalCenterOffset: panel.narrow ? 0 : -(pageIndicator.implicitWidth + 8) / 2
-            anchors.verticalCenter: panel.narrow ? undefined : parent.verticalCenter
-            anchors.top: panel.narrow ? parent.top : undefined
-            anchors.topMargin: panel.narrow ? 76 : 0
-            spacing: 8
+        Text {
+            id: goToLabel
+            visible: turner.showGoTo
+            x: turner.centerGroupX
+            y: turner.jumpRowY + Math.round((44 - height) / 2)
+            color: panel.pal.mute
+            font.pixelSize: 12
+            text: "Go to"
+        }
 
-            Text {
-                visible: !panel.narrow
-                anchors.verticalCenter: parent.verticalCenter
-                color: panel.pal.mute
-                font.pixelSize: 12
-                text: "Go to"
+        ShelfField {
+            id: jump
+            objectName: "pageJump"
+            x: turner.centerGroupX + (turner.showGoTo ? (turner.goToW + turner.gap) : 0)
+            y: turner.jumpRowY + Math.round((44 - height) / 2)
+            width: 56
+            height: 36
+            pal: panel.pal
+            placeholder: "Page"
+            maximumLength: 5
+            Component.onCompleted: {
+                if (panel.inTextReader)
+                    text = textReader.screenCount ? String(textReader.screenIndex + 1) : ""
+                else
+                    text = panel.pages.length ? String(panel.page + 1) : ""
             }
-
-            ShelfField {
-                id: jump
-                objectName: "pageJump"
-                anchors.verticalCenter: parent.verticalCenter
-                width: 56
-                height: 36
-                pal: panel.pal
-                placeholder: "Page"
-                maximumLength: 5
-                Component.onCompleted: {
-                    if (panel.inTextReader)
-                        text = textReader.screenCount ? String(textReader.screenIndex + 1) : ""
-                    else
-                        text = panel.pages.length ? String(panel.page + 1) : ""
-                }
-                onAccepted: {
-                    panel.skipToPage()
-                    panel.focusReader()
-                }
+            onAccepted: {
+                panel.skipToPage()
+                panel.focusReader()
             }
+        }
 
-            ShelfButton {
-                objectName: "goButton"
-                pal: panel.pal
-                text: "Go"
-                onClicked: {
-                    panel.skipToPage()
-                    panel.focusReader()
-                }
+        ShelfButton {
+            id: goBtn
+            objectName: "goButton"
+            x: jump.x + jump.width + turner.gap
+            y: turner.jumpRowY
+            pal: panel.pal
+            text: "Go"
+            onClicked: {
+                panel.skipToPage()
+                panel.focusReader()
             }
         }
 
         Text {
             id: pageIndicator
             objectName: "pageIndicator"
-            anchors.left: panel.narrow ? parent.left : skipRow.right
-            anchors.leftMargin: panel.narrow ? 0 : 8
-            anchors.right: panel.narrow ? parent.right : undefined
-            anchors.verticalCenter: panel.narrow ? undefined : parent.verticalCenter
-            anchors.top: panel.narrow ? parent.top : undefined
-            horizontalAlignment: panel.narrow ? Text.AlignHCenter : Text.AlignLeft
-            elide: panel.narrow ? Text.ElideRight : Text.ElideNone
+            x: turner.wideMode ? (goBtn.x + goBtn.width + turner.gap) : 0
+            y: turner.wideMode ? Math.round((44 - height) / 2) : 0
+            width: turner.wideMode ? turner.indW : turner.width
+            horizontalAlignment: turner.wideMode ? Text.AlignLeft : Text.AlignHCenter
+            elide: turner.wideMode ? Text.ElideNone : Text.ElideRight
             color: panel.pal.mute
             font.pixelSize: 12
             text: {
@@ -1316,10 +1353,8 @@ Rectangle {
         ShelfButton {
             id: nextBtn
             objectName: "nextButton"
-            anchors.right: parent.right
-            anchors.verticalCenter: panel.narrow ? undefined : parent.verticalCenter
-            anchors.top: panel.narrow ? parent.top : undefined
-            anchors.topMargin: panel.narrow ? 22 : 0
+            x: turner.width - width
+            y: turner.navRowY
             pal: panel.pal
             text: "Next"
             enabled: panel.canNext()

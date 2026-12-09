@@ -1,7 +1,6 @@
 import QtQuick 2.15
 import QtTest 1.2
 import QtCore
-import TestFileBytes 1.0 as Bytes
 import "../../src/qml"
 import "../../src/qml/catalog.js" as Catalog
 
@@ -32,11 +31,15 @@ Item {
         function forget() {
             memory.setValue("catalog", "")
             memory.setValue("shelf", "")
+            memory.setValue("locals", "")
+            memory.setValue("holds", "")
             memory.setValue("epoch", "")
+            memory.setValue("downloaded", "")
+            memory.setValue("textFontSize", 17)
+            memory.setValue("readingPositions", "")
             memory.setValue("overrides", "")
             memory.setValue("withdrawn", "")
             memory.setValue("kept", "")
-            memory.setValue("positions", "")
             memory.sync()
         }
 
@@ -45,13 +48,11 @@ Item {
             network = createTemporaryObject(networkMaker, bench)
         }
 
-        function install(extra) {
-            var props = { network: network }
-            if (extra) {
-                var k
-                for (k in extra) props[k] = extra[k]
-            }
-            return createTemporaryObject(installMaker, bench, props)
+        function install(options) {
+            var made = createTemporaryObject(installMaker, bench, { network: network })
+            var name
+            for (name in options || {}) made.basecamp[name] = options[name]
+            return made
         }
 
         function running(person) {
@@ -177,6 +178,8 @@ Item {
             running(ana)
 
             var disk = ana.shelf.library.files
+            compare(ana.shelf.hasSandboxImagesApi(), true, "SandboxImages API is active")
+            compare(disk.sandboxMode, true, "FileBytes runs in sandbox mode")
             // Before core reports a data folder, destRoot/holdRoot must be "" (never QML folder).
             compare(ana.shelf.library.destRoot(), "", "destRoot does not fall back to QML install folder")
             compare(disk.holdRoot(), "", "holdRoot does not fall back to QML install folder")

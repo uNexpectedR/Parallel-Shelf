@@ -572,6 +572,8 @@ Item {
         disk.paintPdfPath = ""
         if (library && typeof library.destPath === "function")
             disk.paintPdfPath = library.destPath(work) || ""
+        if (!disk.paintPdfPath && library && typeof library.cardHold === "function")
+            disk.paintPdfPath = library.cardHold(work) || ""
         if (root.hasSandboxImagesApi()) {
             root.requestSandboxPage(work.cid, page, 640, function (res) {
                 var gotUrl = (res && res.ok && res.source) ? String(res.source) : ""

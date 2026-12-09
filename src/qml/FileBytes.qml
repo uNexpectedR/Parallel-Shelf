@@ -67,8 +67,9 @@ Item {
         return files.isForbiddenWritePath(path)
     }
 
-    function rememberCoreDataDir(path) {
-        var dir = Catalog.folderOf(path) || Catalog.pathOf(path).replace(/\/+$/, "")
+    function rememberCoreDataDir(path, isDir) {
+        var clean = Catalog.pathOf(path).replace(/\/+$/, "")
+        var dir = isDir ? clean : (Catalog.folderOf(clean) || clean)
         if (!dir || dir.charAt(0) !== "/" || Catalog.isGlobalTmp(dir)
                 || files.isForbiddenWritePath(dir))
             return
@@ -87,6 +88,19 @@ Item {
             done("")
             return
         }
+        function fallbackViaHold() {
+            files.caller("parallel_shelf_core", "holdFile", ["data-root"], function (hr) {
+                var p = Catalog.pathOf(hr && hr.value)
+                var hdir = Catalog.folderOf(p).replace(/\/+$/, "")
+                if (hr && hr.ok && hdir && hdir.charAt(0) === "/" && !Catalog.isGlobalTmp(hdir)
+                        && !files.isForbiddenWritePath(hdir)) {
+                    files.coreDataDir = hdir
+                    done(hdir)
+                    return
+                }
+                done("")
+            }, 15000)
+        }
         files.caller("parallel_shelf_core", "mkdir", [""], function (r) {
             var dir = Catalog.pathOf(r && r.value).replace(/\/+$/, "")
             if (r && r.ok && dir && dir.charAt(0) === "/" && !Catalog.isGlobalTmp(dir)
@@ -95,7 +109,7 @@ Item {
                 done(dir)
                 return
             }
-            done("")
+            fallbackViaHold()
         }, 15000)
     }
 
@@ -221,7 +235,7 @@ Item {
         function finish(got) {
             var out = got || dir || ""
             if (String(out).charAt(0) !== "/" || files.isForbiddenWritePath(out)) out = ""
-            if (out) files.rememberCoreDataDir(out)
+            if (out) files.rememberCoreDataDir(out, true)
             if (typeof done === "function") done(out)
         }
         if (typeof files.caller !== "function") {

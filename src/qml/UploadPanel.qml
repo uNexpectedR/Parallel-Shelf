@@ -430,6 +430,7 @@ Rectangle {
             ShelfField {
                 id: chainField
                 objectName: "shelf.add.chain"
+                anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - fetchChainBtn.width - 8
                 pal: panel.pal
                 enabled: !panel.busy && !panel.fetchingChain
@@ -506,6 +507,7 @@ Rectangle {
             ShelfButton {
                 id: cancelBtn
                 objectName: "shelf.add.cancel"
+                anchors.verticalCenter: parent.verticalCenter
                 pal: panel.pal
                 text: "Cancel"
                 onClicked: panel.cancel()
@@ -515,6 +517,7 @@ Rectangle {
                 id: shareBtn
                 objectName: "shelf.add.share"
                 anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
                 pal: panel.pal
                 primary: true
                 enabled: !panel.busy && !panel.fetchingChain

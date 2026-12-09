@@ -1,8 +1,8 @@
 import QtQuick 2.15
 import QtTest 1.2
 import QtCore
-import TestFileBytes 1.0 as Bytes
 import "../../src/qml"
+import "bytes.js" as Bytes
 import "../../src/qml/catalog.js" as Catalog
 
 Item {
@@ -32,11 +32,15 @@ Item {
         function forget() {
             memory.setValue("catalog", "")
             memory.setValue("shelf", "")
+            memory.setValue("locals", "")
+            memory.setValue("holds", "")
             memory.setValue("epoch", "")
+            memory.setValue("downloaded", "")
+            memory.setValue("textFontSize", 17)
+            memory.setValue("readingPositions", "")
             memory.setValue("overrides", "")
             memory.setValue("withdrawn", "")
             memory.setValue("kept", "")
-            memory.setValue("positions", "")
             memory.sync()
         }
 
@@ -45,13 +49,15 @@ Item {
             network = createTemporaryObject(networkMaker, bench)
         }
 
-        function install(extra) {
-            var props = { network: network }
-            if (extra) {
-                var k
-                for (k in extra) props[k] = extra[k]
-            }
-            return createTemporaryObject(installMaker, bench, props)
+        function cleanup() {
+            compare(network.mistakes, [], "calls the real modules would refuse")
+        }
+
+        function install(options) {
+            var made = createTemporaryObject(installMaker, bench, { network: network })
+            var name
+            for (name in options || {}) made.basecamp[name] = options[name]
+            return made
         }
 
         function running(person) {
@@ -63,7 +69,9 @@ Item {
 
         function file(name, content) {
             var path = dir + "/" + name
-            Bytes.writeFile(path, content)
+            var written = false
+            Bytes.writeFile(path, content, function () { written = true })
+            tryVerify(function () { return written }, 5000)
             return path
         }
 
@@ -79,7 +87,9 @@ Item {
             lib.announceBackoffMs = [60, 120, 180, 240]
 
             share(ana, "Backoff Book", "Ana", file("f11-backoff.txt", "Words that must reach everyone."))
-            tryVerify(function () { return network.history.length === 1 }, 5000, "initial announce sent")
+            tryVerify(function () {
+                return network.history.length === 1 && lib.lastAnnounceHash === network.history[0].hash
+            }, 5000, "initial announce sent")
             var firstHash = network.history[0].hash
             compare(lib.lastAnnounceHash, firstHash, "Library remembered the last announce hash")
             compare(lib.unannounced, "", "unannounced cleared on send ok")
@@ -94,8 +104,9 @@ Item {
             ana.basecamp.emit("delivery_module", "messageError",
                               { messageHash: firstHash, kind: "NotPropagated", error: "NotPropagated" })
             compare(lib.announceBackoffStep, 1, "backoff advanced to step 1")
-            tryVerify(function () { return network.history.length === 2 }, 3000,
-                      "NotPropagated triggered first retry")
+            tryVerify(function () {
+                return network.history.length === 2 && lib.lastAnnounceHash === network.history[1].hash
+            }, 3000, "NotPropagated triggered first retry")
             var secondHash = network.history[1].hash
             verify(secondHash !== firstHash, "retry produced a new message hash")
             compare(lib.lastAnnounceHash, secondHash, "lastAnnounceHash updated to retry hash")
@@ -104,8 +115,9 @@ Item {
             ana.basecamp.emit("delivery_module", "messageError",
                               [secondHash, "NotPropagated", "still not propagated"])
             compare(lib.announceBackoffStep, 2, "backoff advanced to step 2")
-            tryVerify(function () { return network.history.length === 3 }, 3000,
-                      "second NotPropagated triggered second retry")
+            tryVerify(function () {
+                return network.history.length === 3 && lib.lastAnnounceHash === network.history[2].hash
+            }, 3000, "second NotPropagated triggered second retry")
             compare(lib.lastAnnounceHash, network.history[2].hash)
 
             // No further messageError -> no spurious extra sends.
@@ -120,6 +132,7 @@ Item {
             wait(200)
             compare(network.history.length, 0, "empty install sends nothing on Delivery start")
             emptyPeer.destroy()
+            wait(20)
 
             // Share a book as Ana, snapshot her Settings, then destroy Ana.
             var ana1 = install()
@@ -127,12 +140,14 @@ Item {
             share(ana1, "Survives Restart", "Ana", file("f11-restart.txt", "Restored own book."))
             tryVerify(function () { return network.history.length === 1 }, 5000)
             tryVerify(function () {
+                memory.sync()
                 return String(memory.value("shelf", "")).indexOf("Survives Restart") >= 0
             }, 5000, "own shelf saved to Settings")
             var anaShelf = String(memory.value("shelf", ""))
             var anaCatalog = String(memory.value("catalog", ""))
             var anaEpoch = String(memory.value("epoch", ""))
             ana1.destroy()
+            wait(20)
 
             // Wipe Settings & Delivery history so Ben starts as a completely fresh peer.
             forget()

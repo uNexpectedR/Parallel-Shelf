@@ -108,11 +108,19 @@ Item {
     property var sandboxImageRegistry: null
     property var sandboxImageInFlight: null
     property string activeReaderSandboxUrl: ""
+    property var _refreshPinnedCovers: []
     readonly property bool sandboxImagesActive: {
         var _h = root.sandboxImagesHost
         var _l = root.logosHost
         var _s = _l ? _l.sandboxImages : null
         return root.hasSandboxImagesApi()
+    }
+
+    Timer {
+        id: refreshPinRelease
+        interval: 250
+        repeat: false
+        onTriggered: root.releaseRefreshPins()
     }
 
     signal coverRefreshRequested(string cid)
@@ -158,7 +166,19 @@ Item {
         })
     }
 
+    function releaseRefreshPins() {
+        var list = root._refreshPinnedCovers || []
+        root._refreshPinnedCovers = []
+        var i
+        for (i = 0; i < list.length; i++) {
+            if (list[i] && list[i].url)
+                root.releaseSandboxImageUrl(list[i].url)
+        }
+    }
+
     function releaseAllSandboxImages() {
+        refreshPinRelease.stop()
+        root._refreshPinnedCovers = []
         root.activeReaderSandboxUrl = ""
         root.sandboxImageInFlight = SandboxImg.createSafeMap()
         if (!root.sandboxImageRegistry) return 0
@@ -438,6 +458,51 @@ Item {
         return !!(library && library.isKept(work))
     }
 
+    function sameWorkItem(a, b) {
+        if (a === b) return true
+        if (!a || !b) return false
+        return String(a.id || "") === String(b.id || "")
+            && String(a.cid || "") === String(b.cid || "")
+            && String(a.title || "") === String(b.title || "")
+            && String(a.author || "") === String(b.author || "")
+            && String(a.origTitle || "") === String(b.origTitle || "")
+            && String(a.origAuthor || "") === String(b.origAuthor || "")
+            && String(a.filename || "") === String(b.filename || "")
+            && String(a.kind || "") === String(b.kind || "")
+            && Number(a.size || 0) === Number(b.size || 0)
+            && Number(a.addedAt || 0) === Number(b.addedAt || 0)
+            && String(a.chain || "") === String(b.chain || "")
+            && String(a.name || "") === String(b.name || "")
+            && !!a.mine === !!b.mine
+            && !!a.kept === !!b.kept
+            && !!a.edited === !!b.edited
+            && String(a.source || "") === String(b.source || "")
+            && String(a.holdPath || "") === String(b.holdPath || "")
+    }
+
+    function sameWorkList(a, b) {
+        if (a === b) return true
+        if (!a || !b || a.length !== b.length) return false
+        var i
+        for (i = 0; i < a.length; i++) {
+            if (!root.sameWorkItem(a[i], b[i])) return false
+        }
+        return true
+    }
+
+    function cachedCoverUrlForWork(work) {
+        if (!work || !work.cid || work.kind === "audiobook") return ""
+        if (!root.sandboxImageRegistry || !root.hasSandboxImagesApi()) return ""
+        var cid = Catalog.cleanText(work.cid, 200)
+        if (!cid) return ""
+        var ext = Catalog.extensionOf(work.filename)
+        var key = ""
+        if (ext === "pdf") key = SandboxImg.pageCacheKey(cid, 0, 640)
+        else if (ext === "epub") key = SandboxImg.epubCoverCacheKey(cid)
+        if (!key) return ""
+        return SandboxImg.lookupCachedSandboxImage(root.sandboxImageRegistry, key)
+    }
+
     function refresh() {
         var visibleWorks = library.displayWorks(Catalog.filterWithdrawn(library.works, library.savedWithdrawn))
         var ownMine = []
@@ -476,9 +541,66 @@ Item {
         for (i = 0; i < mine.length; i++)
             if (mine[i] && mine[i].cid) mineCids[String(mine[i].cid)] = true
         others = others.filter(function (o) { return !(o && o.cid && mineCids[String(o.cid)]) })
-        shownMine = Catalog.byAddTime(Catalog.uniqueCid(mine))
-        shownOthers = Catalog.byAddTime(Catalog.uniqueCid(others))
-        shown = mine.concat(others)
+        var nextMine = Catalog.byAddTime(Catalog.uniqueCid(mine))
+        var nextOthers = Catalog.byAddTime(Catalog.uniqueCid(others))
+        var nextShown = mine.concat(others)
+        var mineChanged = !root.sameWorkList(shownMine, nextMine)
+        var othersChanged = !root.sameWorkList(shownOthers, nextOthers)
+
+        var survivingCids = {}
+        for (i = 0; i < nextMine.length; i++) {
+            if (nextMine[i] && nextMine[i].cid)
+                survivingCids[Catalog.cleanText(nextMine[i].cid, 200)] = true
+        }
+        for (i = 0; i < nextOthers.length; i++) {
+            if (nextOthers[i] && nextOthers[i].cid)
+                survivingCids[Catalog.cleanText(nextOthers[i].cid, 200)] = true
+        }
+
+        // Release any prior temporary cover pins for cards no longer shown.
+        var keptPins = []
+        var pinnedUrlSet = {}
+        var priorPins = root._refreshPinnedCovers || []
+        for (i = 0; i < priorPins.length; i++) {
+            var pin = priorPins[i]
+            if (!pin || !pin.url) continue
+            if (pin.cid && survivingCids[pin.cid]) {
+                keptPins.push(pin)
+                pinnedUrlSet[pin.url] = true
+            } else {
+                root.releaseSandboxImageUrl(pin.url)
+            }
+        }
+
+        // Pin cached cover URLs for surviving cards across a GridView model
+        // reset so delegate teardown cannot drop refcount to 0 and evict a
+        // cached sandbox URL before the replacement delegate mounts.
+        if ((mineChanged || othersChanged) && root.hasSandboxImagesApi() && root.sandboxImageRegistry) {
+            var resetting = []
+            if (mineChanged) resetting = resetting.concat(nextMine)
+            if (othersChanged) resetting = resetting.concat(nextOthers)
+            for (i = 0; i < resetting.length; i++) {
+                var rw = resetting[i]
+                var url = root.cachedCoverUrlForWork(rw)
+                if (url && !pinnedUrlSet[url]) {
+                    root.retainSandboxImageUrl(url)
+                    pinnedUrlSet[url] = true
+                    keptPins.push({ cid: Catalog.cleanText(rw.cid, 200), url: url })
+                }
+            }
+        }
+        root._refreshPinnedCovers = keptPins
+        if (keptPins.length === 0)
+            refreshPinRelease.stop()
+        else if (mineChanged || othersChanged || !refreshPinRelease.running)
+            refreshPinRelease.restart()
+
+        if (mineChanged)
+            shownMine = nextMine
+        if (othersChanged)
+            shownOthers = nextOthers
+        if (mineChanged || othersChanged || !root.sameWorkList(shown, nextShown))
+            shown = nextShown
         root.paintAllCovers()
     }
 

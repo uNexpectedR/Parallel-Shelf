@@ -1617,7 +1617,10 @@ Item {
                 return
             }
             var hash = extractMessageHash(sent.value)
-            if (hash) lastAnnounceHash = hash
+            if (hash) {
+                lastAnnounceHash = hash
+                rememberSeenMessage(hash)
+            }
             if (unannounced === cid) unannounced = ""
             announcePending = false
         }, Math.max(200, Math.min(15000, lib.shareTimeoutMs)))

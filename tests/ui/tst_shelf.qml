@@ -2738,5 +2738,87 @@ Item {
             compare(ana.shelf.library.files.putFileWrites, 0)
             ana.shelf.closeReader()
         }
+
+        function test_sandbox_cover_cache_survives_history_and_shelf_refresh() {
+            var proof = dir + "/farewell-to-westphalia-foss-edition.pdf"
+            var ana = install({ sandboxImagesEnabled: true })
+            var ben = install()
+            running(ana)
+            running(ben)
+
+            share(ana, "Farewell to Westphalia", "Jarrad Hope and Peter Ludlow", proof)
+            var work = ana.shelf.shown[0]
+            waitPersist(ana, work.cid, 2276462)
+
+            var cover = null
+            tryVerify(function () {
+                cover = findChild(ana.shelf, "cardCoverImage")
+                return cover
+                        && String(cover.source).indexOf("image://sandbox-media/") === 0
+                        && cover.status === Image.Ready
+            }, 20000, "cover loads via SandboxImages URL")
+            var coverUrl = String(cover.source)
+            compare(ana.basecamp.sandboxImages.sourceForCount, 1)
+
+            // Open page 0 (reuses cover), then turn to page 1 so only the card cover holds coverUrl.
+            ana.shelf.open(work)
+            tryVerify(function () { return openedPdf(ana) }, 20000, "Open loads Farewell")
+            tryVerify(function () {
+                var item = ana.shelf.readerPanel.pdfEngine.item
+                return String(ana.shelf.readingPdfUrl) === coverUrl
+                        && item && item.status === Image.Ready
+            }, 20000, "reader page 0 uses cover sandbox URL")
+
+            goPdfPage(ana, 1)
+            tryVerify(function () {
+                var u = String(ana.shelf.readingPdfUrl)
+                var item = ana.shelf.readerPanel.pdfEngine.item
+                return u.indexOf("image://sandbox-media/") === 0
+                        && u !== coverUrl
+                        && item && item.status === Image.Ready
+            }, 20000, "reader page 1 renders via SandboxImages URL")
+
+            // Trigger historyFallback (storeQuery of own announcement), an unrelated peer share
+            // updating Parallel Shelf, and an override edit that rebuilds Your Shelf's delegates.
+            ana.shelf.library.onHistoryFallback()
+            share(ben, "Another Book", "Ben", file("another-r6.txt", Bytes.utf8("hello from ben\n")))
+            has(ana, 2)
+            ana.shelf.refresh()
+            ana.shelf.library.saveOverride(work.cid, "Farewell (Renamed)", "Jarrad Hope and Peter Ludlow")
+            tryVerify(function () {
+                var c = findChild(ana.shelf, "cardCoverImage")
+                return ana.shelf.shownMine.length === 1
+                        && ana.shelf.shownMine[0].title === "Farewell (Renamed)"
+                        && ana.basecamp.pending.length === 0
+                        && c && String(c.source) === coverUrl && c.status === Image.Ready
+            }, 5000, "renamed card keeps cover sandbox URL on Your Shelf")
+            // Let the temporary refresh pin release and confirm coverUrl stays alive.
+            wait(350)
+            verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(coverUrl) < 0,
+                   "cover sandbox URL stays cached across historyFallback and shelf rebuilds")
+
+            // Paging back to page 0 must still hit the original coverUrl without re-rendering.
+            var dataCallsBeforeBack = dataUrlCalls(ana, work.cid, 0, 0)
+            var srcBeforeBack = ana.basecamp.sandboxImages.sourceForCount
+            goPdfPage(ana, 0)
+            tryVerify(function () {
+                var item = ana.shelf.readerPanel.pdfEngine.item
+                return String(ana.shelf.readingPdfUrl) === coverUrl
+                        && item && item.status === Image.Ready
+            }, 10000, "paging back to page 0 hits original cached sandbox URL after refreshes")
+            compare(dataUrlCalls(ana, work.cid, 0, 0), dataCallsBeforeBack,
+                    "paging back to page 0 does not re-call renderPageDataUrl")
+            compare(ana.basecamp.sandboxImages.sourceForCount, srcBeforeBack,
+                    "paging back to page 0 does not re-call sourceFor")
+
+            // Closing reader and hiding the card still releases coverUrl with zero leak.
+            ana.shelf.closeReader()
+            ana.shelf.query = "no-such-title-zz"
+            ana.shelf.refresh()
+            tryVerify(function () {
+                return ana.basecamp.sandboxImages.activeCount() === 0
+            }, 5000, "cover sandbox URL is released when card is removed")
+            verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(coverUrl) >= 0)
+        }
     }
 }

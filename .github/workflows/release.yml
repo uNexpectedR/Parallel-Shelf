@@ -25,6 +25,8 @@ on:
           - darwin-arm64,linux-amd64
           - darwin-arm64
           - linux-amd64
+          - linux-amd64,linux-arm64
+          - linux-arm64
   push:
     branches: [main]
     paths: [metadata.json, core/metadata.json]

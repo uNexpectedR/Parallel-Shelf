@@ -112,7 +112,7 @@
               exit 1
             fi
             case "$variant" in
-              linux-amd64|linux-amd64-dev|darwin-arm64|darwin-arm64-dev) ;;
+              linux-amd64|linux-amd64-dev|linux-arm64|linux-arm64-dev|darwin-arm64|darwin-arm64-dev) ;;
               *) echo "lgx-check: unexpected variant $variant" >&2; exit 1 ;;
             esac
             # Basecamp 0.4.1 merges the root assets/ into the install dir and

@@ -131,6 +131,13 @@ g++ -std=c++17 -fPIC -o "$work/hold_map" \
 "$work/hold_map"
 
 # shellcheck disable=SC2086
+g++ -std=c++17 -fPIC -o "$work/incoming" \
+  -I"$repo/core/src" \
+  "$here/incoming.cpp" \
+  $qt_core_flags
+"$work/incoming"
+
+# shellcheck disable=SC2086
 g++ -std=c++17 -fPIC -o "$work/render_page" \
   -I"$repo/core/src" \
   "$here/render_page.cpp" \

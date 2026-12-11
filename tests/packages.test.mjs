@@ -26,7 +26,7 @@ test("core is its own type:core package at the same version as the view", () => 
   assert.equal(core.interface, "universal")
   assert.equal(core.main, "parallel_shelf_core_plugin")
   assert.equal(core.version, view.version)
-  assert.equal(view.version, "0.2.1")
+  assert.equal(view.version, "0.2.2")
 })
 
 test("the view still calls logos.callModuleAsync on parallel_shelf_core", () => {
@@ -47,6 +47,8 @@ test("the view still calls logos.callModuleAsync on parallel_shelf_core", () => 
   assert.match(coreCpp, /readSource\(const std::string& cid\)/)
   assert.match(coreCpp, /copyFile\(const std::string& src/)
   assert.match(coreCpp, /renderPage\(const std::string& cid/)
+  assert.match(coreCpp, /queueIncoming\(const std::string& source/)
+  assert.match(coreCpp, /takeIncoming\(\)/)
 })
 
 test("Open retrieves with downloadToUrl, Share uses uploadUrl like muster", () => {
@@ -430,4 +432,34 @@ test("release publishes core as its own module_path, then the view", () => {
 test("one logos-repo.json index lists every package this repo releases", () => {
   assert.equal(repo.schemaVersion, 1)
   assert.match(repo.indexUrl, /\/releases\/download\/index\/index\.json$/)
+})
+
+test("inbox hand-off wires core methods, 5s polling, and Sent from LNS Browser status", () => {
+  const coreImpl = readFileSync(new URL("../core/src/parallel_shelf_core_impl.cpp", import.meta.url), "utf8")
+  const incomingH = readFileSync(new URL("../core/src/incoming.h", import.meta.url), "utf8")
+  const library = readFileSync(new URL("../src/qml/Library.qml", import.meta.url), "utf8")
+  const upload = readFileSync(new URL("../src/qml/UploadPanel.qml", import.meta.url), "utf8")
+  const main = readFileSync(new URL("../src/qml/Main.qml", import.meta.url), "utf8")
+  const catalog = readFileSync(new URL("../src/qml/catalog.js", import.meta.url), "utf8")
+  const coreMeta = JSON.parse(readFileSync(new URL("../core/metadata.json", import.meta.url), "utf8"))
+  const cmake = readFileSync(new URL("../core/CMakeLists.txt", import.meta.url), "utf8")
+
+  assert.match(coreImpl, /ParallelShelfCoreImpl::queueIncoming/)
+  assert.match(coreImpl, /ParallelShelfCoreImpl::takeIncoming/)
+  assert.match(incomingH, /kParallelShelfIncomingMax = 20/)
+  assert.match(incomingH, /kParallelShelfIncomingTitleMax = 200/)
+  assert.match(incomingH, /parallel-shelf-incoming\.json/)
+  assert.match(incomingH, /parallelShelfWorkIndex/)
+  assert.ok(coreMeta.nix.cmake.extra_sources.includes("src/incoming.h"))
+  assert.match(cmake, /src\/incoming\.h/)
+  assert.match(catalog, /INCOMING_POLL_MS = 5000/)
+  assert.match(catalog, /Sent from LNS Browser/)
+  assert.match(library, /takeIncoming/)
+  assert.match(library, /incomingPoll/)
+  assert.match(library, /onViewVisibleChanged/)
+  assert.match(upload, /function applyIncoming/)
+  assert.match(upload, /shelf\.add\.incomingHint/)
+  assert.match(main, /onIncomingItemReady/)
+  assert.match(main, /upload\.applyIncoming/)
+  assert.match(main, /library\.fetchForAdd/)
 })

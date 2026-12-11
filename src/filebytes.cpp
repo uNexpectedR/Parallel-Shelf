@@ -2,6 +2,7 @@
 #include "epub.h"
 #include "file_meta.h"
 #include "file_read.h"
+#include "incoming.h"
 #include "page_render.h"
 #include "pdf_text.h"
 
@@ -210,6 +211,26 @@ QString FileBytes::forgetHold(const QString &cid) const
     const QJsonObject res = parallelShelfForgetHold(cid);
     if (res.isEmpty())
         return fileBytesCoreReply(false, QJsonValue(), QStringLiteral("Missing book CID."));
+    return fileBytesCoreReply(true, QJsonValue(res), QString());
+}
+
+QString FileBytes::queueIncoming(const QString &source, const QString &title) const
+{
+    QString err;
+    const QJsonObject res = parallelShelfQueueIncoming(source, title, &err);
+    if (res.isEmpty())
+        return fileBytesCoreReply(false, QJsonValue(),
+                                  err.isEmpty() ? QStringLiteral("Could not queue item.") : err);
+    return fileBytesCoreReply(true, QJsonValue(res), QString());
+}
+
+QString FileBytes::takeIncoming() const
+{
+    QString err;
+    const QJsonObject res = parallelShelfTakeIncoming(&err);
+    if (res.isEmpty())
+        return fileBytesCoreReply(false, QJsonValue(),
+                                  err.isEmpty() ? QStringLiteral("Could not read inbox.") : err);
     return fileBytesCoreReply(true, QJsonValue(res), QString());
 }
 

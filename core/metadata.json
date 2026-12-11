@@ -1,7 +1,7 @@
 {
   "name": "parallel_shelf_core",
   "display_name": "Parallel Shelf Core",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "core",
   "interface": "universal",
   "category": "books",
@@ -18,7 +18,7 @@
     "external_libraries": [],
     "cmake": {
       "find_packages": ["ZLIB"],
-      "extra_sources": ["src/path_guard.h", "src/page_render.h", "src/epub.h", "src/pdf_text.h", "src/file_meta.h"],
+      "extra_sources": ["src/path_guard.h", "src/incoming.h", "src/page_render.h", "src/epub.h", "src/pdf_text.h", "src/file_meta.h"],
       "extra_include_dirs": [],
       "extra_link_libraries": ["ZLIB::ZLIB"]
     }

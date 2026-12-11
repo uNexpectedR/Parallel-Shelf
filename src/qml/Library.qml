@@ -76,6 +76,10 @@ Item {
     property int chainFetchGen: 0
     property int chainReadGen: 0
     property int chainFallbackMs: 20000
+    property bool viewVisible: true
+    property bool addFormOpen: false
+    property int incomingPollMs: Catalog.INCOMING_POLL_MS
+    property var _incomingPoller: null
 
     signal shared(string title, bool announced)
     signal shareFailed(string why)
@@ -93,6 +97,18 @@ Item {
     signal keptRemoved(string cid, string title)
     signal chainFetchReady(string stagedPath, int size, string chainCid, string lnsName, string sourceLabel)
     signal chainFetchFailed(string why)
+    signal incomingItemReady(string source, string title)
+
+    onViewVisibleChanged: {
+        if (viewVisible && bridge) pollIncoming()
+    }
+    onVisibleChanged: {
+        if (visible && bridge) pollIncoming()
+    }
+    onAddFormOpenChanged: {
+        if (!addFormOpen && (viewVisible || visible) && bridge && _incomingPoller && _incomingPoller.hasDeferred())
+            pollIncoming()
+    }
 
     onFetchFailed: {
         openWatch.stop()
@@ -353,6 +369,7 @@ Item {
     Timer { id: saveShelf; interval: 500; onTriggered: lib.persistShelf() }
     Timer { id: openWatch; interval: 1800; onTriggered: lib.openTimedOut() }
     Timer { id: chainFallbackWatch; interval: Math.max(50, lib.chainFallbackMs); repeat: false; onTriggered: lib.onChainFallbackTimeout() }
+    Timer { id: incomingPoll; interval: Math.max(50, lib.incomingPollMs); repeat: true; running: (lib.viewVisible || lib.visible) && !lib.addFormOpen && lib.bridge !== null; onTriggered: lib.pollIncoming() }
 
     function log(line) {
         console.log("parallel-shelf: " + line)
@@ -433,6 +450,8 @@ Item {
                 || s.indexOf("parallel_shelf_core.writeBase64Piece") === 0
                 || s.indexOf("parallel_shelf_core.sha256File") === 0
                 || s.indexOf("parallel_shelf_core.commitVerifiedFile") === 0
+                || s.indexOf("parallel_shelf_core.takeIncoming") === 0
+                || s.indexOf("parallel_shelf_core.queueIncoming") === 0
                 || s.indexOf("names.") === 0
                 || s.indexOf("lns_browser_core.") === 0)
             return
@@ -529,6 +548,7 @@ Item {
             giveUp.start()
             startStorage()
             startDelivery()
+            if (lib.viewVisible || lib.visible) pollIncoming()
             return
         }
         if (++bridgeTries > 30) {
@@ -4274,6 +4294,37 @@ Item {
             }
             fetchStorageForAdd(gen, resolved.cid, parsed.name)
         }, 15000)
+    }
+
+    // ---- Inbox polling (hand-off from LNS Browser) ------------------------
+
+    function ensureIncomingPoller() {
+        if (_incomingPoller) return _incomingPoller
+        _incomingPoller = Catalog.createIncomingPoller({
+            isVisible: function () { return lib.viewVisible || lib.visible },
+            isFormOpen: function () { return lib.addFormOpen },
+            callTake: function (done) {
+                if (!lib.bridge) {
+                    done({ ok: false, value: null, error: "no bridge" })
+                    return
+                }
+                lib.call("parallel_shelf_core", "takeIncoming", [], done, 8000)
+            },
+            onItem: function (item) {
+                if (!item || !item.source) return
+                lib.incomingItemReady(item.source, item.title || "")
+            }
+        })
+        return _incomingPoller
+    }
+
+    function pollIncoming() {
+        if (!bridge) return
+        ensureIncomingPoller().poll()
+    }
+
+    function deferIncoming(source, title) {
+        ensureIncomingPoller().defer({ source: source, title: title })
     }
 
     // ---- Adding a work ----------------------------------------------------

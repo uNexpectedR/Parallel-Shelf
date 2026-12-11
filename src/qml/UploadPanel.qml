@@ -18,6 +18,7 @@ Rectangle {
     property string chainCid: ""
     property string chainName: ""
     property string note: ""
+    property string incomingNote: ""
     property string chosen: ""
 
     signal share(string title, string author, string source)
@@ -43,6 +44,7 @@ Rectangle {
     property alias fetchChainButton: fetchChainBtn
     property alias chainSizeLabel: chainSizeLine
     property alias noteLabel: noteText
+    property alias incomingHintText: incomingHint
     readonly property var picker: dialog.item
     readonly property string pickerHere: dialog.item ? dialog.item.here : ""
 
@@ -155,6 +157,7 @@ Rectangle {
         panel.chainSizeText = ""
         chosen = ""
         note = ""
+        incomingNote = ""
     }
 
     onVisibleChanged: {
@@ -204,6 +207,19 @@ Rectangle {
         if (sourceLabel) parts.push("from " + sourceLabel)
         panel.chainSizeText = parts.join(" · ")
         if (path) panel.requestMeta(path)
+    }
+
+    function applyIncoming(source, title) {
+        reset()
+        var cleanTitle = Catalog.cleanText(title, Catalog.TITLE_MAX)
+        if (cleanTitle) {
+            panel._fillingMeta = true
+            titleField.text = cleanTitle
+            panel._fillingMeta = false
+            panel.titleAuto = false
+        }
+        chainField.text = String(source || "").replace(/^\s+|\s+$/g, "")
+        panel.incomingNote = Catalog.INCOMING_STATUS
     }
 
     function startDir() {
@@ -325,6 +341,18 @@ Rectangle {
             color: panel.pal.mute
             font.pixelSize: 12
             text: "Only add a work you have the right to share. Everyone with Parallel Shelf can open it. You can stop sharing later, but copies people already downloaded stay with them."
+        }
+
+        Text {
+            id: incomingHint
+            objectName: "shelf.add.incomingHint"
+            width: parent.width
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            color: panel.pal.tealDeep
+            font.pixelSize: 12
+            visible: panel.incomingNote.length > 0
+            text: panel.incomingNote
         }
 
         ShelfField {

@@ -43,6 +43,8 @@ public:
     Q_INVOKABLE QString pdfText(const QString &cid) const;
     Q_INVOKABLE QString fileMeta(const QString &path) const;
     Q_INVOKABLE QString forgetHold(const QString &cid) const;
+    Q_INVOKABLE QString queueIncoming(const QString &source, const QString &title) const;
+    Q_INVOKABLE QString takeIncoming() const;
     Q_INVOKABLE void setLegacyViewWrite(bool enabled) const;
     Q_INVOKABLE bool legacyViewWrite() const;
     Q_INVOKABLE QString sandboxSourceFor(const QString &dataUrl) const;

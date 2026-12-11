@@ -543,6 +543,14 @@ Item {
             TestFileBytes.setLegacyViewWrite(fake.legacyViewWrite)
             return ok(fake.legacyViewWrite)
         }
+        if (method === "queueIncoming") {
+            if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
+            return JSON.parse(TestFileBytes.queueIncoming(String(args[0] || ""), String(args[1] || "")))
+        }
+        if (method === "takeIncoming") {
+            if (wrong(method, args, [])) return failed("bad arguments")
+            return JSON.parse(TestFileBytes.takeIncoming())
+        }
         network.mistake("parallel_shelf_core has no method " + method)
         return failed("no such method")
     }

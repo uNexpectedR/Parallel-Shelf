@@ -1407,3 +1407,151 @@ test("merge keeps mine:true across incoming catalogs with the same CID and promo
   const w2 = c.removeWithdrawn(w1, "zDvSameFarewell")
   assert.equal(c.isWithdrawn(w2, "zDvSameFarewell"), false)
 })
+
+test("incoming inbox item validation reuses classifyAddInput rules", () => {
+  const lezCid = "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
+  const storageCid = "zDvZRwzkzrrYB6sS1rRpRLt4gBhc1pWoyTSjkfszfmj1seaYYLCZ"
+  const qmCid = "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG"
+  const bafCid = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
+
+  // Empty inbox reply
+  same(c.readIncomingItem({ ok: true, value: { empty: true } }),
+       { ok: true, empty: true, invalid: false, item: null })
+  same(c.readIncomingItem({ ok: true, value: JSON.stringify({ empty: true }) }),
+       { ok: true, empty: true, invalid: false, item: null })
+
+  // Valid LNS name (with lns://, uppercase, bare, or .lns) -> canonical lns://<name>
+  same(c.readIncomingItem({ ok: true, value: { source: "lns://lan-03", title: "  LAN\t03  ", queued_at: 1001 } }),
+       { ok: true, empty: false, invalid: false, item: { source: "lns://lan-03", title: "LAN 03", kind: "name", queued_at: 1001 } })
+  same(c.readIncomingItem({ ok: true, value: { source: "  farewell-to-westphalia-foss-ed  ", title: "Farewell", queued_at: 1002 } }),
+       { ok: true, empty: false, invalid: false, item: { source: "lns://farewell-to-westphalia-foss-ed", title: "Farewell", kind: "name", queued_at: 1002 } })
+  same(c.readIncomingItem({ ok: true, value: { source: "LAN-03.lns", title: "x".repeat(120), queued_at: 1003 } }),
+       { ok: true, empty: false, invalid: false, item: { source: "lns://lan-03", title: "x".repeat(80), kind: "name", queued_at: 1003 } })
+
+  // Valid lez-chunk and Logos Storage CIDs
+  same(c.readIncomingItem({ ok: true, value: { source: lezCid, title: "Magazine", queued_at: 1004 } }),
+       { ok: true, empty: false, invalid: false, item: { source: lezCid, title: "Magazine", kind: "lez", queued_at: 1004 } })
+  same(c.readIncomingItem({ ok: true, value: { source: storageCid, title: "", queued_at: 1005 } }),
+       { ok: true, empty: false, invalid: false, item: { source: storageCid, title: "", kind: "storage", queued_at: 1005 } })
+  same(c.readIncomingItem({ ok: true, value: { source: qmCid, title: "Qm Book", queued_at: 1006 } }),
+       { ok: true, empty: false, invalid: false, item: { source: qmCid, title: "Qm Book", kind: "storage", queued_at: 1006 } })
+  same(c.readIncomingItem({ ok: true, value: { source: bafCid, title: "Baf Book", queued_at: 1007 } }),
+       { ok: true, empty: false, invalid: false, item: { source: bafCid, title: "Baf Book", kind: "storage", queued_at: 1007 } })
+
+  // Bad / invalid sources refused (same rules as classifyAddInput)
+  const badSources = [
+    "", "   ", "https://example.com/a.pdf", "file:///etc/passwd", "/etc/passwd",
+    "bad name!", "lns://bad_name", "lns://", "lns://lan-03/sub.pdf", "-leading", "trailing-",
+    "a".repeat(65), "cid://" + lezCid, "z" + "0".repeat(65), "zz3_short"
+  ]
+  for (const bad of badSources) {
+    const res = c.readIncomingItem({ ok: true, value: { source: bad, title: "Bad", queued_at: 2000 } })
+    assert.equal(res.ok, false, `expected bad source rejected: ${bad}`)
+    assert.equal(res.invalid, true, `expected invalid flag for: ${bad}`)
+    assert.equal(res.item, null)
+  }
+
+  // Core call error
+  assert.equal(c.readIncomingItem({ ok: false, error: "timeout" }).ok, false)
+})
+
+test("incoming poller picks item and fills form, keeps item while form is open, and ignores bad items", () => {
+  const lezCid = "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
+  let visible = true
+  let formOpen = false
+  const queue = []
+  const opened = []
+  let takeCalls = 0
+  let pendingTakeDone = null
+
+  const poller = c.createIncomingPoller({
+    isVisible: () => visible,
+    isFormOpen: () => formOpen,
+    callTake: (done) => {
+      takeCalls++
+      if (pendingTakeDone === "defer-async") {
+        pendingTakeDone = done
+        return
+      }
+      if (!queue.length) {
+        done({ ok: true, value: { empty: true } })
+        return
+      }
+      done({ ok: true, value: queue.shift() })
+    },
+    onItem: (item) => {
+      formOpen = true
+      opened.push({
+        source: item.source,
+        title: item.title,
+        status: c.INCOMING_STATUS,
+        fetched: item.source,
+      })
+    },
+  })
+
+  // 1. Poll picks a valid item, opens/fills form, sets "Sent from LNS Browser", starts fetch.
+  queue.push({ source: "lns://lan-03", title: "lan-03", queued_at: 10 })
+  assert.equal(poller.poll(), true)
+  assert.equal(takeCalls, 1)
+  assert.equal(formOpen, true)
+  same(opened, [{ source: "lns://lan-03", title: "lan-03", status: "Sent from LNS Browser", fetched: "lns://lan-03" }])
+
+  // 2. While the form is open, polling does not consume queued items.
+  queue.push({ source: lezCid, title: "Second Magazine", queued_at: 20 })
+  assert.equal(poller.poll(), false)
+  assert.equal(takeCalls, 1)
+  assert.equal(queue.length, 1)
+
+  // 3. When the form closes, the next poll picks up the waiting item.
+  formOpen = false
+  assert.equal(poller.poll(), true)
+  assert.equal(takeCalls, 2)
+  assert.equal(opened.length, 2)
+  assert.equal(opened[1].source, lezCid)
+  assert.equal(opened[1].title, "Second Magazine")
+
+  // 4. If the form opens WHILE takeIncoming is in flight, the item is kept (not dropped)
+  //    and delivered once the form closes.
+  formOpen = false
+  pendingTakeDone = "defer-async"
+  assert.equal(poller.poll(), true)
+  assert.equal(poller.isInFlight(), true)
+  // User opens Add form manually before takeIncoming replies:
+  formOpen = true
+  const finishTake = pendingTakeDone
+  pendingTakeDone = null
+  finishTake({ ok: true, value: { source: "lns://kept-work", title: "Kept Work", queued_at: 30 } })
+  assert.equal(poller.isInFlight(), false)
+  assert.equal(poller.hasDeferred(), true)
+  assert.equal(opened.length, 2) // Not opened over the active form!
+  // Still kept while form stays open:
+  assert.equal(poller.poll(), false)
+  assert.equal(poller.hasDeferred(), true)
+  // Form closes -> delivered without dropping or making another IPC call:
+  formOpen = false
+  const callsBeforeDeliver = takeCalls
+  assert.equal(poller.poll(), true)
+  assert.equal(takeCalls, callsBeforeDeliver)
+  assert.equal(poller.hasDeferred(), false)
+  assert.equal(opened.length, 3)
+  assert.equal(opened[2].source, "lns://kept-work")
+  assert.equal(opened[2].title, "Kept Work")
+
+  // 5. Bad item from inbox is ignored (form stays closed).
+  formOpen = false
+  queue.push({ source: "https://evil.example/malware.pdf", title: "Evil", queued_at: 40 })
+  assert.equal(poller.poll(), true)
+  assert.equal(formOpen, false)
+  assert.equal(opened.length, 3)
+
+  // 6. Hidden view does not poll.
+  visible = false
+  queue.push({ source: "lns://hidden-check", title: "Hidden", queued_at: 50 })
+  assert.equal(poller.poll(), false)
+  assert.equal(queue.length, 1)
+  visible = true
+  assert.equal(poller.poll(), true)
+  assert.equal(opened.length, 4)
+  assert.equal(opened[3].source, "lns://hidden-check")
+})

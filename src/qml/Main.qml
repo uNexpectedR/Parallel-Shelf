@@ -1121,6 +1121,8 @@ Item {
         id: library
         host: root.logosHost
         files: disk
+        viewVisible: root.visible
+        addFormOpen: root.adding
 
         onWorksChanged: root.refresh()
 
@@ -1187,6 +1189,16 @@ Item {
 
         onChainFetchFailed: function (why) {
             upload.note = why
+        }
+
+        onIncomingItemReady: function (source, title) {
+            if (root.adding) {
+                library.deferIncoming(source, title)
+                return
+            }
+            upload.applyIncoming(source, title)
+            root.adding = true
+            library.fetchForAdd(source)
         }
 
         onFetchStatusChanged: function (work, note) {
@@ -1532,6 +1544,7 @@ Item {
             text: "Add to the shelf"
             onClicked: {
                 upload.note = ""
+                upload.incomingNote = ""
                 root.adding = true
             }
         }

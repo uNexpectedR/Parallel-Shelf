@@ -36,6 +36,9 @@ var CHAIN_MODULES_MISSING = "Adding from a name or CID needs the Names and LNS B
 var BROWSER_NOT_OPEN = "The LNS Browser did not answer. If it is closed, open the LNS Browser app once in Basecamp; if it is still starting, wait a moment. Then press Fetch again."
 var BROWSER_SLOW = "The LNS Browser did not answer in time. Press Fetch again."
 var NAMES_NOT_OPEN = "Looking up a name goes through Names Wallet. Open Names Wallet once in Basecamp, then press Fetch again."
+var INCOMING_POLL_MS = 5000
+var INCOMING_TITLE_MAX = 200
+var INCOMING_STATUS = "Sent from LNS Browser"
 
 /// A call to an app module that is installed but not started never answers: Basecamp starts a module
 /// only with its own app. Such calls end in our timeout.
@@ -2038,5 +2041,102 @@ function readCidBlob(result) {
         contentType: String(val.content_type || "").replace(/^\s+|\s+$/g, ""),
         filename: String(val.filename || "").replace(/^\s+|\s+$/g, ""),
         source: String(val.source || "LEZ").replace(/^\s+|\s+$/g, "")
+    }
+}
+
+// ---- Incoming inbox (hand-off from LNS Browser) ---------------------------
+
+// Validates a takeIncoming() reply using the same rules as classifyAddInput.
+// Returns { ok, empty, invalid, item } where item is { source, title, kind, queued_at }.
+function readIncomingItem(result) {
+    if (!result || !result.ok)
+        return { ok: false, empty: false, invalid: false, item: null }
+    var val = unwrapJson(result.value)
+    if (!val || typeof val !== "object")
+        return { ok: false, empty: true, invalid: false, item: null }
+    if (val.empty === true)
+        return { ok: true, empty: true, invalid: false, item: null }
+    var parsed = classifyAddInput(val.source)
+    if (parsed.kind !== "lez" && parsed.kind !== "storage" && parsed.kind !== "name")
+        return { ok: false, empty: false, invalid: true, item: null }
+    var canonicalSource = parsed.kind === "name" ? ("lns://" + parsed.name) : parsed.cid
+    var cleanTitle = cleanText(val.title, TITLE_MAX)
+    var ts = Number(val.queued_at)
+    return {
+        ok: true,
+        empty: false,
+        invalid: false,
+        item: {
+            source: canonicalSource,
+            title: cleanTitle,
+            kind: parsed.kind,
+            queued_at: (isFinite(ts) && ts > 0) ? ts : 0
+        }
+    }
+}
+
+// State machine for Library.qml's inbox polling:
+// - Never polls while hidden or while the Add form is open.
+// - If the Add form opens while a takeIncoming call is in flight, keeps the
+//   item deferred instead of dropping it, and delivers it once the form closes.
+// - Bad/invalid items are ignored without opening the form.
+function createIncomingPoller(opts) {
+    var o = opts || {}
+    var inFlight = false
+    var deferred = null
+
+    function isVisible() {
+        return typeof o.isVisible === "function" ? !!o.isVisible() : true
+    }
+
+    function isFormOpen() {
+        return typeof o.isFormOpen === "function" ? !!o.isFormOpen() : false
+    }
+
+    function deliver(item) {
+        if (!item) return false
+        if (isFormOpen() || !isVisible()) {
+            deferred = item
+            return false
+        }
+        if (typeof o.onItem === "function")
+            o.onItem(item)
+        return true
+    }
+
+    function poll() {
+        if (!isVisible() || isFormOpen())
+            return false
+        if (deferred !== null) {
+            var next = deferred
+            deferred = null
+            return deliver(next)
+        }
+        if (inFlight || typeof o.callTake !== "function")
+            return false
+        inFlight = true
+        o.callTake(function (result) {
+            inFlight = false
+            var parsed = readIncomingItem(result)
+            if (!parsed.ok || parsed.empty || parsed.invalid || !parsed.item)
+                return
+            deliver(parsed.item)
+        })
+        return true
+    }
+
+    function defer(item) {
+        if (!item || typeof item !== "object") return
+        var parsed = readIncomingItem({ ok: true, value: item })
+        if (parsed.ok && parsed.item)
+            deferred = parsed.item
+    }
+
+    return {
+        poll: poll,
+        defer: defer,
+        hasDeferred: function () { return deferred !== null },
+        isInFlight: function () { return inFlight },
+        peekDeferred: function () { return deferred }
     }
 }

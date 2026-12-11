@@ -26,7 +26,7 @@ test("core is its own type:core package at the same version as the view", () => 
   assert.equal(core.interface, "universal")
   assert.equal(core.main, "parallel_shelf_core_plugin")
   assert.equal(core.version, view.version)
-  assert.equal(view.version, "0.2.2")
+  assert.equal(view.version, "0.2.3")
 })
 
 test("the view still calls logos.callModuleAsync on parallel_shelf_core", () => {
@@ -462,4 +462,13 @@ test("inbox hand-off wires core methods, 5s polling, and Sent from LNS Browser s
   assert.match(main, /onIncomingItemReady/)
   assert.match(main, /upload\.applyIncoming/)
   assert.match(main, /library\.fetchForAdd/)
+})
+
+test("writeBase64All sends big pieces (45 KB pieces took ~2 min for lan-03)", () => {
+  const fb = readFileSync(new URL("../src/qml/FileBytes.qml", import.meta.url), "utf8")
+  const m = fb.match(/var chunkChars = (\d+)/)
+  assert.ok(m, "chunkChars present")
+  const n = Number(m[1])
+  assert.equal(n % 4, 0)
+  assert.ok(n >= 1000000, "pieces of at least ~750 KB decoded")
 })

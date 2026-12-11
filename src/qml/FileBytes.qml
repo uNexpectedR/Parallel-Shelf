@@ -485,7 +485,7 @@ Item {
         }
         var charAt = 0
         var byteOffset = 0
-        var chunkChars = 60000 // divisible by 4 -> 45000 decoded bytes per chunk
+        var chunkChars = 2000000 // divisible by 4 -> 1.5 MB decoded per call; 45 KB pieces took ~2 min for a 26.6 MB PDF
         function tick() {
             if (typeof onProgress === "function")
                 onProgress(clean.length ? Math.min(1, charAt / clean.length) : 1)

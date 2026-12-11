@@ -4281,18 +4281,38 @@ Item {
             return
         }
         chainFetchStatus = "Looking up name…"
-        call("names", "resolve", [parsed.name], function (r) {
+        lookupNameForAdd(gen, parsed.name, 1)
+    }
+
+    // The Names module answers "still reading this name" while it fetches a name it has not
+    // cached yet; ask again every 5 s (8 tries) instead of failing the add.
+    property int _nameRetryGen: 0
+    property string _nameRetryName: ""
+    property int _nameRetryTry: 0
+    Timer { id: nameRetry; interval: 5000; repeat: false; onTriggered: lib.lookupNameForAdd(lib._nameRetryGen, lib._nameRetryName, lib._nameRetryTry) }
+
+    function lookupNameForAdd(gen, name, tryNo) {
+        if (gen !== chainFetchGen || !fetchingChain) return
+        call("names", "resolve", [name], function (r) {
             if (gen !== chainFetchGen || !fetchingChain) return
-            var resolved = Catalog.readNameResolve(r, parsed.name)
+            var resolved = Catalog.readNameResolve(r, name)
             if (!resolved.ok) {
+                if (Catalog.isNameStillLoading(resolved.error) && tryNo < 8) {
+                    chainFetchStatus = "Looking up name… (still reading it from LEZ)"
+                    _nameRetryGen = gen
+                    _nameRetryName = name
+                    _nameRetryTry = tryNo + 1
+                    nameRetry.restart()
+                    return
+                }
                 failAddFetch(resolved.error)
                 return
             }
             if (Catalog.lezChunkHashFromCid(resolved.cid)) {
-                fetchLezForAdd(gen, resolved.cid, parsed.name)
+                fetchLezForAdd(gen, resolved.cid, name)
                 return
             }
-            fetchStorageForAdd(gen, resolved.cid, parsed.name)
+            fetchStorageForAdd(gen, resolved.cid, name)
         }, 15000)
     }
 

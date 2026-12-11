@@ -1555,3 +1555,11 @@ test("incoming poller picks item and fills form, keeps item while form is open, 
   assert.equal(opened.length, 4)
   assert.equal(opened[3].source, "lns://hidden-check")
 })
+
+test("a name the Names module is still reading is retried, not failed", () => {
+  const r = c.readNameResolve({ ok: false, error: "still reading this name; this updates in a moment" }, "lan-03")
+  assert.equal(r.ok, false)
+  assert.equal(c.isNameStillLoading(r.error), true)
+  assert.equal(c.isNameStillLoading("“lan-03” is not registered."), false)
+  assert.equal(c.isNameStillLoading(""), false)
+})

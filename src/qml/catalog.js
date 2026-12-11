@@ -2015,6 +2015,12 @@ function readNameResolve(result, name) {
     return { ok: true, cid: cid, name: name || "", record: val }
 }
 
+// The Names module's answer while it is still fetching a name it has not cached yet.
+function isNameStillLoading(err) {
+    var t = String(err || "").toLowerCase()
+    return t.indexOf("still reading") >= 0 || t.indexOf("updates in a moment") >= 0
+}
+
 function readCidBlob(result) {
     if (!result || !result.ok) {
         var err = result && result.error ? String(result.error) : ""

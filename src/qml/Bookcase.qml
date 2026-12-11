@@ -534,10 +534,11 @@ Item {
                         objectName: "cardLezMark"
                         z: 3
                         visible: !!(card.modelData && card.modelData.chain)
-                        anchors.top: cover.top
-                        anchors.left: cover.left
-                        anchors.topMargin: 5
-                        anchors.leftMargin: 5
+                        // Bottom right: at top left it covered the start of the title.
+                        anchors.bottom: cover.bottom
+                        anchors.right: cover.right
+                        anchors.bottomMargin: 10
+                        anchors.rightMargin: 6
                         width: lezMarkText.implicitWidth + 8
                         height: lezMarkText.implicitHeight + 4
                         radius: 3

@@ -656,8 +656,11 @@ Rectangle {
         Text {
             objectName: "readerTitle"
             width: parent.width
-            wrapMode: Text.WordWrap
-            maximumLineCount: 2
+            // One line: a long title shrinks (down to 15 px) instead of wrapping a lone word
+            // onto a second line; past that it ends in "…".
+            wrapMode: Text.NoWrap
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 15
             elide: Text.ElideRight
             textFormat: Text.PlainText
             color: panel.pal.ink

@@ -2037,6 +2037,34 @@ function readerChainError(error) {
     return e
 }
 
+// LNS Browser core 0.4.10+ fetch_cid_to_dir: the verified file is already on disk.
+// final: true means do not retry with fetch_cid_blob (no answer, or no LNS Browser).
+function readCidFile(result) {
+    if (!result || !result.ok) {
+        var err = result && result.error ? String(result.error) : ""
+        if (isModuleMissingError(err))
+            return { ok: false, final: true, error: CHAIN_MODULES_MISSING }
+        if (isNoAnswerError(err))
+            return { ok: false, final: true, error: BROWSER_SLOW }
+        return { ok: false, final: false, error: err || "fetch_cid_to_dir failed" }
+    }
+    var val = unwrapJson(result.value)
+    var sha = val && typeof val === "object" ? String(val.sha256 || "").replace(/^\s+|\s+$/g, "").toLowerCase() : ""
+    var path = val && typeof val === "object" && typeof val.path === "string" ? val.path : ""
+    var size = val && typeof val === "object" ? Number(val.size) : 0
+    if (!path || path.charAt(0) !== "/" || path.indexOf("/../") >= 0 || !isSha256Hex(sha) || !(size > 0))
+        return { ok: false, final: false, error: "fetch_cid_to_dir gave no file" }
+    return {
+        ok: true,
+        path: path,
+        size: size,
+        sha256: sha,
+        contentType: String(val.content_type || "").replace(/^\s+|\s+$/g, ""),
+        filename: String(val.filename || "").replace(/^\s+|\s+$/g, ""),
+        source: String(val.source || "LEZ").replace(/^\s+|\s+$/g, "")
+    }
+}
+
 function readCidBlob(result) {
     if (!result || !result.ok) {
         var err = result && result.error ? String(result.error) : ""

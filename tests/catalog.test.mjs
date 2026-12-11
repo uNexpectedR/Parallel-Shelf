@@ -1584,3 +1584,18 @@ test("a reader opening a LEZ book with the LNS Browser closed is told to open it
   assert.equal(c.readerChainError(c.BROWSER_SLOW), c.BOOK_NEEDS_BROWSER)
   assert.equal(c.readerChainError("This file failed its SHA-256 check."), "This file failed its SHA-256 check.")
 })
+
+test("fetch_cid_to_dir replies: a file on disk, or fall back, or stop", () => {
+  const sha = "6814f64427f035faaf789ebe6e7754cd6d06f9b61cf250c4649b1d53036ae58a"
+  const good = c.readCidFile({ ok: true, value: JSON.stringify({ path: "/x/stage-1/lan-issue-03.pdf", sha256: sha.toUpperCase(), size: 26598171, filename: "lan-issue-03.pdf", content_type: "application/pdf", source: "LEZ" }) })
+  assert.equal(good.ok, true)
+  assert.equal(good.sha256, sha)
+  assert.equal(good.size, 26598171)
+  const oldCore = c.readCidFile({ ok: false, error: "Method fetch_cid_to_dir not found" })
+  assert.equal(oldCore.ok, false)
+  assert.equal(oldCore.final, false)
+  const gone = c.readCidFile({ ok: false, error: "module not loaded: lns_browser_core" })
+  assert.equal(gone.final, true)
+  assert.equal(c.readCidFile({ ok: true, value: JSON.stringify({ path: "relative.pdf", sha256: sha, size: 1 }) }).ok, false)
+  assert.equal(c.readCidFile({ ok: true, value: JSON.stringify({ path: "/a/../b.pdf", sha256: sha, size: 1 }) }).ok, false)
+})

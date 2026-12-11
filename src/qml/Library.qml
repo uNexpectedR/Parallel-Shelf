@@ -3887,6 +3887,70 @@ Item {
         }
     }
 
+    // Gets a LEZ file into a new file in our staging folder. With LNS Browser core 0.4.10+
+    // (fetch_cid_to_dir) the browser core writes the verified file there itself, so the bytes
+    // never cross IPC (a 26.6 MB PDF took about a minute as base64). Older cores: fetch_cid_blob
+    // and writeBase64All. done(error, tempPath, size, sha256, filename, contentType, source);
+    // the caller's commitVerifiedFile checks the SHA-256 and gives the file its final name.
+    function lezToTempFile(cid, done) {
+        if (!files || typeof files.stageDest !== "function"
+                || typeof files.writeBase64All !== "function"
+                || typeof files.commitVerifiedFile !== "function"
+                || typeof files.caller !== "function") {
+            done("Could not save the file from LEZ.")
+            return
+        }
+        files.stageDest("lez-fetch.pdf", function (stagedPath) {
+            var slash = stagedPath ? stagedPath.lastIndexOf("/") : -1
+            if (slash <= 0) {
+                done("Could not prepare a staging file.")
+                return
+            }
+            var dir = stagedPath.substring(0, slash)
+            call("lns_browser_core", "fetch_cid_to_dir",
+                 [cid, "", String(Catalog.FILE_BYTES_MAX), "", dir], function (r) {
+                var f = Catalog.readCidFile(r)
+                if (f.ok) {
+                    if (f.path.indexOf(dir + "/") !== 0 || f.size > Catalog.FILE_BYTES_MAX) {
+                        done("Could not save the file from LEZ.")
+                        return
+                    }
+                    files.remember(f.path, f.size)
+                    done("", f.path, f.size, f.sha256, f.filename, f.contentType, f.source)
+                    return
+                }
+                if (f.final) {
+                    done(f.error)
+                    return
+                }
+                log("fetch_cid_to_dir: " + f.error + " (using fetch_cid_blob)")
+                call("lns_browser_core", "fetch_cid_blob",
+                     [cid, "", String(Catalog.FILE_BYTES_MAX), ""], function (r2) {
+                    var blob = Catalog.readCidBlob(r2)
+                    if (!blob.ok) {
+                        done(blob.error)
+                        return
+                    }
+                    if (!Catalog.isSha256Hex(blob.sha256)) {
+                        done("The copy on LEZ did not include a valid SHA-256 checksum.")
+                        return
+                    }
+                    files.writeBase64All(stagedPath, blob.base64, function (wrote, byteLen) {
+                        if (!wrote || !(byteLen > 0)) {
+                            done("Could not decode the file from LEZ.")
+                            return
+                        }
+                        if (byteLen > Catalog.FILE_BYTES_MAX) {
+                            done("It is larger than Parallel Shelf will open.")
+                            return
+                        }
+                        done("", stagedPath, byteLen, blob.sha256, blob.filename, blob.contentType, blob.source)
+                    })
+                }, 120000)
+            }, 120000)
+        })
+    }
+
     function fetchFromChain(work, mode, saveDest) {
         var chainCid = work ? (Catalog.validChainCid(work.chain) || Catalog.validChainCid(work.cid)) : ""
         if (!work || !chainCid) {
@@ -3932,123 +3996,88 @@ Item {
         }
 
         log("fetch from LEZ cid=" + work.cid + " chain=" + chainCid + " mode=" + mode)
-        call("lns_browser_core", "fetch_cid_blob",
-             [chainCid, "", String(Catalog.FILE_BYTES_MAX), ""], function (r) {
+        lezToTempFile(chainCid, function (lezErr, tempPath, byteLen, lezSha) {
             if (stale()) return
-            var blob = Catalog.readCidBlob(r)
-            if (!blob.ok) {
-                failChain(Catalog.readerChainError(blob.error))
+            if (lezErr) {
+                failChain(Catalog.readerChainError(lezErr))
                 return
             }
-            if (!Catalog.isSha256Hex(blob.sha256)) {
-                failChain("The copy on LEZ did not include a valid SHA-256 checksum.")
-                return
-            }
-            if (!files || typeof files.stageDest !== "function"
-                    || typeof files.writeBase64All !== "function"
-                    || typeof files.commitVerifiedFile !== "function"
-                    || typeof files.caller !== "function") {
-                failChain("Could not save the file from LEZ.")
-                return
-            }
-            var stageName = Catalog.destFileName(work)
-            files.stageDest(stageName, function (tempPath) {
+            var blob = { sha256: lezSha }
+            files.caller("parallel_shelf_core", "holdFile", [work.cid], function (hr) {
                 if (stale()) return
-                if (!tempPath) {
-                    failChain("Could not save the file from LEZ.")
+                var holdPath = Catalog.pathOf(hr && hr.value)
+                if (!(hr && hr.ok && holdPath && holdPath.charAt(0) === "/"
+                        && !Catalog.isGlobalTmp(holdPath)
+                        && holdPath.indexOf("/Downloads/") < 0
+                        && !isForbiddenWritePath(holdPath))) {
+                    failChain("Could not keep the file from LEZ.")
                     return
                 }
-                files.writeBase64All(tempPath, blob.base64, function (wrote, byteLen) {
+                if (typeof files.rememberCoreDataDir === "function")
+                    files.rememberCoreDataDir(holdPath)
+                files.commitVerifiedFile(tempPath, holdPath, blob.sha256, function (verifiedHold, vErr) {
                     if (stale()) return
-                    if (!wrote || !(byteLen > 0)) {
-                        failChain("Could not decode the file from LEZ.")
+                    if (!verifiedHold) {
+                        failChain(vErr || "This file failed its SHA-256 check.")
                         return
                     }
-                    if (byteLen > Catalog.FILE_BYTES_MAX) {
-                        failChain("It is larger than Parallel Shelf will open.")
-                        return
-                    }
-                    files.caller("parallel_shelf_core", "holdFile", [work.cid], function (hr) {
+                    files.remember(verifiedHold, byteLen)
+                    function finishWithHold(finalHold) {
                         if (stale()) return
-                        var holdPath = Catalog.pathOf(hr && hr.value)
-                        if (!(hr && hr.ok && holdPath && holdPath.charAt(0) === "/"
-                                && !Catalog.isGlobalTmp(holdPath)
-                                && holdPath.indexOf("/Downloads/") < 0
-                                && !isForbiddenWritePath(holdPath))) {
-                            failChain("Could not keep the file from LEZ.")
+                        rememberHold(work.cid, finalHold)
+                        clearRetryWork(work.cid)
+                        if (!isMine(work))
+                            keepWork(work, finalHold, "")
+                        lastFetchFrom = "lez"
+                        if (mode === "save") {
+                            if (!saveDest || typeof files.copyFile !== "function") {
+                                failChain("Could not write the file.")
+                                return
+                            }
+                            files.copyFile(finalHold, saveDest, function (copied) {
+                                saveBusy = false
+                                saveProgress = copied ? 1 : 0
+                                if (copied) saveReady(work, saveDest)
+                                else saveFailed(work, "Could not write the file.")
+                                next()
+                            })
                             return
                         }
-                        if (typeof files.rememberCoreDataDir === "function")
-                            files.rememberCoreDataDir(holdPath)
-                        files.commitVerifiedFile(tempPath, holdPath, blob.sha256, function (verifiedHold, vErr) {
-                            if (stale()) return
-                            if (!verifiedHold) {
-                                failChain(vErr || "This file failed its SHA-256 check.")
-                                return
-                            }
-                            files.remember(verifiedHold, byteLen)
-                            function finishWithHold(finalHold) {
+                        fetchProgress = 1
+                        if (Catalog.isText(work.filename)) {
+                            files.readAll(finalHold, byteLen, function () {}, function (bytes) {
                                 if (stale()) return
-                                rememberHold(work.cid, finalHold)
-                                clearRetryWork(work.cid)
-                                if (!isMine(work))
-                                    keepWork(work, finalHold, "")
-                                lastFetchFrom = "lez"
-                                if (mode === "save") {
-                                    if (!saveDest || typeof files.copyFile !== "function") {
-                                        failChain("Could not write the file.")
-                                        return
-                                    }
-                                    files.copyFile(finalHold, saveDest, function (copied) {
-                                        saveBusy = false
-                                        saveProgress = copied ? 1 : 0
-                                        if (copied) saveReady(work, saveDest)
-                                        else saveFailed(work, "Could not write the file.")
-                                        next()
-                                    })
-                                    return
-                                }
-                                fetchProgress = 1
-                                if (Catalog.isText(work.filename)) {
-                                    files.readAll(finalHold, byteLen, function () {}, function (bytes) {
-                                        if (stale()) return
-                                        if (bytes && bytes.length) {
-                                            openFromHold(work, bytes)
-                                            next()
-                                        } else {
-                                            failChain("Could not read the file from LEZ.")
-                                        }
-                                    })
-                                    return
-                                }
-                                if (Catalog.isEpub(work.filename)) {
-                                    openEpubFromDisk(work, finalHold, "lez")
-                                    return
-                                }
-                                if (Catalog.extensionOf(work.filename) === "pdf") {
-                                    openFromDest(work, finalHold, "lez")
+                                if (bytes && bytes.length) {
+                                    openFromHold(work, bytes)
                                     next()
-                                    return
+                                } else {
+                                    failChain("Could not read the file from LEZ.")
                                 }
-                                fileReady(work, finalHold)
-                                next()
-                            }
-                            if (typeof files.bindHold === "function") {
-                                files.bindHold(work.cid, verifiedHold, function (boundOk, boundPath) {
-                                    finishWithHold((boundOk && boundPath) ? boundPath : verifiedHold)
-                                })
-                                return
-                            }
-                            finishWithHold(verifiedHold)
+                            })
+                            return
+                        }
+                        if (Catalog.isEpub(work.filename)) {
+                            openEpubFromDisk(work, finalHold, "lez")
+                            return
+                        }
+                        if (Catalog.extensionOf(work.filename) === "pdf") {
+                            openFromDest(work, finalHold, "lez")
+                            next()
+                            return
+                        }
+                        fileReady(work, finalHold)
+                        next()
+                    }
+                    if (typeof files.bindHold === "function") {
+                        files.bindHold(work.cid, verifiedHold, function (boundOk, boundPath) {
+                            finishWithHold((boundOk && boundPath) ? boundPath : verifiedHold)
                         })
-                    }, 15000)
-                }, function (p) {
-                    if (stale()) return
-                    if (mode === "save") saveProgress = Math.max(saveProgress, 0.25 + p * 0.6)
-                    else fetchProgress = Math.max(fetchProgress, 0.25 + p * 0.6)
+                        return
+                    }
+                    finishWithHold(verifiedHold)
                 })
-            })
-        }, 120000)
+            }, 15000)
+        })
     }
 
     function failAddFetch(why) {
@@ -4208,64 +4237,37 @@ Item {
         if (gen !== chainFetchGen || !fetchingChain) return
         chainFetchStatus = "Fetching from LEZ… (verified piece by piece)"
         chainFetchProgress = 0.2
-        call("lns_browser_core", "fetch_cid_blob",
-             [lezCid, "", String(Catalog.FILE_BYTES_MAX), ""], function (r) {
+        lezToTempFile(lezCid, function (lezErr, tempPath, byteLen, sha, filename, contentType, source) {
             if (gen !== chainFetchGen || !fetchingChain) return
-            var blob = Catalog.readCidBlob(r)
-            if (!blob.ok) {
-                failAddFetch(blob.error)
+            if (lezErr) {
+                failAddFetch(lezErr)
                 return
             }
-            var resolvedName = Catalog.resolveFetchedFilename(blob.filename, blob.contentType, lnsName)
+            var resolvedName = Catalog.resolveFetchedFilename(filename, contentType, lnsName)
             if (!resolvedName) {
                 failAddFetch("That file type is not supported. Use txt, md, pdf, epub, mp3, m4a or ogg.")
                 return
             }
-            if (!Catalog.isSha256Hex(blob.sha256)) {
+            if (!Catalog.isSha256Hex(sha)) {
                 failAddFetch("The file from LEZ is missing a valid SHA-256 checksum.")
                 return
             }
-            if (!files || typeof files.stageDest !== "function"
-                    || typeof files.writeBase64All !== "function"
-                    || typeof files.commitVerifiedFile !== "function") {
-                failAddFetch("Could not prepare a staging file.")
-                return
-            }
-            chainFetchProgress = 0.5
-            files.stageDest(resolvedName, function (stagedPath) {
+            chainFetchProgress = 0.9
+            var slash = tempPath.lastIndexOf("/")
+            var finalPath = tempPath.substring(0, slash + 1) + resolvedName
+            files.commitVerifiedFile(tempPath, finalPath, sha, function (verifiedPath, vErr) {
                 if (gen !== chainFetchGen || !fetchingChain) return
-                if (!stagedPath) {
-                    failAddFetch("Could not prepare a staging file.")
+                if (!verifiedPath) {
+                    failAddFetch(vErr || "This file failed its SHA-256 check.")
                     return
                 }
-                files.writeBase64All(stagedPath, blob.base64, function (wrote, byteLen) {
-                    if (gen !== chainFetchGen || !fetchingChain) return
-                    if (!wrote || !(byteLen > 0)) {
-                        failAddFetch("Could not decode the file from LEZ.")
-                        return
-                    }
-                    if (byteLen > Catalog.FILE_BYTES_MAX) {
-                        failAddFetch("It is larger than Parallel Shelf will open.")
-                        return
-                    }
-                    files.commitVerifiedFile(stagedPath, stagedPath, blob.sha256, function (verifiedPath, vErr) {
-                        if (gen !== chainFetchGen || !fetchingChain) return
-                        if (!verifiedPath) {
-                            failAddFetch(vErr || "This file failed its SHA-256 check.")
-                            return
-                        }
-                        files.remember(verifiedPath, byteLen)
-                        fetchingChain = false
-                        chainFetchStatus = ""
-                        chainFetchProgress = 1
-                        chainFetchReady(verifiedPath, byteLen, lezCid, lnsName || "", blob.source || "LEZ")
-                    })
-                }, function (p) {
-                    if (gen !== chainFetchGen || !fetchingChain) return
-                    chainFetchProgress = Math.max(chainFetchProgress, 0.5 + p * 0.45)
-                })
+                files.remember(verifiedPath, byteLen)
+                fetchingChain = false
+                chainFetchStatus = ""
+                chainFetchProgress = 1
+                chainFetchReady(verifiedPath, byteLen, lezCid, lnsName || "", source || "LEZ")
             })
-        }, 120000)
+        })
     }
 
     function fetchForAdd(rawInput) {

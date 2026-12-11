@@ -4308,7 +4308,12 @@ Item {
                     done({ ok: false, value: null, error: "no bridge" })
                     return
                 }
-                lib.call("parallel_shelf_core", "takeIncoming", [], done, 8000)
+                // "Save to my shelf" items wait in the LNS Browser's core (it runs while the
+                // browser is in use). Asked quietly: when the browser is not running the call
+                // just times out and nothing is shown.
+                lib.callVia("lns_browser_core", "shelf_inbox_take", [], function (raw) {
+                    done(Catalog.readResult(raw))
+                }, 4000)
             },
             onItem: function (item) {
                 if (!item || !item.source) return

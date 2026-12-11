@@ -454,7 +454,7 @@ test("inbox hand-off wires core methods, 5s polling, and Sent from LNS Browser s
   assert.match(cmake, /src\/incoming\.h/)
   assert.match(catalog, /INCOMING_POLL_MS = 5000/)
   assert.match(catalog, /Sent from LNS Browser/)
-  assert.match(library, /takeIncoming/)
+  assert.match(library, /"lns_browser_core", "shelf_inbox_take"/)
   assert.match(library, /incomingPoll/)
   assert.match(library, /onViewVisibleChanged/)
   assert.match(upload, /function applyIncoming/)

@@ -3937,7 +3937,7 @@ Item {
             if (stale()) return
             var blob = Catalog.readCidBlob(r)
             if (!blob.ok) {
-                failChain(blob.error)
+                failChain(Catalog.readerChainError(blob.error))
                 return
             }
             if (!Catalog.isSha256Hex(blob.sha256)) {

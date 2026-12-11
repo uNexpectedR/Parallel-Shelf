@@ -35,6 +35,7 @@ var LEZ_CHUNK_CID_PREFIX = [0x01, 0x81, 0x98, 0xc0, 0x01, 0x12, 0x20]
 var CHAIN_MODULES_MISSING = "Adding from a name or CID needs the Names and LNS Browser apps in Basecamp."
 var BROWSER_NOT_OPEN = "The LNS Browser did not answer. If it is closed, open the LNS Browser app once in Basecamp; if it is still starting, wait a moment. Then press Fetch again."
 var BROWSER_SLOW = "The LNS Browser did not answer in time. Press Fetch again."
+var BOOK_NEEDS_BROWSER = "This book is on LEZ. Open the LNS Browser app once in Basecamp, then open the book again."
 var NAMES_NOT_OPEN = "Looking up a name goes through Names Wallet. Open Names Wallet once in Basecamp, then press Fetch again."
 var INCOMING_POLL_MS = 5000
 var INCOMING_TITLE_MAX = 200
@@ -2025,6 +2026,15 @@ function readNameResolve(result, name) {
 function isNameStillLoading(err) {
     var t = String(err || "").toLowerCase()
     return t.indexOf("still reading") >= 0 || t.indexOf("updates in a moment") >= 0
+}
+
+// A reader opening a book that lives on LEZ: the "Fetch" wording of the Add
+// form does not apply, so a missing or silent LNS Browser gets one plain line.
+function readerChainError(error) {
+    var e = String(error || "")
+    if (e === CHAIN_MODULES_MISSING || e === BROWSER_SLOW || e === BROWSER_NOT_OPEN)
+        return BOOK_NEEDS_BROWSER
+    return e
 }
 
 function readCidBlob(result) {

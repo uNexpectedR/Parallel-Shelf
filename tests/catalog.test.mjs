@@ -1577,3 +1577,10 @@ test("a work listed by its LEZ chunk CID is on LEZ only, and survives a catalog 
   assert.equal(merged[0].chain, lez)
   assert.equal(c.isChainOnlyWork(merged[0]), true)
 })
+
+test("a reader opening a LEZ book with the LNS Browser closed is told to open it", () => {
+  const missing = c.readCidBlob({ ok: false, error: "module not loaded: lns_browser_core" })
+  assert.equal(c.readerChainError(missing.error), c.BOOK_NEEDS_BROWSER)
+  assert.equal(c.readerChainError(c.BROWSER_SLOW), c.BOOK_NEEDS_BROWSER)
+  assert.equal(c.readerChainError("This file failed its SHA-256 check."), "This file failed its SHA-256 check.")
+})

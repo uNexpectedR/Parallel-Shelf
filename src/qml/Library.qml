@@ -3156,6 +3156,15 @@ Item {
         }
         var started = queue[0]
         queue = queue.slice(1)
+        if ((started.kind === "file" || started.kind === "text" || started.kind === "save")
+                && Catalog.isChainOnlyWork(started.work)) {
+            // The file lives on LEZ only (it was added from LEZ); Logos Storage has no copy.
+            var chainDest = (started.kind === "save" && saveAfter && saveAfter.dest) ? saveAfter.dest : ""
+            if (started.kind === "save") saveAfter = null
+            log("work is on LEZ only, fetch from LEZ cid=" + started.cid)
+            fetchFromChain(started.work, started.kind === "save" ? "save" : "open", chainDest)
+            return
+        }
         job = started
         jobBytes = ""
         jobWant = (started.work && started.work.size > 0) ? started.work.size : 0
@@ -3283,6 +3292,7 @@ Item {
 
     function scheduleRetryWork(work) {
         if (!work || !work.cid) return
+        if (Catalog.isChainOnlyWork(work)) return
         var cid = Catalog.cleanText(work.cid, 200)
         if (!cid) return
         var keys = Object.keys(retryWorks)
@@ -3878,7 +3888,7 @@ Item {
     }
 
     function fetchFromChain(work, mode, saveDest) {
-        var chainCid = work ? Catalog.validChainCid(work.chain) : ""
+        var chainCid = work ? (Catalog.validChainCid(work.chain) || Catalog.validChainCid(work.cid)) : ""
         if (!work || !chainCid) {
             if (mode === "save") {
                 saveBusy = false
@@ -4483,6 +4493,12 @@ Item {
                 fileLen = n
                 draft.size = n
                 shareProgress = 0.05
+                if (draft.chain) {
+                    // Already on LEZ: list it by its chain CID instead of uploading a second copy.
+                    log("share from LEZ cid=" + draft.chain + ", no Storage upload")
+                    fileUploaded({ success: true, cid: draft.chain, size: n })
+                    return
+                }
                 function go() {
                     if (gen !== shareGen || !sharing) return
                     startUploadUrl(disk)
@@ -5061,6 +5077,11 @@ Item {
             finishLocalAndAnnounce()
         }
 
+        // A work on LEZ only has no Storage copy to remove.
+        if (Catalog.validChainCid(cid)) {
+            afterStorageRemove()
+            return
+        }
         // Step 1: setAdvertise(cid, false), then remove(cid), wait on storageRemoveDone.
         if (storageState !== "running") {
             stopRemoveError = "Could not remove the stored copy"

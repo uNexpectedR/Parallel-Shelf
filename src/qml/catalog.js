@@ -1870,6 +1870,12 @@ function validChainCid(raw) {
     return lezChunkHashFromCid(raw) ? raw : ""
 }
 
+// A work whose CID is itself a LEZ chunk CID lives on LEZ only (shared from
+// LEZ without a Logos Storage upload); fetch it through the LNS Browser core.
+function isChainOnlyWork(work) {
+    return !!(work && typeof work === "object" && validChainCid(work.cid))
+}
+
 function isValidLnsName(raw) {
     if (typeof raw !== "string") return false
     if (!raw.length || raw.length > LNS_NAME_MAX) return false

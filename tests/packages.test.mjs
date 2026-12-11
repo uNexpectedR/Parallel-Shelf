@@ -472,3 +472,10 @@ test("writeBase64All sends big pieces (45 KB pieces took ~2 min for lan-03)", ()
   assert.equal(n % 4, 0)
   assert.ok(n >= 1000000, "pieces of at least ~750 KB decoded")
 })
+
+test("a file added from LEZ is shared by its chain CID, with no Storage upload", () => {
+  const lib = readFileSync(new URL("../src/qml/Library.qml", import.meta.url), "utf8")
+  assert.match(lib, /if \(draft\.chain\) \{[\s\S]{0,300}fileUploaded\(\{ success: true, cid: draft\.chain, size: n \}\)/)
+  assert.match(lib, /Catalog\.isChainOnlyWork\(started\.work\)\)[\s\S]{0,400}fetchFromChain\(started\.work/)
+  assert.match(lib, /if \(Catalog\.validChainCid\(cid\)\) \{\s*afterStorageRemove\(\)/)
+})

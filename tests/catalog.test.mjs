@@ -1563,3 +1563,17 @@ test("a name the Names module is still reading is retried, not failed", () => {
   assert.equal(c.isNameStillLoading("“lan-03” is not registered."), false)
   assert.equal(c.isNameStillLoading(""), false)
 })
+
+test("a work listed by its LEZ chunk CID is on LEZ only, and survives a catalog merge", () => {
+  const lez = "zz3MgqSM53Bm3SjaFHfR6XYZQoHrdVLBfaVyaWrapvCCeN8TheXNY"
+  assert.equal(c.validChainCid(lez), lez)
+  const work = { id: "w1", title: "Local Area Network 03", filename: "lan-issue-03.pdf", cid: lez, chain: lez, name: "lan-03", size: 26598171 }
+  assert.equal(c.isChainOnlyWork(work), true)
+  assert.equal(c.isChainOnlyWork({ cid: "zDvZRwzm6KScUgCPz4h1m5Kf1qSQvYezRiNAq1qL", chain: lez }), false)
+  assert.equal(c.isChainOnlyWork(null), false)
+  const merged = c.merge([work], null, false)
+  assert.equal(merged.length, 1)
+  assert.equal(merged[0].cid, lez)
+  assert.equal(merged[0].chain, lez)
+  assert.equal(c.isChainOnlyWork(merged[0]), true)
+})

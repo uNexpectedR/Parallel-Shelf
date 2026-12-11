@@ -1176,7 +1176,7 @@ Item {
             upload.reset()
             root.notice = announced
                 ? "“" + title + "” is on the shelf."
-                : "“" + title + "” is on Logos Storage. Other people will see it once Logos Delivery is running and the list has been sent."
+                : "“" + title + "” is on your shelf. Other people will see it once Logos Delivery is running and the list has been sent."
         }
 
         onShareFailed: function (why) {

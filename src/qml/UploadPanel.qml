@@ -524,7 +524,7 @@ Rectangle {
             font.pixelSize: 12
             visible: text.length > 0
             text: panel.busy
-                  ? "Putting it on Logos Storage…"
+                  ? (panel.chainCid ? "Adding it to the shelf from LEZ…" : "Putting it on Logos Storage…")
                   : (panel.fetchingChain ? (panel.chainStatus || "Fetching…") : panel.note)
         }
 

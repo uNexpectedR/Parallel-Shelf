@@ -534,10 +534,11 @@ Item {
                         objectName: "cardLezMark"
                         z: 3
                         visible: !!(card.modelData && card.modelData.chain)
-                        anchors.top: cover.top
-                        anchors.left: cover.left
-                        anchors.topMargin: 5
-                        anchors.leftMargin: 5
+                        // Bottom right: at top left it covered the start of the title.
+                        anchors.bottom: cover.bottom
+                        anchors.right: cover.right
+                        anchors.bottomMargin: 10
+                        anchors.rightMargin: 6
                         width: lezMarkText.implicitWidth + 8
                         height: lezMarkText.implicitHeight + 4
                         radius: 3
@@ -561,7 +562,7 @@ Item {
                         id: editedMark
                         objectName: "cardEditedMark"
                         z: 3
-                        visible: !!(card.modelData && card.modelData.edited)
+                        visible: !!(card.modelData && card.modelData.edited && !card.modelData.kept)
                         anchors.top: cover.top
                         anchors.right: cover.right
                         anchors.topMargin: 5
@@ -575,6 +576,34 @@ Item {
                             id: editedMarkText
                             anchors.centerIn: parent
                             text: "edited"
+                            textFormat: Text.PlainText
+                            color: "#f5fbff"
+                            font.pixelSize: 9
+                            font.family: "Avenir Next"
+                        }
+                    }
+
+                    Rectangle {
+                        id: keptMark
+                        objectName: "cardKeptMark"
+                        z: 3
+                        visible: !!(card.modelData && card.modelData.kept)
+                        anchors.top: cover.top
+                        anchors.right: cover.right
+                        anchors.topMargin: 5
+                        anchors.rightMargin: 5
+                        width: keptMarkText.implicitWidth + 8
+                        height: keptMarkText.implicitHeight + 4
+                        radius: 3
+                        color: "#cc2d5a46"
+                        border.width: 1
+                        border.color: "#88a8e6c8"
+
+                        Text {
+                            id: keptMarkText
+                            objectName: "cardKeptMarkText"
+                            anchors.centerIn: parent
+                            text: "kept"
                             textFormat: Text.PlainText
                             color: "#f5fbff"
                             font.pixelSize: 9

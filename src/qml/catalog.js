@@ -25,6 +25,7 @@ var TEXT_FONT_DEFAULT = 17
 var POSITIONS_MAX = 500
 var OVERRIDES_MAX = 500
 var WITHDRAWN_MAX = 500
+var KEPT_MAX = 500
 var LNS_NAME_MAX = 64
 var LNS_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
 var SHA256_RE = /^[0-9a-f]{64}$/
@@ -32,8 +33,13 @@ var B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 // lez-chunk CIDv1 prefix: varint(1) || varint(0x300c01) || sha2-256 (0x12, 0x20)
 var LEZ_CHUNK_CID_PREFIX = [0x01, 0x81, 0x98, 0xc0, 0x01, 0x12, 0x20]
 var CHAIN_MODULES_MISSING = "Adding from a name or CID needs the Names and LNS Browser apps in Basecamp."
-var BROWSER_NOT_OPEN = "Reading from LEZ goes through the LNS Browser. Open the LNS Browser app once in Basecamp, then press Fetch again."
+var BROWSER_NOT_OPEN = "The LNS Browser did not answer. If it is closed, open the LNS Browser app once in Basecamp; if it is still starting, wait a moment. Then press Fetch again."
+var BROWSER_SLOW = "The LNS Browser did not answer in time. Press Fetch again."
+var BOOK_NEEDS_BROWSER = "This book is on LEZ. Open the LNS Browser app once in Basecamp, then open the book again."
 var NAMES_NOT_OPEN = "Looking up a name goes through Names Wallet. Open Names Wallet once in Basecamp, then press Fetch again."
+var INCOMING_POLL_MS = 5000
+var INCOMING_TITLE_MAX = 200
+var INCOMING_STATUS = "Sent from LNS Browser"
 
 /// A call to an app module that is installed but not started never answers: Basecamp starts a module
 /// only with its own app. Such calls end in our timeout.
@@ -236,10 +242,9 @@ function destPath(work, appData) {
     return root + "/parallel-shelf/" + destFileName(work)
 }
 
-// AppData of THIS install, from a QML file URL. StandardPaths is often
-// empty in the view sandbox; destFor must not fall back to another
-// machine's home. "/plugins/" + "parallel_shelf" is split so tests that
-// ban a plugins/parallel_shelf/qml literal still pass.
+// AppData of THIS install, from a QML file URL. Only returns the Basecamp
+// root when the URL is explicitly under "/plugins/" + "parallel_shelf";
+// never falls back to the QML file's own folder (which IS the install dir).
 function installRootFromQml(qmlPath) {
     var s = pathOf(qmlPath)
     if (!s || s.charAt(0) !== "/" || isGlobalTmp(s))
@@ -248,11 +253,85 @@ function installRootFromQml(qmlPath) {
     var at = s.indexOf(needle)
     if (at > 0)
         return s.substring(0, at)
-    var folder = folderOf(s)
-    if (folder && folder.charAt(0) === "/" && !isGlobalTmp(folder)
-            && folder.indexOf(".qml") < 0)
-        return folder
     return ""
+}
+
+function normalizeWritePath(raw) {
+    var s = pathOf(raw).replace(/\\/g, "/")
+    if (!s || s.charAt(0) !== "/")
+        return ""
+    var parts = s.split("/")
+    var stack = []
+    var i
+    for (i = 0; i < parts.length; i++) {
+        var seg = parts[i]
+        if (!seg || seg === ".")
+            continue
+        if (seg === "..") {
+            if (stack.length > 0) stack.pop()
+            continue
+        }
+        stack.push(seg)
+    }
+    return "/" + stack.join("/")
+}
+
+function isAppImageMount(normPath) {
+    if (!normPath) return false
+    return normPath.indexOf("/tmp/.mount_") === 0
+        || normPath.indexOf("/private/tmp/.mount_") === 0
+}
+
+function isBasecampInstallSubpath(normPath) {
+    if (!normPath || normPath.charAt(0) !== "/") return false
+    var parts = normPath.substring(1).split("/")
+    var i
+    for (i = 0; i < parts.length; i++) {
+        var seg = parts[i].toLowerCase()
+        if (seg !== "plugins" && seg !== "modules")
+            continue
+        if (i === 0) continue
+        var prev = parts[i - 1].toLowerCase()
+        var prev2 = i >= 2 ? parts[i - 2].toLowerCase() : ""
+        if (prev.indexOf("basecamp") >= 0 || prev === "logos"
+                || prev2.indexOf("basecamp") >= 0 || prev2 === "logos")
+            return true
+        var prefix = "/" + parts.slice(0, i).join("/")
+        if (prefix.indexOf("/.local/share/") >= 0 || prefix.indexOf("/.local/share") === prefix.length - 13
+                || prefix.indexOf("/Library/Application Support/") >= 0
+                || prefix.indexOf("/Library/Application Support") === prefix.length - 28
+                || prefix.indexOf("/AppData/") >= 0
+                || prefix.indexOf("/usr/") === 0 || prefix === "/usr"
+                || prefix.indexOf("/opt/") === 0 || prefix === "/opt"
+                || prefix.indexOf("/Applications/") === 0)
+            return true
+    }
+    return false
+}
+
+// Single write guard shared by every QML write: refuses any path inside the
+// view's own folder (and its parent plugin dir when ending in /qml), under
+// /plugins/ or /modules/ below a Basecamp user/install dir, or under a
+// /tmp/.mount_ AppImage mount.
+function isForbiddenWritePath(rawPath, viewDir) {
+    var norm = normalizeWritePath(rawPath)
+    if (!norm || norm.charAt(0) !== "/")
+        return true
+    if (isAppImageMount(norm))
+        return true
+    if (isBasecampInstallSubpath(norm))
+        return true
+    var vd = normalizeWritePath(viewDir)
+    if (vd && vd !== "/") {
+        if (norm === vd || norm.indexOf(vd + "/") === 0)
+            return true
+        if (vd.length > 4 && vd.substring(vd.length - 4) === "/qml") {
+            var plug = vd.substring(0, vd.length - 4)
+            if (plug && plug !== "/" && (norm === plug || norm.indexOf(plug + "/") === 0))
+                return true
+        }
+    }
+    return false
 }
 
 function holdName(cid) {
@@ -333,6 +412,16 @@ function takeWork(map, order, work, keepSource) {
     if (existing) {
         if (addedAt > 0 && (!existing.addedAt || addedAt < existing.addedAt))
             existing.addedAt = addedAt
+        if (keepSource) {
+            var exSource = safeSource(work.source)
+            if (exSource && !existing.source) existing.source = exSource
+            var exHold = safeSource(work.holdPath)
+            if (exHold && !existing.holdPath) existing.holdPath = exHold
+            if (work.mine || exSource || exHold) {
+                existing.mine = true
+                delete existing.kept
+            }
+        }
         return
     }
     if (order.length >= WORKS_MAX) return
@@ -365,20 +454,23 @@ function takeWork(map, order, work, keepSource) {
 
 // Union of two shelves. A work that is already listed keeps its first entry,
 // so a later catalog cannot rewrite or point an existing title somewhere else.
-// Once the shelf is full nothing new is taken, so it cannot push works off.
+// Local ownership (`mine`, `source`, `holdPath`) on `works` is never cleared by
+// merging incoming catalogs (when `extra` is null and `keepSource` is false,
+// `merge(raw, null, false)` acts as a sanitizer for untrusted catalog JSON).
 function merge(works, extra, keepSource) {
     var map = {}
     var order = []
     var i
-    var keepFirst = keepSource === undefined ? true : !!keepSource
+    var hasExtra = extra !== null && extra !== undefined
+    var keepFirst = (keepSource === undefined || hasExtra) ? true : !!keepSource
     if (works) {
         for (i = 0; i < works.length; i++) takeWork(map, order, works[i], keepFirst)
     }
-    if (extra) {
+    if (hasExtra) {
         if (extra.length !== undefined) {
             for (i = 0; i < extra.length; i++) takeWork(map, order, extra[i], !!keepSource)
         } else {
-            takeWork(map, order, extra, keepFirst)
+            takeWork(map, order, extra, keepSource === undefined ? true : !!keepSource)
         }
     }
     var next = []
@@ -724,35 +816,78 @@ function publicWork(w) {
     return item
 }
 
+function cidSetOf(spec) {
+    var set = {}
+    if (!spec) return set
+    if (Array.isArray(spec)) {
+        var i
+        for (i = 0; i < spec.length; i++) {
+            var c = cleanText(spec[i], 200)
+            if (c) set[c] = true
+        }
+        return set
+    }
+    if (typeof spec === "object") {
+        var k
+        for (k in spec) {
+            if (Object.prototype.hasOwnProperty.call(spec, k) && spec[k]) {
+                var clean = cleanText(k, 200)
+                if (clean) set[clean] = true
+            }
+        }
+    }
+    return set
+}
+
 // Builds a Delivery message announcing the catalog CID and (optionally) a
-// capped set of the most recent works inline. Keeps kind:"shelf" and cid at
-// the top level so 0.1.x installs still parse it; 0.2.0 fills the shelf even
-// when the catalog CID cannot be fetched from Storage.
+// capped set of works inline. Keeps kind:"shelf" and cid at the top level so
+// 0.1.x installs still parse it; 0.2.0 fills the shelf even when the catalog
+// CID cannot be fetched from Storage.
 // Delivery max message size is 150 KiB on logos.dev / logos.test; we cap at
 // DELIVERY_WORKS_MAX entries and DELIVERY_BYTES_MAX bytes (32 KiB) for margin.
-function catalogPointer(cid, works) {
+// Priority order within the cap: own shared works first, F9 kept works second,
+// then others (newest-first within each tier).
+function catalogPointer(cid, works, priority) {
     cid = cleanText(cid, 200)
     if (!works || !works.length) {
         return JSON.stringify({ kind: "shelf", cid: cid })
     }
-    var ordered = byAddTime(uniqueCid(works))
+    var ownSet = cidSetOf(priority && priority.ownCids)
+    var keptSet = cidSetOf(priority && priority.keptCids)
+    var deduped = uniqueCid(works)
+    var own = []
+    var kept = []
+    var other = []
+    var i
+    for (i = 0; i < deduped.length; i++) {
+        var w = deduped[i]
+        if (!w) continue
+        var wcid = cleanText(w.cid, 200)
+        if (w.mine === true || (wcid && ownSet[wcid])) own.push(w)
+        else if (w.kept === true || (wcid && keptSet[wcid])) kept.push(w)
+        else other.push(w)
+    }
+    var tiers = [byAddTime(own), byAddTime(kept), byAddTime(other)]
     var picked = []
     var base = escapeAscii(JSON.stringify({ kind: "shelf", cid: cid, works: [] }))
     var used = base.length
-    var i
-    for (i = ordered.length - 1; i >= 0 && picked.length < DELIVERY_WORKS_MAX; i--) {
-        var entry = publicWork(ordered[i])
-        if (!entry) continue
-        var encoded = escapeAscii(JSON.stringify(entry))
-        var addLen = encoded.length + (picked.length > 0 ? 1 : 0)
-        if (used + addLen > DELIVERY_BYTES_MAX) break
-        picked.push(entry)
-        used += addLen
+    var t
+    for (t = 0; t < tiers.length && picked.length < DELIVERY_WORKS_MAX; t++) {
+        var list = tiers[t]
+        for (i = list.length - 1; i >= 0 && picked.length < DELIVERY_WORKS_MAX; i--) {
+            var entry = publicWork(list[i])
+            if (!entry) continue
+            var encoded = escapeAscii(JSON.stringify(entry))
+            var addLen = encoded.length + (picked.length > 0 ? 1 : 0)
+            if (used + addLen > DELIVERY_BYTES_MAX) continue
+            picked.push(entry)
+            used += addLen
+        }
     }
-    picked.reverse()
     if (!picked.length) {
         return JSON.stringify({ kind: "shelf", cid: cid })
     }
+    picked = byAddTime(picked)
     return escapeAscii(JSON.stringify({ kind: "shelf", cid: cid, works: picked }))
 }
 
@@ -877,7 +1012,8 @@ function eventPayload(data) {
     if (typeof data === "string") return unwrapJson(data)
     if (typeof data === "object") {
         if (data.chunk || data.sessionId || data.manifest
-                || data.success !== undefined || data.cid || data.bytes !== undefined)
+                || data.success !== undefined || data.cid || data.bytes !== undefined
+                || data.messageHash !== undefined || data.error !== undefined)
             return data
         if (data.length !== undefined && data.length > 0) {
             var first = data[0]
@@ -1053,6 +1189,7 @@ function utf8decode(bytes) {
 
 var CHOOSE_AGAIN = "This file is no longer on this computer. Choose file again to add it."
 var OFFLINE_BOOK = "Nobody who has this book is online right now. Try again later."
+var STALLED_BOOK = "No one who has this book is reachable right now. Try again later."
 
 function sizeLabel(bytes) {
     if (typeof bytes !== "number" || bytes !== bytes || bytes <= 0) return ""
@@ -1306,8 +1443,16 @@ function readPositions(raw) {
         if (!cid || !rec || typeof rec !== "object") continue
         var ch = Math.max(0, Math.floor(Number(rec.chapter) || 0))
         var blk = Math.max(0, Math.floor(Number(rec.block) || 0))
+        var part = Math.max(0, Math.floor(Number(rec.part) || 0))
         var at = Math.max(0, Math.floor(Number(rec.updatedAt) || 0))
-        out[cid] = { chapter: ch, block: blk, updatedAt: at }
+        var entry = { chapter: ch, block: blk, updatedAt: at }
+        if (part > 0) entry.part = part
+        var w = Math.max(0, Math.round(Number(rec.width) || 0))
+        if (w > 0 && rec.screen !== undefined && rec.screen !== null && Number(rec.screen) >= 0) {
+            entry.screen = Math.max(0, Math.floor(Number(rec.screen) || 0))
+            entry.width = w
+        }
+        out[cid] = entry
     }
     return out
 }
@@ -1317,17 +1462,31 @@ function positionFor(raw, cid) {
     if (!key) return null
     var map = readPositions(raw)
     if (!Object.prototype.hasOwnProperty.call(map, key)) return null
-    return { chapter: map[key].chapter, block: map[key].block }
+    var pos = { chapter: map[key].chapter, block: map[key].block }
+    if (map[key].part > 0) pos.part = map[key].part
+    if (map[key].width > 0 && map[key].screen !== undefined) {
+        pos.screen = map[key].screen
+        pos.width = map[key].width
+    }
+    return pos
 }
 
-function savePosition(raw, cid, chapter, block, nowMs) {
+function savePosition(raw, cid, chapter, block, nowMs, part, screen, width) {
     var key = cleanText(cid, 200)
     var map = readPositions(raw)
     if (!key) return JSON.stringify(map)
     var ch = Math.max(0, Math.floor(Number(chapter) || 0))
     var blk = Math.max(0, Math.floor(Number(block) || 0))
+    var p = Math.max(0, Math.floor(Number(part) || 0))
     var ts = (nowMs !== undefined && nowMs !== null) ? Math.floor(Number(nowMs) || 0) : Date.now()
-    map[key] = { chapter: ch, block: blk, updatedAt: ts }
+    var rec = { chapter: ch, block: blk, updatedAt: ts }
+    if (p > 0) rec.part = p
+    var w = (width !== undefined && width !== null) ? Math.max(0, Math.round(Number(width) || 0)) : 0
+    if (w > 0 && screen !== undefined && screen !== null && Number(screen) >= 0) {
+        rec.screen = Math.max(0, Math.floor(Number(screen) || 0))
+        rec.width = w
+    }
+    map[key] = rec
     var keys = Object.keys(map)
     if (keys.length > POSITIONS_MAX) {
         keys.sort(function (a, b) {
@@ -1504,6 +1663,18 @@ function addWithdrawn(raw, cid) {
     return JSON.stringify(list)
 }
 
+function removeWithdrawn(raw, cid) {
+    var key = cleanText(cid, 200)
+    var list = readWithdrawn(raw)
+    if (!key) return JSON.stringify(list)
+    var out = []
+    var i
+    for (i = 0; i < list.length; i++) {
+        if (list[i] !== key) out.push(list[i])
+    }
+    return JSON.stringify(out)
+}
+
 function isWithdrawn(rawOrList, cid) {
     var key = cleanText(cid, 200)
     if (!key) return false
@@ -1527,6 +1698,71 @@ function filterWithdrawn(works, rawOrList) {
         out.push(w)
     }
     return out
+}
+
+function readKept(raw) {
+    var arr = Array.isArray(raw) ? raw : readJson(String(raw || ""))
+    if (!Array.isArray(arr)) return []
+    var out = []
+    var seen = {}
+    var i
+    for (i = 0; i < arr.length; i++) {
+        var item = publicWork(arr[i])
+        if (!item || seen[item.cid]) continue
+        seen[item.cid] = true
+        out.push(item)
+    }
+    if (out.length > KEPT_MAX)
+        out = out.slice(out.length - KEPT_MAX)
+    return out
+}
+
+function addKept(raw, work) {
+    var item = publicWork(work)
+    var list = readKept(raw)
+    if (!item) return JSON.stringify(list)
+    var i
+    var found = -1
+    for (i = 0; i < list.length; i++) {
+        if (list[i].cid === item.cid) {
+            found = i
+            break
+        }
+    }
+    if (found >= 0) {
+        var prev = list[found]
+        if (prev.addedAt > 0 && (!item.addedAt || prev.addedAt < item.addedAt))
+            item.addedAt = prev.addedAt
+        list.splice(found, 1)
+    }
+    list.push(item)
+    if (list.length > KEPT_MAX)
+        list = list.slice(list.length - KEPT_MAX)
+    return JSON.stringify(list)
+}
+
+function removeKept(raw, cid) {
+    var key = cleanText(cid, 200)
+    var list = readKept(raw)
+    if (!key) return JSON.stringify(list)
+    var out = []
+    var i
+    for (i = 0; i < list.length; i++) {
+        if (list[i].cid !== key)
+            out.push(list[i])
+    }
+    return JSON.stringify(out)
+}
+
+function isKeptCid(rawOrList, cid) {
+    var key = cleanText(cid, 200)
+    if (!key) return false
+    var list = readKept(rawOrList)
+    var i
+    for (i = 0; i < list.length; i++) {
+        if (list[i].cid === key) return true
+    }
+    return false
 }
 
 // Map a PDF page index (0-based) to the corresponding block index in pageBlocks.
@@ -1633,6 +1869,12 @@ function cidFromLezChunkHash(hex) {
 function validChainCid(raw) {
     if (typeof raw !== "string") return ""
     return lezChunkHashFromCid(raw) ? raw : ""
+}
+
+// A work whose CID is itself a LEZ chunk CID lives on LEZ only (shared from
+// LEZ without a Logos Storage upload); fetch it through the LNS Browser core.
+function isChainOnlyWork(work) {
+    return !!(work && typeof work === "object" && validChainCid(work.cid))
 }
 
 function isValidLnsName(raw) {
@@ -1780,13 +2022,56 @@ function readNameResolve(result, name) {
     return { ok: true, cid: cid, name: name || "", record: val }
 }
 
+// The Names module's answer while it is still fetching a name it has not cached yet.
+function isNameStillLoading(err) {
+    var t = String(err || "").toLowerCase()
+    return t.indexOf("still reading") >= 0 || t.indexOf("updates in a moment") >= 0
+}
+
+// A reader opening a book that lives on LEZ: the "Fetch" wording of the Add
+// form does not apply, so a missing or silent LNS Browser gets one plain line.
+function readerChainError(error) {
+    var e = String(error || "")
+    if (e === CHAIN_MODULES_MISSING || e === BROWSER_SLOW || e === BROWSER_NOT_OPEN)
+        return BOOK_NEEDS_BROWSER
+    return e
+}
+
+// LNS Browser core 0.4.10+ fetch_cid_to_dir: the verified file is already on disk.
+// final: true means do not retry with fetch_cid_blob (no answer, or no LNS Browser).
+function readCidFile(result) {
+    if (!result || !result.ok) {
+        var err = result && result.error ? String(result.error) : ""
+        if (isModuleMissingError(err))
+            return { ok: false, final: true, error: CHAIN_MODULES_MISSING }
+        if (isNoAnswerError(err))
+            return { ok: false, final: true, error: BROWSER_SLOW }
+        return { ok: false, final: false, error: err || "fetch_cid_to_dir failed" }
+    }
+    var val = unwrapJson(result.value)
+    var sha = val && typeof val === "object" ? String(val.sha256 || "").replace(/^\s+|\s+$/g, "").toLowerCase() : ""
+    var path = val && typeof val === "object" && typeof val.path === "string" ? val.path : ""
+    var size = val && typeof val === "object" ? Number(val.size) : 0
+    if (!path || path.charAt(0) !== "/" || path.indexOf("/../") >= 0 || !isSha256Hex(sha) || !(size > 0))
+        return { ok: false, final: false, error: "fetch_cid_to_dir gave no file" }
+    return {
+        ok: true,
+        path: path,
+        size: size,
+        sha256: sha,
+        contentType: String(val.content_type || "").replace(/^\s+|\s+$/g, ""),
+        filename: String(val.filename || "").replace(/^\s+|\s+$/g, ""),
+        source: String(val.source || "LEZ").replace(/^\s+|\s+$/g, "")
+    }
+}
+
 function readCidBlob(result) {
     if (!result || !result.ok) {
         var err = result && result.error ? String(result.error) : ""
         if (isModuleMissingError(err))
             return { ok: false, error: CHAIN_MODULES_MISSING }
         if (isNoAnswerError(err))
-            return { ok: false, error: BROWSER_NOT_OPEN }
+            return { ok: false, error: BROWSER_SLOW }
         return { ok: false, error: err || "Could not fetch from LEZ." }
     }
     var val = unwrapJson(result.value)
@@ -1806,5 +2091,102 @@ function readCidBlob(result) {
         contentType: String(val.content_type || "").replace(/^\s+|\s+$/g, ""),
         filename: String(val.filename || "").replace(/^\s+|\s+$/g, ""),
         source: String(val.source || "LEZ").replace(/^\s+|\s+$/g, "")
+    }
+}
+
+// ---- Incoming inbox (hand-off from LNS Browser) ---------------------------
+
+// Validates a takeIncoming() reply using the same rules as classifyAddInput.
+// Returns { ok, empty, invalid, item } where item is { source, title, kind, queued_at }.
+function readIncomingItem(result) {
+    if (!result || !result.ok)
+        return { ok: false, empty: false, invalid: false, item: null }
+    var val = unwrapJson(result.value)
+    if (!val || typeof val !== "object")
+        return { ok: false, empty: true, invalid: false, item: null }
+    if (val.empty === true)
+        return { ok: true, empty: true, invalid: false, item: null }
+    var parsed = classifyAddInput(val.source)
+    if (parsed.kind !== "lez" && parsed.kind !== "storage" && parsed.kind !== "name")
+        return { ok: false, empty: false, invalid: true, item: null }
+    var canonicalSource = parsed.kind === "name" ? ("lns://" + parsed.name) : parsed.cid
+    var cleanTitle = cleanText(val.title, TITLE_MAX)
+    var ts = Number(val.queued_at)
+    return {
+        ok: true,
+        empty: false,
+        invalid: false,
+        item: {
+            source: canonicalSource,
+            title: cleanTitle,
+            kind: parsed.kind,
+            queued_at: (isFinite(ts) && ts > 0) ? ts : 0
+        }
+    }
+}
+
+// State machine for Library.qml's inbox polling:
+// - Never polls while hidden or while the Add form is open.
+// - If the Add form opens while a takeIncoming call is in flight, keeps the
+//   item deferred instead of dropping it, and delivers it once the form closes.
+// - Bad/invalid items are ignored without opening the form.
+function createIncomingPoller(opts) {
+    var o = opts || {}
+    var inFlight = false
+    var deferred = null
+
+    function isVisible() {
+        return typeof o.isVisible === "function" ? !!o.isVisible() : true
+    }
+
+    function isFormOpen() {
+        return typeof o.isFormOpen === "function" ? !!o.isFormOpen() : false
+    }
+
+    function deliver(item) {
+        if (!item) return false
+        if (isFormOpen() || !isVisible()) {
+            deferred = item
+            return false
+        }
+        if (typeof o.onItem === "function")
+            o.onItem(item)
+        return true
+    }
+
+    function poll() {
+        if (!isVisible() || isFormOpen())
+            return false
+        if (deferred !== null) {
+            var next = deferred
+            deferred = null
+            return deliver(next)
+        }
+        if (inFlight || typeof o.callTake !== "function")
+            return false
+        inFlight = true
+        o.callTake(function (result) {
+            inFlight = false
+            var parsed = readIncomingItem(result)
+            if (!parsed.ok || parsed.empty || parsed.invalid || !parsed.item)
+                return
+            deliver(parsed.item)
+        })
+        return true
+    }
+
+    function defer(item) {
+        if (!item || typeof item !== "object") return
+        var parsed = readIncomingItem({ ok: true, value: item })
+        if (parsed.ok && parsed.item)
+            deferred = parsed.item
+    }
+
+    return {
+        poll: poll,
+        defer: defer,
+        hasDeferred: function () { return deferred !== null },
+        isInFlight: function () { return inFlight },
+        peekDeferred: function () { return deferred }
     }
 }

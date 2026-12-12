@@ -22,8 +22,10 @@ Item {
     property var lnsRecords: ({})                   // optional test map: name -> resolve object or null
     property var lezBlobs: ({})                     // optional test map: cid -> { path?, base64?, sha256?, content_type, filename, source? }
     property bool hangDownloadToUrl: false          // downloadToUrl returns ok but never sends progress/done
+    property string lastDownloadToUrlDest: ""       // dest path of the most recent downloadToUrl call
     property bool holdChainCalls: false             // hold names.resolve / fetch_cid_blob until flushChainCalls()
     property bool lnsBrowserCoreNotStarted: false   // installed but its app not opened: calls never answer (as in Basecamp)
+    property int lnsBrowserCoreTimeouts: 0          // fail first N lns_browser_core calls with timeout after timeoutMs
     property var heldChainSteps: []
     readonly property string defaultPdfChainCid: "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
     readonly property string defaultEpubChainCid: Catalog.cidFromLezChunkHash("cb0d439ee71c4a14f18249759ad5bf1f753b201a298ccb0b10b53536bf5818b6")
@@ -51,12 +53,15 @@ Item {
     property var heldRenderSteps: []
     property string renderPageError: ""             // force renderPage error reply
     property bool hangUploadDone: false             // uploadUrl opens session, storageUploadDone never arrives
+    property bool holdUploadDone: false             // hold storageUploadDone until flushUploadDone()
+    property var heldUploadDoneSteps: []
     property bool hangCatalogInit: false            // catalog uploadInit never replies
     property bool hangRemoveDone: false             // remove() never emits storageRemoveDone
     property bool failRemoveDone: false             // remove() emits storageRemoveDone { success: false }
     property bool holdFileMeta: false               // hold fileMeta replies until flushFileMeta()
     property var heldFileMetaSteps: []
     property var fileMetaMap: ({})                  // optional test map: path -> {title, author, source}
+    property int fileMetaTimeouts: 0                // fail first N core fileMeta calls with timeout
     property int fileSizeTimeouts: 0                // fail first N core fileSize calls with timeout
     property var watchers: ({})
     property bool sandboxImagesEnabled: false       // Basecamp 0.4.1+ SandboxImages QML API
@@ -109,6 +114,11 @@ Item {
 
     signal moduleEventReceived(string moduleName, string eventName, var data)
 
+    Component.onDestruction: {
+        if (network && typeof network.unsubscribe === "function")
+            network.unsubscribe(fake)
+    }
+
     property var listening: ({})
     property var pending: []
     property bool storageCreated: false
@@ -156,6 +166,18 @@ Item {
         return true
     }
 
+    function flushUploadDone(count) {
+        if (count === undefined || count <= 0 || count >= heldUploadDoneSteps.length) {
+            var all = heldUploadDoneSteps
+            heldUploadDoneSteps = []
+            pending = pending.concat(all)
+            return
+        }
+        var take = heldUploadDoneSteps.slice(0, count)
+        heldUploadDoneSteps = heldUploadDoneSteps.slice(count)
+        pending = pending.concat(take)
+    }
+
     function flushRenderPage() {
         var queued = heldRenderSteps
         heldRenderSteps = []
@@ -188,8 +210,10 @@ Item {
 
     function callModuleAsync(module, method, args, callback, timeoutMs) {
         calls = calls.concat([{ module: module, method: method, args: args }])
-        if (module === "lns_browser_core" && fake.lnsBrowserCoreNotStarted) {
-            // Basecamp answers a call to a module that never started with "timeout" once the wait runs out.
+        if (module === "lns_browser_core" && (fake.lnsBrowserCoreNotStarted || fake.lnsBrowserCoreTimeouts > 0)) {
+            if (!fake.lnsBrowserCoreNotStarted && fake.lnsBrowserCoreTimeouts > 0)
+                fake.lnsBrowserCoreTimeouts--
+            // Basecamp answers a call to a module that never started (or is busy) with "timeout" once the wait runs out.
             var t = Qt.createQmlObject("import QtQuick; Timer { repeat: false }", fake)
             t.interval = timeoutMs > 0 ? timeoutMs : 30000
             t.triggered.connect(function () { callback(JSON.stringify(failed("timeout"))); t.destroy() })
@@ -496,6 +520,10 @@ Item {
         }
         if (method === "fileMeta") {
             if (wrong(method, args, ["string"])) return failed("bad arguments")
+            if (fake.fileMetaTimeouts > 0) {
+                fake.fileMetaTimeouts--
+                return failed("timeout")
+            }
             var metaPath = String(args[0] || "")
             if (fake.fileMetaMap && fake.fileMetaMap[metaPath])
                 return ok(fake.fileMetaMap[metaPath])
@@ -514,6 +542,14 @@ Item {
             fake.legacyViewWrite = args[0]
             TestFileBytes.setLegacyViewWrite(fake.legacyViewWrite)
             return ok(fake.legacyViewWrite)
+        }
+        if (method === "queueIncoming") {
+            if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
+            return JSON.parse(TestFileBytes.queueIncoming(String(args[0] || ""), String(args[1] || "")))
+        }
+        if (method === "takeIncoming") {
+            if (wrong(method, args, [])) return failed("bad arguments")
+            return JSON.parse(TestFileBytes.takeIncoming())
         }
         network.mistake("parallel_shelf_core has no method " + method)
         return failed("no such method")
@@ -693,10 +729,14 @@ Item {
         // Muster waits on storageUploadDone for the CID. Real Storage always
         // emits it, even when Basecamp drops progress events.
         if (!fake.hangUploadDone) {
-            events.push(function () {
+            var doneStep = function () {
                 if (cancelled[session]) return
                 storageEvent("storageUploadDone", { success: true, sessionId: session, cid: cid })
-            })
+            }
+            if (fake.holdUploadDone)
+                heldUploadDoneSteps = heldUploadDoneSteps.concat([doneStep])
+            else
+                events.push(doneStep)
         }
         return ok(session)
     }
@@ -798,8 +838,10 @@ Item {
             return failed("cannot write path")
         }
         if (fake.hangDownloadToUrl) {
+            fake.lastDownloadToUrlDest = path
             return ok(cid)
         }
+        fake.lastDownloadToUrlDest = path
         if (bytes === undefined) return failed("manifest not found")
         if (fake.downloadEmptyDone) {
             events.push(function () {
@@ -870,8 +912,8 @@ Item {
         }
         if (method === "send") {
             if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
-            network.send(fake, args[0], args[1])
-            return ok()
+            var msgHash = network.send(fake, args[0], args[1])
+            return ok(msgHash || "")
         }
         if (method === "storeQuery") {
             if (wrong(method, args, ["string", "string", "number"])) return failed("bad arguments")

@@ -37,6 +37,10 @@ public:
     std::string fileMeta(const std::string& path);
     std::string forgetHold(const std::string& cid);
     std::string setLegacyViewWrite(bool enabled);
+    // Queue an LNS name (lns://<name>) or CID with a plain-text title in Parallel Shelf's inbox (FIFO, max 20).
+    std::string queueIncoming(const std::string& source, const std::string& title);
+    // Pop and return the oldest pending inbox item ({source, title, queued_at}), or {empty: true}.
+    std::string takeIncoming();
 
 protected:
     void onContextReady() override;

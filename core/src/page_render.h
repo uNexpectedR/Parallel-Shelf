@@ -610,6 +610,14 @@ inline QString parallelShelfRenderPageDataUrl(const QString &rawCid, int page, i
     if (cid.isEmpty() || page < 0)
         return QString();
 
+    const QString pagePng = parallelShelfPagePngPath(cid, page);
+    if ((pagePng.isEmpty() || !parallelShelfPngReady(pagePng))
+            && parallelShelfPdfForCid(cid).isEmpty()) {
+        if (errorOut)
+            *errorOut = QStringLiteral("No local copy of this book.");
+        return QString();
+    }
+
     const QString cached = parallelShelfRenderPage(cid, page, qBound(400, width, 800), QString());
     if (cached.isEmpty())
         return QString();

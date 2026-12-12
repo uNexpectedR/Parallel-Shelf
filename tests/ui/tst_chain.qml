@@ -42,6 +42,7 @@ Item {
             memory.setValue("readingPositions", "")
             memory.setValue("overrides", "")
             memory.setValue("withdrawn", "")
+            memory.setValue("kept", "")
             memory.sync()
         }
 
@@ -221,6 +222,7 @@ Item {
             var ana = install({ lnsBrowserCoreNotStarted: true })
             running(ana)
             openAddDialog(ana)
+            ana.shelf.library.chainProbeTimeoutMs = 1000
             var up = ana.shelf.uploadPanel
             up.chainInput.text = ana.basecamp.defaultPdfChainCid
             waitForRendering(up.fetchChainButton)
@@ -228,10 +230,37 @@ Item {
             compare(up.fetchingChain, true)
             compare(up.noteLabel.text, "Checking the LNS Browser…")
             tryVerify(function () { return !up.fetchingChain }, 10000, "gives up within the probe wait, not the long fetch wait")
-            compare(up.noteLabel.text, "Reading from LEZ goes through the LNS Browser. Open the LNS Browser app once in Basecamp, then press Fetch again.")
+            compare(up.noteLabel.text, Catalog.BROWSER_NOT_OPEN)
             compare(up.fetchChainButton.enabled, true)
             var fetches = ana.basecamp.calls.filter(function (c) { return c.method === "fetch_cid_blob" })
             compare(fetches.length, 0, "no long fetch is started")
+        }
+
+        function test_busy_browser_core_is_waited_for() {
+            var ana = install({ lnsBrowserCoreTimeouts: 1 })
+            running(ana)
+            openAddDialog(ana)
+            ana.shelf.library.chainProbeTimeoutMs = 500
+            var up = ana.shelf.uploadPanel
+            var sawWaiting = false
+            var sawNotOpen = false
+            up.noteLabel.textChanged.connect(function () {
+                if (up.noteLabel.text.indexOf("Waiting for the LNS Browser") >= 0)
+                    sawWaiting = true
+                if (up.noteLabel.text === Catalog.BROWSER_NOT_OPEN)
+                    sawNotOpen = true
+            })
+            up.chainInput.text = ana.basecamp.defaultPdfChainCid
+            waitForRendering(up.fetchChainButton)
+            mouseClick(up.fetchChainButton)
+            tryVerify(function () { return sawWaiting }, 5000,
+                      "shows waiting status while retrying probe")
+            tryVerify(function () {
+                return !up.fetchingChain && up.pathInput.text.length > 0
+            }, 10000, "busy browser core is waited for and fetch completes")
+            compare(countCalls(ana, "lns_browser_core", "fetch_cid_blob"), 1)
+            compare(sawNotOpen, false, "never showed BROWSER_NOT_OPEN while browser core was busy")
+            verify(up.noteLabel.text !== Catalog.BROWSER_NOT_OPEN)
         }
 
         function test_add_by_name_errors_for_missing_cid_unregistered_and_lapsed() {

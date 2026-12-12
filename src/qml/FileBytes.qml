@@ -33,6 +33,7 @@ Item {
     property int renderTimeoutMs: 30000
     property string paintPdfCid: ""
     property int scanTimeoutMs: 5000
+    property string coreDataDir: ""
 
     onSandboxModeChanged: {
         if (sandboxMode)
@@ -57,16 +58,59 @@ Item {
         return v
     }
 
+    // Single write guard shared by every QML write.
+    function isForbiddenWritePath(path) {
+        return Catalog.isForbiddenWritePath(path, files._rawViewDir())
+    }
+
     function isInInstallDir(path) {
-        var p = Catalog.pathOf(path).replace(/\/+$/, "")
-        if (!p || p.charAt(0) !== "/") return false
-        var v = files._rawViewDir()
-        if (v && (p === v || p.indexOf(v + "/") === 0))
-            return true
-        var plug = files.installPluginDir()
-        if (plug && (p === plug || p.indexOf(plug + "/") === 0))
-            return true
-        return false
+        return files.isForbiddenWritePath(path)
+    }
+
+    function rememberCoreDataDir(path, isDir) {
+        var clean = Catalog.pathOf(path).replace(/\/+$/, "")
+        var dir = isDir ? clean : (Catalog.folderOf(clean) || clean)
+        if (!dir || dir.charAt(0) !== "/" || Catalog.isGlobalTmp(dir)
+                || files.isForbiddenWritePath(dir))
+            return
+        files.coreDataDir = dir
+    }
+
+    function resolveDataRoot(done) {
+        if (typeof done !== "function") return
+        var root = files.tryLocation(StandardPaths.CacheLocation)
+        if (!root) root = files.holdRoot()
+        if (root && !files.isForbiddenWritePath(root)) {
+            done(root)
+            return
+        }
+        if (typeof files.caller !== "function") {
+            done("")
+            return
+        }
+        function fallbackViaHold() {
+            files.caller("parallel_shelf_core", "holdFile", ["data-root"], function (hr) {
+                var p = Catalog.pathOf(hr && hr.value)
+                var hdir = Catalog.folderOf(p).replace(/\/+$/, "")
+                if (hr && hr.ok && hdir && hdir.charAt(0) === "/" && !Catalog.isGlobalTmp(hdir)
+                        && !files.isForbiddenWritePath(hdir)) {
+                    files.coreDataDir = hdir
+                    done(hdir)
+                    return
+                }
+                done("")
+            }, 15000)
+        }
+        files.caller("parallel_shelf_core", "mkdir", [""], function (r) {
+            var dir = Catalog.pathOf(r && r.value).replace(/\/+$/, "")
+            if (r && r.ok && dir && dir.charAt(0) === "/" && !Catalog.isGlobalTmp(dir)
+                    && !files.isForbiddenWritePath(dir)) {
+                files.coreDataDir = dir
+                done(dir)
+                return
+            }
+            fallbackViaHold()
+        }, 15000)
     }
 
     function ensureLegacyViewWrite() {
@@ -104,6 +148,46 @@ Item {
         return -1
     }
 
+    function forgetSize(path) {
+        path = Catalog.pathOf(path)
+        if (!path || !files.sizes || files.sizes[path] === undefined) return
+        var next = {}
+        var k
+        for (k in files.sizes) {
+            if (k !== path) next[k] = files.sizes[k]
+        }
+        files.sizes = next
+    }
+
+    // Uncached live file size from core, used while polling an in-flight
+    // downloadToUrl so a growing file on disk is never masked by a stale
+    // partial size cached earlier in files.sizes.
+    function liveFileSize(path, done) {
+        if (typeof done !== "function") return
+        path = Catalog.pathOf(path)
+        if (!path || path.charAt(0) !== "/") {
+            done(-1)
+            return
+        }
+        if (typeof files.caller !== "function") {
+            done(files.fileSize(path))
+            return
+        }
+        files.coreFileSize(path, function (r) {
+            if (Catalog.alreadyInitialized(r && r.error)) {
+                done(files.fileSize(path) > 0 ? files.fileSize(path) : -1)
+                return
+            }
+            var got = Number(r && r.ok ? r.value : -1)
+            if (got > 0) {
+                files.remember(path, got)
+                done(got)
+                return
+            }
+            done(0)
+        }, 8000)
+    }
+
     function fetchDest(id, ext, done) {
         if (typeof done !== "function") return
         if (typeof files.caller !== "function") {
@@ -113,7 +197,9 @@ Item {
         files.caller("parallel_shelf_core", "fetchDest",
                      [String(id || ""), String(ext || "")], function (r) {
             var p = Catalog.pathOf(r && r.value)
-            if (r && r.ok && p && p.charAt(0) === "/" && !Catalog.isGlobalTmp(p)) {
+            if (r && r.ok && p && p.charAt(0) === "/" && !Catalog.isGlobalTmp(p)
+                    && !files.isForbiddenWritePath(p)) {
+                files.rememberCoreDataDir(p)
                 done(p)
                 return
             }
@@ -130,7 +216,7 @@ Item {
         files.caller("parallel_shelf_core", "downloadDest",
                      [String(filename || "")], function (r) {
             var p = Catalog.pathOf(r && r.value)
-            if (r && r.ok && p && p.charAt(0) === "/") {
+            if (r && r.ok && p && p.charAt(0) === "/" && !files.isForbiddenWritePath(p)) {
                 done(p)
                 return
             }
@@ -142,9 +228,14 @@ Item {
         path = Catalog.pathOf(path)
         var dir = Catalog.folderOf(path)
         if (!dir) dir = path
+        if (!dir || files.isForbiddenWritePath(dir) || (path && files.isForbiddenWritePath(path))) {
+            if (typeof done === "function") done("")
+            return
+        }
         function finish(got) {
             var out = got || dir || ""
-            if (String(out).charAt(0) !== "/") out = dir || ""
+            if (String(out).charAt(0) !== "/" || files.isForbiddenWritePath(out)) out = ""
+            if (out) files.rememberCoreDataDir(out, true)
             if (typeof done === "function") done(out)
         }
         if (typeof files.caller !== "function") {
@@ -153,7 +244,7 @@ Item {
         }
         files.caller("parallel_shelf_core", "mkdir", [dir], function (r) {
             var got = r && r.value ? String(r.value) : ""
-            if (got && got.charAt(0) === "/") {
+            if (got && got.charAt(0) === "/" && !files.isForbiddenWritePath(got)) {
                 finish(got)
                 return
             }
@@ -164,7 +255,12 @@ Item {
     }
 
     function writePiece(path, offset, piece, done) {
+        var memory = String(path || "").indexOf("memory:") === 0
         path = Catalog.pathOf(path)
+        if (!memory && files.isForbiddenWritePath(path)) {
+            if (typeof done === "function") done(false)
+            return
+        }
         if (typeof files.caller !== "function") {
             if (typeof done === "function") done(false)
             return
@@ -191,7 +287,8 @@ Item {
         } catch (e) {
             root = ""
         }
-        if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root))
+        if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root)
+                && !files.isForbiddenWritePath(root))
             return root
         return ""
     }
@@ -199,6 +296,8 @@ Item {
     // AppData first: Mac Cache is wiped across Basecamp restarts. The hold
     // is a real file core writeAll wrote. Core remembers cid → holdPath
     // next to that file; QML Settings does not store the path.
+    // When StandardPaths gives nothing, use core's module_data folder, never
+    // anything derived from the QML file's location.
     function holdRoot() {
         var keys = []
         try { keys.push(StandardPaths.AppDataLocation) } catch (e) {}
@@ -212,8 +311,9 @@ Item {
             root = files.tryLocation(keys[i])
             if (root) return root
         }
-        root = Catalog.installRootFromQml(Qt.resolvedUrl("PdfPages.qml"))
-        if (root) return root
+        if (files.coreDataDir && !Catalog.isGlobalTmp(files.coreDataDir)
+                && !files.isForbiddenWritePath(files.coreDataDir))
+            return files.coreDataDir
         return ""
     }
 
@@ -233,7 +333,7 @@ Item {
             fail()
             return
         }
-        if (files.sandboxMode || files.isInInstallDir(path)) {
+        if (files.sandboxMode || files.isForbiddenWritePath(path)) {
             fail()
             return
         }
@@ -314,10 +414,12 @@ Item {
         }
         files.caller("parallel_shelf_core", "keepHold", [key, cid], function (r) {
             var path = Catalog.pathOf(r && r.value)
-            if (!(r && r.ok && path && path.charAt(0) === "/" && !Catalog.isGlobalTmp(path))) {
+            if (!(r && r.ok && path && path.charAt(0) === "/" && !Catalog.isGlobalTmp(path)
+                    && !files.isForbiddenWritePath(path))) {
                 fail()
                 return
             }
+            files.rememberCoreDataDir(path)
             files.coreFileSize(path, function (sz) {
                 var n = Number(sz && sz.ok ? sz.value : 0)
                 if (n > 0) files.remember(path, n)
@@ -340,10 +442,11 @@ Item {
         files.caller("parallel_shelf_core", "stageShare", [path], function (r) {
             var dest = Catalog.pathOf(r && r.value)
             if (!(r && r.ok && dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)
-                    && dest.indexOf("/Downloads/") < 0)) {
+                    && dest.indexOf("/Downloads/") < 0 && !files.isForbiddenWritePath(dest))) {
                 fail()
                 return
             }
+            files.rememberCoreDataDir(dest)
             files.coreFileSize(dest, function (sz) {
                 var n = Number(sz && sz.ok ? sz.value : 0)
                 if (n > 0) files.remember(dest, n)
@@ -361,7 +464,8 @@ Item {
         files.caller("parallel_shelf_core", "stageDest", [String(filename || "")], function (r) {
             var p = Catalog.pathOf(r && r.value)
             if (r && r.ok && p && p.charAt(0) === "/" && !Catalog.isGlobalTmp(p)
-                    && p.indexOf("/Downloads/") < 0) {
+                    && p.indexOf("/Downloads/") < 0 && !files.isForbiddenWritePath(p)) {
+                files.rememberCoreDataDir(p)
                 done(p)
                 return
             }
@@ -374,13 +478,14 @@ Item {
         if (typeof done !== "function") return
         var clean = String(b64 || "").replace(/\s+/g, "")
         if (!path || path.charAt(0) !== "/" || Catalog.isGlobalTmp(path)
+                || files.isForbiddenWritePath(path)
                 || !clean.length || typeof files.caller !== "function") {
             done(false, 0)
             return
         }
         var charAt = 0
         var byteOffset = 0
-        var chunkChars = 60000 // divisible by 4 -> 45000 decoded bytes per chunk
+        var chunkChars = 2000000 // divisible by 4 -> 1.5 MB decoded per call; 45 KB pieces took ~2 min for a 26.6 MB PDF
         function tick() {
             if (typeof onProgress === "function")
                 onProgress(clean.length ? Math.min(1, charAt / clean.length) : 1)
@@ -431,6 +536,7 @@ Item {
         src = Catalog.pathOf(src)
         dest = Catalog.pathOf(dest)
         if (!src || !dest || src.charAt(0) !== "/" || dest.charAt(0) !== "/"
+                || files.isForbiddenWritePath(dest)
                 || typeof files.caller !== "function") {
             done("", "Could not verify the file.")
             return
@@ -438,7 +544,9 @@ Item {
         files.caller("parallel_shelf_core", "commitVerifiedFile",
                      [src, dest, String(expectedSha256 || "")], function (r) {
             var p = Catalog.pathOf(r && r.value)
-            if (r && r.ok && p && p.charAt(0) === "/" && !Catalog.isGlobalTmp(p)) {
+            if (r && r.ok && p && p.charAt(0) === "/" && !Catalog.isGlobalTmp(p)
+                    && !files.isForbiddenWritePath(p)) {
+                files.rememberCoreDataDir(p)
                 done(p, "")
                 return
             }
@@ -490,6 +598,7 @@ Item {
         src = Catalog.pathOf(src)
         dest = Catalog.pathOf(dest)
         if (!src || !dest || src.charAt(0) !== "/" || dest.charAt(0) !== "/"
+                || files.isForbiddenWritePath(dest)
                 || typeof files.caller !== "function") {
             fail()
             return
@@ -528,10 +637,12 @@ Item {
         }
         files.caller("parallel_shelf_core", "writeHold", [cid, path], function (r) {
             var stored = Catalog.pathOf(r && r.value)
-            if (!(r && r.ok && stored && stored.charAt(0) === "/" && !Catalog.isGlobalTmp(stored))) {
+            if (!(r && r.ok && stored && stored.charAt(0) === "/" && !Catalog.isGlobalTmp(stored)
+                    && !files.isForbiddenWritePath(stored))) {
                 fail()
                 return
             }
+            files.rememberCoreDataDir(stored)
             files.coreFileSize(stored, function (sz) {
                 var n = Number(sz && sz.ok ? sz.value : 0)
                 if (n > 0) files.remember(stored, n)
@@ -758,9 +869,11 @@ Item {
             return
         }
         var dir = Catalog.folderOf(dest)
-        if (!dir || dir.charAt(0) !== "/" || Catalog.isGlobalTmp(dir) || files.isInInstallDir(dir))
+        if (!dir || dir.charAt(0) !== "/" || Catalog.isGlobalTmp(dir) || files.isForbiddenWritePath(dir))
             return
         var path = dir + "/wanted-" + key + "-" + n + ".txt"
+        if (files.isForbiddenWritePath(path))
+            return
         if (typeof files.putFile === "function")
             files.putFile(path, String(n + 1), function () {})
     }
@@ -908,7 +1021,8 @@ Item {
                 return
             }
             var err = r && r.error ? String(r.error) : "Could not draw this page."
-            console.log("parallel-shelf: renderPageDataUrl core fail " + err)
+            if (err.indexOf("No local copy") < 0)
+                console.log("parallel-shelf: renderPageDataUrl core fail " + err)
             settleEntry("", err)
         }
 
@@ -974,14 +1088,16 @@ Item {
             fail("Could not find the view qml dir.")
             return
         }
-        var dest = ""
+        var rawDest = ""
         if (pagesItem && typeof pagesItem.pathFor === "function")
-            dest = pagesItem.pathFor(rel)
-        console.log("parallel-shelf: pathFor dest=" + dest + " rel=" + rel)
-        if (!dest && pagesItem) {
+            rawDest = pagesItem.pathFor(rel)
+        console.log("parallel-shelf: pathFor dest=" + rawDest + " rel=" + rel)
+        if (!rawDest && pagesItem) {
             fail("Could not find the view qml dir.")
             return
         }
+        var blockedBasecampDest = !!(rawDest && Catalog.isForbiddenWritePath(rawDest, ""))
+        var dest = blockedBasecampDest ? "" : rawDest
         var key = cid + ":" + n + ":" + w
         var existing = files.renderInFlight[key]
         if (existing && !existing.done) {
@@ -1004,6 +1120,7 @@ Item {
             width: w,
             rel: rel,
             dest: dest,
+            redirectedToData: blockedBasecampDest,
             done: false,
             waiters: [],
             errorListeners: [],
@@ -1054,7 +1171,12 @@ Item {
             }
             console.log("parallel-shelf: renderPage core=" + path + " dest=" + entry.dest)
             if (!entry.dest) {
-                settleEntry("", "")
+                if (entry.redirectedToData && !files.isForbiddenWritePath(path)) {
+                    files.rememberCoreDataDir(path)
+                    settleEntry(path, "")
+                } else {
+                    settleEntry("", "")
+                }
                 return
             }
             if (path === entry.dest
@@ -1145,10 +1267,11 @@ Item {
         files.caller("parallel_shelf_core", "holdFile", [cid], function (r) {
             var dest = Catalog.pathOf(r && r.value)
             if (!dest || dest.charAt(0) !== "/" || Catalog.isGlobalTmp(dest)
-                    || dest.indexOf("/Downloads/") >= 0) {
+                    || dest.indexOf("/Downloads/") >= 0 || files.isForbiddenWritePath(dest)) {
                 fail()
                 return
             }
+            files.rememberCoreDataDir(dest)
             files.caller("parallel_shelf_core", "readSource", [cid], function (srcR) {
                 var list = []
                 function add(p) {
@@ -1236,80 +1359,90 @@ Item {
             fail()
             return
         }
-        var root = files.tryLocation(StandardPaths.CacheLocation)
-        if (!root) root = files.cacheRoot()
-        if (!root || files.isInInstallDir(root)) {
-            fail()
-            return
-        }
-        files.paintGen = (files.paintGen || 0) + 1
-        var path = root + "/parallel-shelf-paint-" + files.paintGen + ".pdf"
-        var xhr = new XMLHttpRequest()
-        xhr.onreadystatechange = function () {
-            if (xhr.readyState !== XMLHttpRequest.DONE) return
-            var ok = xhr.status === 0 || (xhr.status >= 200 && xhr.status < 300)
-            if (typeof done === "function") done(ok ? ("file://" + path) : "")
-        }
-        try {
-            xhr.open("PUT", "file://" + path)
-            xhr.overrideMimeType("application/octet-stream")
-            var payload = bytes
-            try {
-                if (typeof ArrayBuffer !== "undefined" && typeof Uint8Array !== "undefined") {
-                    var raw = String(bytes)
-                    var buf = new ArrayBuffer(raw.length)
-                    var u8 = new Uint8Array(buf)
-                    var i
-                    for (i = 0; i < raw.length; i++)
-                        u8[i] = raw.charCodeAt(i) & 0xff
-                    payload = buf
-                }
-            } catch (e2) {
-                payload = bytes
+        files.resolveDataRoot(function (root) {
+            if (!root || files.isForbiddenWritePath(root)) {
+                fail()
+                return
             }
-            xhr.send(payload)
-        } catch (e) {
-            fail()
-        }
+            files.paintGen = (files.paintGen || 0) + 1
+            var path = root + "/parallel-shelf-paint-" + files.paintGen + ".pdf"
+            if (files.isForbiddenWritePath(path)) {
+                fail()
+                return
+            }
+            var xhr = new XMLHttpRequest()
+            xhr.onreadystatechange = function () {
+                if (xhr.readyState !== XMLHttpRequest.DONE) return
+                var ok = xhr.status === 0 || (xhr.status >= 200 && xhr.status < 300)
+                if (typeof done === "function") done(ok ? ("file://" + path) : "")
+            }
+            try {
+                xhr.open("PUT", "file://" + path)
+                xhr.overrideMimeType("application/octet-stream")
+                var payload = bytes
+                try {
+                    if (typeof ArrayBuffer !== "undefined" && typeof Uint8Array !== "undefined") {
+                        var raw = String(bytes)
+                        var buf = new ArrayBuffer(raw.length)
+                        var u8 = new Uint8Array(buf)
+                        var i
+                        for (i = 0; i < raw.length; i++)
+                            u8[i] = raw.charCodeAt(i) & 0xff
+                        payload = buf
+                    }
+                } catch (e2) {
+                    payload = bytes
+                }
+                xhr.send(payload)
+            } catch (e) {
+                fail()
+            }
+        })
     }
 
-    // Rasterize one PDF page to a PNG in CacheLocation from this QML
-    // process. `item` is the PdfPageImage (a QQuickImage). grabToImage
-    // writes pixels Qt PDF already rendered; the reader then shows a
-    // plain Image of that PNG instead of PdfPageView.
+    // Rasterize one PDF page to a PNG in CacheLocation / core module_data from
+    // this QML process. Never writes into the view or install folder.
     function paintPage(item, page, done) {
         function fail() {
             if (typeof done === "function") done("")
         }
-        if (files.sandboxMode) {
+        if (files.sandboxMode || !item || typeof item.grabToImage !== "function") {
             fail()
             return
         }
-        var root = files.tryLocation(StandardPaths.CacheLocation)
-        if (!root) root = files.cacheRoot()
-        if (!root || files.isInInstallDir(root) || !item || typeof item.grabToImage !== "function") {
-            fail()
-            return
-        }
-        var n = Math.max(0, Math.floor(Number(page) || 0))
-        files.paintGen = (files.paintGen || 0) + 1
-        var path = root + "/parallel-shelf-page-" + n + "-" + files.paintGen + ".png"
-        var w = Math.max(400, Math.floor(Number(item.width) || 0) * 2)
-        var h = Math.max(500, Math.floor(Number(item.height) || 0) * 2)
-        try {
-            item.grabToImage(function (result) {
-                var ok = result && result.saveToFile(path)
-                if (typeof done === "function") done(ok ? ("file://" + path) : "")
-            }, Qt.size(w, h))
-        } catch (e) {
-            fail()
-        }
+        files.resolveDataRoot(function (root) {
+            if (!root || files.isForbiddenWritePath(root)) {
+                fail()
+                return
+            }
+            var n = Math.max(0, Math.floor(Number(page) || 0))
+            files.paintGen = (files.paintGen || 0) + 1
+            var path = root + "/parallel-shelf-page-" + n + "-" + files.paintGen + ".png"
+            if (files.isForbiddenWritePath(path)) {
+                fail()
+                return
+            }
+            var w = Math.max(400, Math.floor(Number(item.width) || 0) * 2)
+            var h = Math.max(500, Math.floor(Number(item.height) || 0) * 2)
+            try {
+                item.grabToImage(function (result) {
+                    var ok = result && result.saveToFile(path)
+                    if (typeof done === "function") done(ok ? ("file://" + path) : "")
+                }, Qt.size(w, h))
+            } catch (e) {
+                fail()
+            }
+        })
     }
 
     function writeAll(path, bytes, done, onProgress) {
         var memory = String(path || "").indexOf("memory:") === 0
         path = Catalog.pathOf(path)
         if (typeof done !== "function") return
+        if (!memory && files.isForbiddenWritePath(path)) {
+            done(false)
+            return
+        }
         if (!bytes || !bytes.length || (!memory && Catalog.isPageStub(bytes))) {
             done(false)
             return

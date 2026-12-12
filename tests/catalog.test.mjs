@@ -806,6 +806,16 @@ test("font size clamping, reading position persistence, and PDF page/block mappi
   same(c.positionFor(raw, "zDvBook"), { chapter: 3, block: 14 })
   raw = c.savePosition(raw, "zDvBook", 5, 2, 2000)
   same(c.positionFor(raw, "zDvBook"), { chapter: 5, block: 2 })
+  raw = c.savePosition(raw, "zDvBook", 1, 7, 3000, 2)
+  same(c.positionFor(raw, "zDvBook"), { chapter: 1, block: 7, part: 2 })
+  raw = c.savePosition(raw, "zDvBook", 1, 7, 4000, 0)
+  same(c.positionFor(raw, "zDvBook"), { chapter: 1, block: 7 })
+  raw = c.savePosition(raw, "zDvBook", 1, 7, 5000, 2, 4, 560)
+  same(c.positionFor(raw, "zDvBook"), { chapter: 1, block: 7, part: 2, screen: 4, width: 560 })
+  raw = c.savePosition(raw, "zDvBook", 0, 0, 6000, 0, 0, 330)
+  same(c.positionFor(raw, "zDvBook"), { chapter: 0, block: 0, screen: 0, width: 330 })
+  raw = c.savePosition(raw, "zDvBook", 2, 3, 7000, 0, 5, 0)
+  same(c.positionFor(raw, "zDvBook"), { chapter: 2, block: 3 })
   assert.equal(c.positionFor("not-json", "zDvBook"), null)
 
   const pageBlocks = [0, 4, 9, 15]
@@ -1091,6 +1101,10 @@ test("LNS resolve, fetch_cid_blob parsing, missing-module detection, and type ch
   assert.equal(missing.ok, false)
   assert.equal(missing.error, c.CHAIN_MODULES_MISSING)
 
+  const slowBlob = c.readCidBlob({ ok: false, value: null, error: "timeout" })
+  assert.equal(slowBlob.ok, false)
+  assert.equal(slowBlob.error, c.BROWSER_SLOW)
+
   const unreg = c.readNameResolve({ ok: true, value: "null", error: "" }, "ghost")
   assert.equal(unreg.ok, false)
   assert.match(unreg.error, /not registered/)
@@ -1118,4 +1132,470 @@ test("LNS resolve, fetch_cid_blob parsing, missing-module detection, and type ch
   assert.equal(c.sniffExtension("%PDF-1.7\n"), "pdf")
   assert.equal(c.sniffExtension("PK\x03\x04epub"), "epub")
   assert.equal(c.sniffExtension("Hello plain book\n"), "txt")
+})
+
+test("kept works store cleans, dedupes by CID, removes, and survives serialization", () => {
+  let raw = ""
+  same(c.readKept(raw), [])
+  assert.equal(c.isKeptCid(raw, river.cid), false)
+
+  raw = c.addKept(raw, { ...river, source: "/Users/me/secret.txt", mine: true })
+  assert.equal(c.isKeptCid(raw, river.cid), true)
+  const list1 = c.readKept(raw)
+  assert.equal(list1.length, 1)
+  assert.equal(list1[0].cid, river.cid)
+  assert.equal(list1[0].mine, undefined)
+  assert.equal(list1[0].source, undefined)
+
+  // Adding the same CID again updates in place without duplicating and preserves earlier addedAt.
+  raw = c.addKept(raw, { ...river, addedAt: river.addedAt + 5000 })
+  const list2 = c.readKept(raw)
+  assert.equal(list2.length, 1)
+  assert.equal(list2[0].addedAt, river.addedAt)
+
+  raw = c.addKept(raw, night)
+  assert.equal(c.readKept(raw).length, 2)
+  assert.equal(c.isKeptCid(raw, night.cid), true)
+
+  raw = c.removeKept(raw, river.cid)
+  assert.equal(c.isKeptCid(raw, river.cid), false)
+  assert.equal(c.isKeptCid(raw, night.cid), true)
+  assert.equal(c.readKept(raw).length, 1)
+})
+
+test("installRootFromQml returns empty without /plugins/parallel_shelf and write guard blocks install paths on every platform", () => {
+  // installRootFromQml: only strips /plugins/parallel_shelf, never falls back to the QML folder itself.
+  assert.equal(
+    c.installRootFromQml("file:///home/alice/.local/share/Logos/LogosBasecamp/plugins/parallel_shelf/qml/Library.qml"),
+    "/home/alice/.local/share/Logos/LogosBasecamp",
+  )
+  assert.equal(
+    c.installRootFromQml("file:///Users/alice/Library/Application Support/Logos/LogosBasecamp/plugins/parallel_shelf/Library.qml"),
+    "/Users/alice/Library/Application Support/Logos/LogosBasecamp",
+  )
+  // AppImage mounts live under /tmp/.mount_*, so installRootFromQml refuses them too.
+  assert.equal(
+    c.installRootFromQml("file:///tmp/.mount_LogosB123/plugins/parallel_shelf/qml/Library.qml"),
+    "",
+  )
+  // Without /plugins/parallel_shelf, must return "" (never the QML file's own folder).
+  assert.equal(c.installRootFromQml("file:///opt/parallel-shelf/src/qml/Library.qml"), "")
+  assert.equal(c.installRootFromQml("file:///tmp/.mount_LogosB123/usr/qml/Library.qml"), "")
+  assert.equal(c.installRootFromQml("file:///Users/alice/app/qml/Library.qml"), "")
+  assert.equal(c.installRootFromQml(""), "")
+
+  // Single write guard: refuses view folder, Linux/macOS Basecamp plugins/ & modules/, and AppImage mounts.
+  const viewDir = "/Users/alice/dev/parallel-shelf/src/qml"
+  assert.equal(c.isForbiddenWritePath(viewDir + "/page-abc-0.png", viewDir), true)
+  assert.equal(c.isForbiddenWritePath("file://" + viewDir + "/cover.png", viewDir), true)
+  assert.equal(c.isForbiddenWritePath(viewDir + "/sub/../page-abc-0.png", viewDir), true)
+  assert.equal(c.isForbiddenWritePath(viewDir, viewDir), true)
+
+  // Linux user dir
+  assert.equal(c.isForbiddenWritePath("/home/alice/.local/share/Logos/LogosBasecamp/plugins/parallel_shelf/page-0.png", ""), true)
+  assert.equal(c.isForbiddenWritePath("/home/alice/.local/share/Logos/LogosBasecamp/plugins/parallel_shelf/qml/cover.png", ""), true)
+  assert.equal(c.isForbiddenWritePath("/home/alice/.local/share/Logos/LogosBasecamp/modules/parallel_shelf_core/hold.pdf", ""), true)
+  assert.equal(c.isForbiddenWritePath("/home/alice/.local/share/Logos/LogosBasecamp/module_data/../plugins/parallel_shelf/x.png", ""), true)
+
+  // AppImage mount
+  assert.equal(c.isForbiddenWritePath("/tmp/.mount_LogosB123/plugins/parallel_shelf/page-0.png", ""), true)
+  assert.equal(c.isForbiddenWritePath("/tmp/.mount_LogosB123/usr/share/parallel_shelf/cover.png", ""), true)
+  assert.equal(c.isForbiddenWritePath("/private/tmp/.mount_LogosB999/anything.pdf", ""), true)
+
+  // macOS user dir and app bundle
+  assert.equal(c.isForbiddenWritePath("/Users/alice/Library/Application Support/Logos/LogosBasecamp/plugins/parallel_shelf/page-0.png", ""), true)
+  assert.equal(c.isForbiddenWritePath("/Users/alice/Library/Application Support/Logos/LogosBasecamp/plugins/parallel_shelf/qml/page-0.png", ""), true)
+  assert.equal(c.isForbiddenWritePath("/Users/alice/Library/Application Support/Logos/LogosBasecamp/modules/parallel_shelf_core/x.dat", ""), true)
+  assert.equal(c.isForbiddenWritePath("/Applications/LogosBasecamp.app/Contents/Resources/plugins/parallel_shelf/page-0.png", ""), true)
+
+  // Allowed writable locations (module_data, caches, Downloads)
+  assert.equal(c.isForbiddenWritePath("/home/alice/.local/share/Logos/LogosBasecamp/module_data/parallel_shelf_core/parallel-shelf/hold.pdf", viewDir), false)
+  assert.equal(c.isForbiddenWritePath("/Users/alice/Library/Application Support/Logos/LogosBasecamp/module_data/parallel_shelf_core/parallel-shelf/page-0.png", viewDir), false)
+  assert.equal(c.isForbiddenWritePath("/home/alice/.cache/Logos/LogosBasecamp/parallel-shelf/book.pdf", viewDir), false)
+  assert.equal(c.isForbiddenWritePath("/Users/alice/Downloads/Parallel Shelf/book.pdf", viewDir), false)
+})
+
+test("catalogPointer puts own shared works first, F9 kept works second, then others within 50 works / 32 KiB", () => {
+  const works = []
+  // 5 old own shared works (addedAt 1..5)
+  for (let i = 0; i < 5; i++) {
+    works.push({
+      id: "own" + i,
+      title: "My Shared Book " + i,
+      author: "Me",
+      filename: "own-" + i + ".pdf",
+      cid: "zDvOwn" + i,
+      size: 1000 + i,
+      addedAt: i + 1,
+      mine: i < 3, // first 3 flagged via mine:true, last 2 via priority.ownCids
+    })
+  }
+  // 5 old kept works (addedAt 10..14)
+  for (let i = 0; i < 5; i++) {
+    works.push({
+      id: "kept" + i,
+      title: "Kept Book " + i,
+      author: "Friend",
+      filename: "kept-" + i + ".pdf",
+      cid: "zDvKept" + i,
+      size: 2000 + i,
+      addedAt: 10 + i,
+      kept: i < 2, // first 2 via kept:true, last 3 via priority.keptCids
+    })
+  }
+  // 80 newer works from other people (addedAt 100..179)
+  for (let i = 0; i < 80; i++) {
+    works.push({
+      id: "other" + i,
+      title: "Other Book " + i,
+      author: "Other",
+      filename: "other-" + i + ".pdf",
+      cid: "zDvOther" + i,
+      size: 3000 + i,
+      addedAt: 100 + i,
+    })
+  }
+
+  const msg = c.catalogPointer("zDvPriorityCat", works, {
+    ownCids: { zDvOwn3: true, zDvOwn4: true },
+    keptCids: ["zDvKept2", "zDvKept3", "zDvKept4"],
+  })
+  // Format remains backward compatible: pure ASCII, kind:"shelf", cid, works, no private flags.
+  assert.match(msg, /^[\x00-\x7e]*$/)
+  assert.ok(msg.length <= c.DELIVERY_BYTES_MAX)
+  assert.equal(msg.indexOf('"mine"'), -1)
+  assert.equal(msg.indexOf('"kept"'), -1)
+  const rawObj = JSON.parse(msg)
+  assert.equal(rawObj.kind, "shelf")
+  assert.equal(rawObj.cid, "zDvPriorityCat")
+  assert.equal(rawObj.works.length, c.DELIVERY_WORKS_MAX)
+
+  const ann = c.readAnnouncement(msg)
+  assert.equal(ann.cid, "zDvPriorityCat")
+  assert.equal(ann.works.length, 50)
+  const ids = new Set(ann.works.map((w) => w.id))
+  for (let i = 0; i < 5; i++) {
+    assert.ok(ids.has("own" + i), "own work " + i + " must be included")
+    assert.ok(ids.has("kept" + i), "kept work " + i + " must be included")
+  }
+  // Remaining 40 slots go to the newest 40 others (other40..other79), not oldest others.
+  assert.ok(ids.has("other79"))
+  assert.ok(ids.has("other40"))
+  assert.ok(!ids.has("other39"))
+  assert.ok(!ids.has("other0"))
+
+  // When own + kept exceed 50, own works win over kept works, and newest within each tier win.
+  const manyOwnAndKept = []
+  for (let i = 0; i < 40; i++) {
+    manyOwnAndKept.push({
+      id: "o" + i, title: "Own " + i, author: "Me", filename: "o" + i + ".pdf",
+      cid: "zDvO" + i, size: 100, addedAt: i + 1, mine: true,
+    })
+  }
+  for (let i = 0; i < 25; i++) {
+    manyOwnAndKept.push({
+      id: "k" + i, title: "Kept " + i, author: "Fr", filename: "k" + i + ".pdf",
+      cid: "zDvK" + i, size: 100, addedAt: 100 + i, kept: true,
+    })
+  }
+  for (let i = 0; i < 20; i++) {
+    manyOwnAndKept.push({
+      id: "x" + i, title: "Other " + i, author: "Ot", filename: "x" + i + ".pdf",
+      cid: "zDvX" + i, size: 100, addedAt: 500 + i,
+    })
+  }
+  const msg2 = c.catalogPointer("zDvOwnKeptCap", manyOwnAndKept)
+  const ann2 = c.readAnnouncement(msg2)
+  assert.equal(ann2.works.length, 50)
+  const ids2 = new Set(ann2.works.map((w) => w.id))
+  for (let i = 0; i < 40; i++) assert.ok(ids2.has("o" + i), "all 40 own works included")
+  for (let i = 15; i < 25; i++) assert.ok(ids2.has("k" + i), "10 newest kept works included")
+  assert.ok(!ids2.has("k14"), "older kept work dropped once 50 cap hit")
+  assert.ok(!ids2.has("x19"), "other works dropped when own+kept fill all 50 slots")
+
+  // Byte-size cap (32 KiB): own work with early addedAt still beats huge newer others.
+  const heavy = [{
+    id: "tinyown", title: "My Precious Book", author: "Me", filename: "mine.txt",
+    cid: "zDvTinyOwn", size: 42, addedAt: 1, mine: true,
+  }]
+  for (let i = 0; i < 150; i++) {
+    heavy.push({
+      id: "big" + i,
+      title: ("Long Title " + i + " " + "A".repeat(80)).slice(0, 80),
+      author: ("Long Author " + i + " " + "B".repeat(80)).slice(0, 80),
+      filename: "very-long-book-filename-" + i + "-" + "c".repeat(120) + ".pdf",
+      cid: "zDvHeavyCid" + i + "x".repeat(60),
+      size: 999999,
+      addedAt: 1000 + i,
+    })
+  }
+  const msg3 = c.catalogPointer("zDvByteCap", heavy)
+  assert.ok(msg3.length <= c.DELIVERY_BYTES_MAX)
+  const ann3 = c.readAnnouncement(msg3)
+  assert.ok(ann3.works.some((w) => w.id === "tinyown"), "own book kept under 32 KiB cap")
+
+  // eventPayload recognizes Delivery messageError plain objects.
+  const errObj = { messageHash: "0xabc", kind: "NotPropagated", error: "not propagated" }
+  same(c.eventPayload(errObj), errObj)
+})
+
+test("merge keeps mine:true across incoming catalogs with the same CID and promotes trusted local shares", () => {
+  const own = {
+    id: "own-1",
+    title: "Farewell to Westphalia Foss Edition",
+    author: "Jarrad Hope and Peter Ludlow",
+    filename: "farewell-to-westphalia-foss-edition.pdf",
+    cid: "zDvSameFarewell",
+    size: 2276462,
+    addedAt: 200,
+    mine: true,
+  }
+  const remoteSameCid = {
+    id: "remote-1",
+    title: "Farewell to Westphalia Foss Edition",
+    author: "Someone Else",
+    filename: "farewell-to-westphalia-foss-edition.pdf",
+    cid: "zDvSameFarewell",
+    size: 2276462,
+    addedAt: 100,
+  }
+  const remoteOther = {
+    id: "remote-2",
+    title: "Farewell to Westphalia Foss Edition",
+    author: "Another Copy",
+    filename: "farewell-to-westphalia-foss-edition.pdf",
+    cid: "zDvOtherFarewell",
+    size: 2276462,
+    addedAt: 150,
+  }
+
+  // Merging remote catalogs into local shelf never clears mine:true (default or explicit false).
+  const mergedDefault = c.merge([own], [remoteSameCid, remoteOther])
+  assert.equal(mergedDefault.length, 2)
+  const ownAfterDefault = mergedDefault.find((w) => w.cid === "zDvSameFarewell")
+  assert.equal(ownAfterDefault.mine, true)
+  assert.equal(ownAfterDefault.addedAt, 100)
+  assert.equal(mergedDefault.find((w) => w.cid === "zDvOtherFarewell").mine, undefined)
+
+  const mergedExplicitFalse = c.merge([own], [remoteSameCid, remoteOther], false)
+  assert.equal(mergedExplicitFalse.find((w) => w.cid === "zDvSameFarewell").mine, true)
+  assert.equal(mergedExplicitFalse.find((w) => w.cid === "zDvOtherFarewell").mine, undefined)
+
+  // Remote catalog already on shelf + trusted local work with same CID upgrades to mine:true.
+  const promoted = c.merge([remoteSameCid, remoteOther], [own], true)
+  assert.equal(promoted.length, 2)
+  assert.equal(promoted.find((w) => w.cid === "zDvSameFarewell").mine, true)
+  assert.equal(promoted.find((w) => w.cid === "zDvOtherFarewell").mine, undefined)
+
+  // Untrusted remote catalog still cannot forge mine:true on another CID.
+  const forged = { ...remoteOther, mine: true, source: "/etc/passwd" }
+  const safe = c.merge([own], [forged])
+  const otherEntry = safe.find((w) => w.cid === "zDvOtherFarewell")
+  assert.equal(otherEntry.mine, undefined)
+  assert.equal(otherEntry.source, undefined)
+
+  // keepShare upgrades an existing remote/kept entry with the same CID to mine:true without kept.
+  const existingKept = { ...remoteSameCid, kept: true }
+  const afterShare = c.keepShare([existingKept, remoteOther], own)
+  const sharedEntry = afterShare.find((w) => w.cid === "zDvSameFarewell")
+  assert.equal(sharedEntry.mine, true)
+  assert.equal(sharedEntry.kept, undefined)
+
+  // removeWithdrawn un-hides a CID if the user re-shares it later.
+  const w1 = c.addWithdrawn("", "zDvSameFarewell")
+  assert.equal(c.isWithdrawn(w1, "zDvSameFarewell"), true)
+  const w2 = c.removeWithdrawn(w1, "zDvSameFarewell")
+  assert.equal(c.isWithdrawn(w2, "zDvSameFarewell"), false)
+})
+
+test("incoming inbox item validation reuses classifyAddInput rules", () => {
+  const lezCid = "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
+  const storageCid = "zDvZRwzkzrrYB6sS1rRpRLt4gBhc1pWoyTSjkfszfmj1seaYYLCZ"
+  const qmCid = "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG"
+  const bafCid = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
+
+  // Empty inbox reply
+  same(c.readIncomingItem({ ok: true, value: { empty: true } }),
+       { ok: true, empty: true, invalid: false, item: null })
+  same(c.readIncomingItem({ ok: true, value: JSON.stringify({ empty: true }) }),
+       { ok: true, empty: true, invalid: false, item: null })
+
+  // Valid LNS name (with lns://, uppercase, bare, or .lns) -> canonical lns://<name>
+  same(c.readIncomingItem({ ok: true, value: { source: "lns://lan-03", title: "  LAN\t03  ", queued_at: 1001 } }),
+       { ok: true, empty: false, invalid: false, item: { source: "lns://lan-03", title: "LAN 03", kind: "name", queued_at: 1001 } })
+  same(c.readIncomingItem({ ok: true, value: { source: "  farewell-to-westphalia-foss-ed  ", title: "Farewell", queued_at: 1002 } }),
+       { ok: true, empty: false, invalid: false, item: { source: "lns://farewell-to-westphalia-foss-ed", title: "Farewell", kind: "name", queued_at: 1002 } })
+  same(c.readIncomingItem({ ok: true, value: { source: "LAN-03.lns", title: "x".repeat(120), queued_at: 1003 } }),
+       { ok: true, empty: false, invalid: false, item: { source: "lns://lan-03", title: "x".repeat(80), kind: "name", queued_at: 1003 } })
+
+  // Valid lez-chunk and Logos Storage CIDs
+  same(c.readIncomingItem({ ok: true, value: { source: lezCid, title: "Magazine", queued_at: 1004 } }),
+       { ok: true, empty: false, invalid: false, item: { source: lezCid, title: "Magazine", kind: "lez", queued_at: 1004 } })
+  same(c.readIncomingItem({ ok: true, value: { source: storageCid, title: "", queued_at: 1005 } }),
+       { ok: true, empty: false, invalid: false, item: { source: storageCid, title: "", kind: "storage", queued_at: 1005 } })
+  same(c.readIncomingItem({ ok: true, value: { source: qmCid, title: "Qm Book", queued_at: 1006 } }),
+       { ok: true, empty: false, invalid: false, item: { source: qmCid, title: "Qm Book", kind: "storage", queued_at: 1006 } })
+  same(c.readIncomingItem({ ok: true, value: { source: bafCid, title: "Baf Book", queued_at: 1007 } }),
+       { ok: true, empty: false, invalid: false, item: { source: bafCid, title: "Baf Book", kind: "storage", queued_at: 1007 } })
+
+  // Bad / invalid sources refused (same rules as classifyAddInput)
+  const badSources = [
+    "", "   ", "https://example.com/a.pdf", "file:///etc/passwd", "/etc/passwd",
+    "bad name!", "lns://bad_name", "lns://", "lns://lan-03/sub.pdf", "-leading", "trailing-",
+    "a".repeat(65), "cid://" + lezCid, "z" + "0".repeat(65), "zz3_short"
+  ]
+  for (const bad of badSources) {
+    const res = c.readIncomingItem({ ok: true, value: { source: bad, title: "Bad", queued_at: 2000 } })
+    assert.equal(res.ok, false, `expected bad source rejected: ${bad}`)
+    assert.equal(res.invalid, true, `expected invalid flag for: ${bad}`)
+    assert.equal(res.item, null)
+  }
+
+  // Core call error
+  assert.equal(c.readIncomingItem({ ok: false, error: "timeout" }).ok, false)
+})
+
+test("incoming poller picks item and fills form, keeps item while form is open, and ignores bad items", () => {
+  const lezCid = "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
+  let visible = true
+  let formOpen = false
+  const queue = []
+  const opened = []
+  let takeCalls = 0
+  let pendingTakeDone = null
+
+  const poller = c.createIncomingPoller({
+    isVisible: () => visible,
+    isFormOpen: () => formOpen,
+    callTake: (done) => {
+      takeCalls++
+      if (pendingTakeDone === "defer-async") {
+        pendingTakeDone = done
+        return
+      }
+      if (!queue.length) {
+        done({ ok: true, value: { empty: true } })
+        return
+      }
+      done({ ok: true, value: queue.shift() })
+    },
+    onItem: (item) => {
+      formOpen = true
+      opened.push({
+        source: item.source,
+        title: item.title,
+        status: c.INCOMING_STATUS,
+        fetched: item.source,
+      })
+    },
+  })
+
+  // 1. Poll picks a valid item, opens/fills form, sets "Sent from LNS Browser", starts fetch.
+  queue.push({ source: "lns://lan-03", title: "lan-03", queued_at: 10 })
+  assert.equal(poller.poll(), true)
+  assert.equal(takeCalls, 1)
+  assert.equal(formOpen, true)
+  same(opened, [{ source: "lns://lan-03", title: "lan-03", status: "Sent from LNS Browser", fetched: "lns://lan-03" }])
+
+  // 2. While the form is open, polling does not consume queued items.
+  queue.push({ source: lezCid, title: "Second Magazine", queued_at: 20 })
+  assert.equal(poller.poll(), false)
+  assert.equal(takeCalls, 1)
+  assert.equal(queue.length, 1)
+
+  // 3. When the form closes, the next poll picks up the waiting item.
+  formOpen = false
+  assert.equal(poller.poll(), true)
+  assert.equal(takeCalls, 2)
+  assert.equal(opened.length, 2)
+  assert.equal(opened[1].source, lezCid)
+  assert.equal(opened[1].title, "Second Magazine")
+
+  // 4. If the form opens WHILE takeIncoming is in flight, the item is kept (not dropped)
+  //    and delivered once the form closes.
+  formOpen = false
+  pendingTakeDone = "defer-async"
+  assert.equal(poller.poll(), true)
+  assert.equal(poller.isInFlight(), true)
+  // User opens Add form manually before takeIncoming replies:
+  formOpen = true
+  const finishTake = pendingTakeDone
+  pendingTakeDone = null
+  finishTake({ ok: true, value: { source: "lns://kept-work", title: "Kept Work", queued_at: 30 } })
+  assert.equal(poller.isInFlight(), false)
+  assert.equal(poller.hasDeferred(), true)
+  assert.equal(opened.length, 2) // Not opened over the active form!
+  // Still kept while form stays open:
+  assert.equal(poller.poll(), false)
+  assert.equal(poller.hasDeferred(), true)
+  // Form closes -> delivered without dropping or making another IPC call:
+  formOpen = false
+  const callsBeforeDeliver = takeCalls
+  assert.equal(poller.poll(), true)
+  assert.equal(takeCalls, callsBeforeDeliver)
+  assert.equal(poller.hasDeferred(), false)
+  assert.equal(opened.length, 3)
+  assert.equal(opened[2].source, "lns://kept-work")
+  assert.equal(opened[2].title, "Kept Work")
+
+  // 5. Bad item from inbox is ignored (form stays closed).
+  formOpen = false
+  queue.push({ source: "https://evil.example/malware.pdf", title: "Evil", queued_at: 40 })
+  assert.equal(poller.poll(), true)
+  assert.equal(formOpen, false)
+  assert.equal(opened.length, 3)
+
+  // 6. Hidden view does not poll.
+  visible = false
+  queue.push({ source: "lns://hidden-check", title: "Hidden", queued_at: 50 })
+  assert.equal(poller.poll(), false)
+  assert.equal(queue.length, 1)
+  visible = true
+  assert.equal(poller.poll(), true)
+  assert.equal(opened.length, 4)
+  assert.equal(opened[3].source, "lns://hidden-check")
+})
+
+test("a name the Names module is still reading is retried, not failed", () => {
+  const r = c.readNameResolve({ ok: false, error: "still reading this name; this updates in a moment" }, "lan-03")
+  assert.equal(r.ok, false)
+  assert.equal(c.isNameStillLoading(r.error), true)
+  assert.equal(c.isNameStillLoading("“lan-03” is not registered."), false)
+  assert.equal(c.isNameStillLoading(""), false)
+})
+
+test("a work listed by its LEZ chunk CID is on LEZ only, and survives a catalog merge", () => {
+  const lez = "zz3MgqSM53Bm3SjaFHfR6XYZQoHrdVLBfaVyaWrapvCCeN8TheXNY"
+  assert.equal(c.validChainCid(lez), lez)
+  const work = { id: "w1", title: "Local Area Network 03", filename: "lan-issue-03.pdf", cid: lez, chain: lez, name: "lan-03", size: 26598171 }
+  assert.equal(c.isChainOnlyWork(work), true)
+  assert.equal(c.isChainOnlyWork({ cid: "zDvZRwzm6KScUgCPz4h1m5Kf1qSQvYezRiNAq1qL", chain: lez }), false)
+  assert.equal(c.isChainOnlyWork(null), false)
+  const merged = c.merge([work], null, false)
+  assert.equal(merged.length, 1)
+  assert.equal(merged[0].cid, lez)
+  assert.equal(merged[0].chain, lez)
+  assert.equal(c.isChainOnlyWork(merged[0]), true)
+})
+
+test("a reader opening a LEZ book with the LNS Browser closed is told to open it", () => {
+  const missing = c.readCidBlob({ ok: false, error: "module not loaded: lns_browser_core" })
+  assert.equal(c.readerChainError(missing.error), c.BOOK_NEEDS_BROWSER)
+  assert.equal(c.readerChainError(c.BROWSER_SLOW), c.BOOK_NEEDS_BROWSER)
+  assert.equal(c.readerChainError("This file failed its SHA-256 check."), "This file failed its SHA-256 check.")
+})
+
+test("fetch_cid_to_dir replies: a file on disk, or fall back, or stop", () => {
+  const sha = "6814f64427f035faaf789ebe6e7754cd6d06f9b61cf250c4649b1d53036ae58a"
+  const good = c.readCidFile({ ok: true, value: JSON.stringify({ path: "/x/stage-1/lan-issue-03.pdf", sha256: sha.toUpperCase(), size: 26598171, filename: "lan-issue-03.pdf", content_type: "application/pdf", source: "LEZ" }) })
+  assert.equal(good.ok, true)
+  assert.equal(good.sha256, sha)
+  assert.equal(good.size, 26598171)
+  const oldCore = c.readCidFile({ ok: false, error: "Method fetch_cid_to_dir not found" })
+  assert.equal(oldCore.ok, false)
+  assert.equal(oldCore.final, false)
+  const gone = c.readCidFile({ ok: false, error: "module not loaded: lns_browser_core" })
+  assert.equal(gone.final, true)
+  assert.equal(c.readCidFile({ ok: true, value: JSON.stringify({ path: "relative.pdf", sha256: sha, size: 1 }) }).ok, false)
+  assert.equal(c.readCidFile({ ok: true, value: JSON.stringify({ path: "/a/../b.pdf", sha256: sha, size: 1 }) }).ok, false)
 })

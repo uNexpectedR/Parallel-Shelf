@@ -36,12 +36,20 @@ Rectangle {
     property alias chaptersButton: chaptersBtn
     property alias editButton: readerEditBtn
     property alias stopSharingButton: readerStopBtn
+    property alias removeFromShelfButton: readerRemoveKeptBtn
+    property alias confirmRemoveKeptButton: confirmRemoveKeptBtn
+    property alias cancelRemoveKeptButton: cancelRemoveKeptBtn
+    property bool isKept: false
+    property bool canEdit: true
     property bool canStopSharing: false
+    property bool confirmingRemoveKept: false
     // Download from inside the book: same save as the shelf's Download.
     property bool saving: false
     property bool saveBusy: false
     property string saveNote: ""
     property alias downloadButton: readerDownloadBtn
+    property alias retryButton: retryBtn
+    property bool canRetry: false
     property bool stoppingShare: false
     readonly property bool pdfReady: pdfEngine.status === Loader.Ready
             && pdfEngine.item
@@ -55,11 +63,14 @@ Rectangle {
     signal textModeToggled(bool enabled)
     signal fontSizeChangeRequested(int newSize)
     signal chapterRequested(int chapterIndex, bool goToEnd)
-    signal textPositionChanged(int chapterIndex, int blockIndex)
+    signal textPositionChanged(int chapterIndex, int blockIndex, int blockPart, int screenIndex, int layoutWidth)
     signal editRequested(var work)
     signal downloadRequested(var work)
     signal stopSharingRequested(var work)
+    signal removeFromShelfRequested(var work)
+    signal retryRequested(var work)
     property bool fullScreen: false
+    readonly property bool narrow: panel.width < 480
     property real zoom: 1
     property bool zoomFit: true
 
@@ -124,15 +135,27 @@ Rectangle {
             panel.forceActiveFocus()
     }
 
-    function setTextBlocks(blocks, targetBlock, goToEnd) {
+    function setTextBlocks(blocks, targetBlock, goToEnd, targetPart, targetScreen, targetWidth) {
         panel.resetWheelState()
-        textReader.setBlocks(blocks || [], targetBlock || 0, !!goToEnd)
+        textReader.setBlocks(blocks || [], targetBlock || 0, !!goToEnd, targetPart || 0, targetScreen, targetWidth)
         if (panel.inTextReader)
             jump.text = textReader.screenCount ? String(textReader.screenIndex + 1) : ""
     }
 
     function currentTextBlock() {
         return textReader.currentBlockIndex
+    }
+
+    function currentTextPart() {
+        return textReader.currentBlockPart
+    }
+
+    function currentTextScreen() {
+        return textReader.screenIndex
+    }
+
+    function currentLayoutWidth() {
+        return Math.round(panel.width)
     }
 
     function decreaseFontSize() {
@@ -348,6 +371,15 @@ Rectangle {
             panel.focusReader()
     }
 
+    onWorkChanged: {
+        panel.confirmingRemoveKept = false
+    }
+
+    onIsKeptChanged: {
+        if (!panel.isKept)
+            panel.confirmingRemoveKept = false
+    }
+
     onVisibleChanged: {
         if (visible) {
             panel.focusReader()
@@ -359,6 +391,7 @@ Rectangle {
             panel.resetWheelState()
             panel._pendingScrollEdge = ""
             panel.chaptersOpen = false
+            panel.confirmingRemoveKept = false
         }
     }
 
@@ -366,7 +399,10 @@ Rectangle {
         if (!panel.visible)
             return
         if (event.key === Qt.Key_Escape) {
-            if (panel.chaptersOpen) {
+            if (panel.confirmingRemoveKept) {
+                panel.confirmingRemoveKept = false
+                panel.focusReader()
+            } else if (panel.chaptersOpen) {
                 panel.chaptersOpen = false
                 panel.focusReader()
             } else if (panel.fullScreen) {
@@ -472,8 +508,27 @@ Rectangle {
         })
     }
 
+    function rowNaturalWidth(container, spacing) {
+        if (!container)
+            return 0
+        var kids = container.children
+        var total = 0
+        var count = 0
+        var i
+        for (i = 0; i < kids.length; i++) {
+            var c = kids[i]
+            if (!c || !c.visible)
+                continue
+            total += c.implicitWidth
+            count++
+        }
+        if (count > 1)
+            total += spacing * (count - 1)
+        return count > 0 ? total + 0.25 : 0
+    }
+
     width: panel.fullScreen && parent ? parent.width : Math.min(parent ? parent.width - 32 : 720, 720)
-    height: panel.fullScreen && parent ? parent.height : Math.min(parent ? parent.height - 32 : 620, 620)
+    height: panel.fullScreen && parent ? parent.height : Math.min(parent ? parent.height - 32 : 620, panel.narrow ? 1000 : 620)
     radius: panel.fullScreen ? 0 : 10
     color: pal.white
     border.color: pal.line
@@ -484,11 +539,13 @@ Rectangle {
         onWheel: function (wheel) { wheel.accepted = true }
     }
 
-    Row {
+    Flow {
         id: tools
-        anchors.top: parent.top
+        width: panel.narrow ? panel.width - 36 : panel.rowNaturalWidth(tools, 8)
         anchors.right: parent.right
-        anchors.margins: 18
+        anchors.rightMargin: 18
+        anchors.top: panel.narrow ? heading.bottom : parent.top
+        anchors.topMargin: panel.narrow ? 10 : 18
         spacing: 8
 
         ShelfButton {
@@ -592,15 +649,18 @@ Rectangle {
         id: heading
         anchors.top: parent.top
         anchors.left: parent.left
-        anchors.right: tools.left
+        anchors.right: panel.narrow ? parent.right : tools.left
         anchors.margins: 22
         spacing: 2
 
         Text {
             objectName: "readerTitle"
             width: parent.width
-            wrapMode: Text.WordWrap
-            maximumLineCount: 2
+            // One line: a long title shrinks (down to 15 px) instead of wrapping a lone word
+            // onto a second line; past that it ends in "…".
+            wrapMode: Text.NoWrap
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 15
             elide: Text.ElideRight
             textFormat: Text.PlainText
             color: panel.pal.ink
@@ -619,33 +679,41 @@ Rectangle {
             text: panel.work ? panel.work.author : ""
         }
 
-        Row {
+        Flow {
+            id: actionsRow
             spacing: 8
             visible: panel.work !== null
             topPadding: 4
+            width: panel.narrow ? heading.width : panel.rowNaturalWidth(actionsRow, 8)
 
-            Rectangle {
+            Item {
                 id: readerLezMark
                 objectName: "readerLezMark"
                 visible: !!(panel.work && panel.work.chain)
-                anchors.verticalCenter: readerEditBtn.verticalCenter
-                width: readerLezText.implicitWidth + 12
-                height: 22
-                radius: 4
-                color: panel.pal.paperDeep
-                border.width: 1
-                border.color: panel.pal.teal
+                implicitWidth: readerLezText.implicitWidth + 12
+                width: implicitWidth
+                height: 44
 
-                Text {
-                    id: readerLezText
-                    objectName: "readerLezMarkText"
-                    anchors.centerIn: parent
-                    text: "on LEZ"
-                    textFormat: Text.PlainText
-                    color: panel.pal.tealDeep
-                    font.pixelSize: 11
-                    font.family: "Avenir Next"
-                    font.bold: true
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width
+                    height: 22
+                    radius: 4
+                    color: panel.pal.paperDeep
+                    border.width: 1
+                    border.color: panel.pal.teal
+
+                    Text {
+                        id: readerLezText
+                        objectName: "readerLezMarkText"
+                        anchors.centerIn: parent
+                        text: "on LEZ"
+                        textFormat: Text.PlainText
+                        color: panel.pal.tealDeep
+                        font.pixelSize: 11
+                        font.family: "Avenir Next"
+                        font.bold: true
+                    }
                 }
             }
 
@@ -667,6 +735,7 @@ Rectangle {
                 objectName: "readerEditButton"
                 pal: panel.pal
                 compact: true
+                visible: panel.canEdit
                 text: "Edit"
                 onClicked: {
                     if (panel.work)
@@ -688,6 +757,83 @@ Rectangle {
                 }
             }
 
+            ShelfButton {
+                id: readerRemoveKeptBtn
+                objectName: "readerRemoveFromShelfButton"
+                pal: panel.pal
+                compact: true
+                visible: panel.isKept
+                enabled: !panel.confirmingRemoveKept
+                active: panel.confirmingRemoveKept
+                text: "Remove from my shelf"
+                onClicked: {
+                    panel.confirmingRemoveKept = true
+                }
+            }
+
+        }
+
+        Rectangle {
+            id: removeKeptConfirmBox
+            objectName: "readerRemoveConfirmBox"
+            visible: panel.isKept && panel.confirmingRemoveKept
+            width: parent.width
+            height: removeKeptConfirmCol.implicitHeight + 16
+            radius: 6
+            color: panel.pal.paper
+            border.width: 1
+            border.color: panel.pal.line
+
+            Column {
+                id: removeKeptConfirmCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.margins: 10
+                spacing: 6
+
+                Text {
+                    objectName: "readerRemoveConfirmText"
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    color: panel.pal.ink
+                    font.pixelSize: 12
+                    text: "Remove this book from Your Shelf and delete its local copy? It will stay on Parallel Shelf."
+                }
+
+                Flow {
+                    id: removeKeptConfirmActions
+                    width: parent.width
+                    spacing: 8
+
+                    ShelfButton {
+                        id: confirmRemoveKeptBtn
+                        objectName: "readerRemoveConfirmButton"
+                        pal: panel.pal
+                        compact: true
+                        primary: true
+                        text: "Remove"
+                        onClicked: {
+                            panel.confirmingRemoveKept = false
+                            if (panel.work)
+                                panel.removeFromShelfRequested(panel.work)
+                        }
+                    }
+
+                    ShelfButton {
+                        id: cancelRemoveKeptBtn
+                        objectName: "readerRemoveCancelButton"
+                        pal: panel.pal
+                        compact: true
+                        text: "Cancel"
+                        onClicked: {
+                            panel.confirmingRemoveKept = false
+                            panel.focusReader()
+                        }
+                    }
+                }
+            }
         }
 
         Text {
@@ -707,7 +853,7 @@ Rectangle {
 
     Rectangle {
         id: rule
-        anchors.top: heading.bottom
+        anchors.top: panel.narrow ? tools.bottom : heading.bottom
         anchors.topMargin: 14
         anchors.left: parent.left
         anchors.right: parent.right
@@ -998,12 +1144,28 @@ Rectangle {
             anchors.fill: parent
             pal: panel.pal
             fontSize: panel.textFontSize
+            layoutWidth: Math.round(panel.width)
             hasPrevChapter: panel.showingEpub && panel.textChapter > 0
             hasNextChapter: panel.showingEpub && panel.textChapter + 1 < panel.textChapters.length
-            onPositionChanged: function (blockIndex, screenIndex, screenCount) {
+            onScreenIndexChanged: {
+                if (panel.inTextReader)
+                    jump.text = textReader.screenCount > 0 ? String(textReader.screenIndex + 1) : ""
+            }
+            onScreenCountChanged: {
+                if (panel.inTextReader)
+                    jump.text = textReader.screenCount > 0 ? String(textReader.screenIndex + 1) : ""
+            }
+            onPositionChanged: function (blockIndex, screenIndex, screenCount, blockPart) {
                 if (panel.inTextReader) {
                     jump.text = screenCount > 0 ? String(screenIndex + 1) : ""
-                    panel.textPositionChanged(panel.showingEpub ? panel.textChapter : 0, blockIndex)
+                    if (panel.visible && textReader.layoutReady)
+                        panel.textPositionChanged(
+                            panel.showingEpub ? panel.textChapter : 0,
+                            blockIndex,
+                            blockPart || 0,
+                            screenIndex,
+                            Math.round(panel.width)
+                        )
                 }
             }
             onRequestNextChapter: {
@@ -1147,16 +1309,36 @@ Rectangle {
         }
     }
 
-    Text {
+    Column {
         anchors.centerIn: parent
-        width: parent.width - 80
-        horizontalAlignment: Text.AlignHCenter
-        wrapMode: Text.WordWrap
-        textFormat: Text.PlainText
-        color: panel.pal.mute
-        font.pixelSize: 14
+        width: Math.max(40, parent.width - 80)
+        spacing: 14
         visible: !panel.hasActiveContent
-        text: panel.note
+
+        Text {
+            objectName: "readerNoteText"
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            color: panel.pal.mute
+            font.pixelSize: 14
+            text: panel.note
+        }
+
+        ShelfButton {
+            id: retryBtn
+            objectName: "readerRetryButton"
+            anchors.horizontalCenter: parent.horizontalCenter
+            pal: panel.pal
+            primary: true
+            visible: panel.canRetry && !panel.fetching && panel.note.length > 0
+            text: "Retry"
+            onClicked: {
+                if (panel.work)
+                    panel.retryRequested(panel.work)
+            }
+        }
     }
 
     Item {
@@ -1165,12 +1347,59 @@ Rectangle {
         anchors.left: rule.left
         anchors.right: rule.right
         anchors.bottomMargin: 18
-        height: 38
         visible: panel.hasActiveContent
+
+        readonly property real gap: 8
+        readonly property real prevW: Math.ceil(prevBtn.implicitWidth)
+        readonly property real nextW: Math.ceil(nextBtn.implicitWidth)
+        readonly property real goToW: Math.ceil(goToLabel.implicitWidth)
+        readonly property real jumpW: jump.width
+        readonly property real goW: Math.ceil(goBtn.implicitWidth)
+        readonly property real indW: Math.ceil(pageIndicatorMeasure.implicitWidth)
+
+        readonly property real wideCenterW: goToW + gap + jumpW + gap + goW + gap + indW
+        readonly property real compactJumpW: jumpW + gap + goW
+        readonly property real compactGoToJumpW: goToW + gap + compactJumpW
+
+        readonly property bool wideMode: width >= prevW + gap + wideCenterW + gap + nextW
+        readonly property bool twoRowMode: !wideMode && width >= prevW + gap + compactJumpW + gap + nextW
+        readonly property bool showGoTo: wideMode || (twoRowMode && width >= prevW + gap + compactGoToJumpW + gap + nextW)
+
+        readonly property real row2Y: Math.max(22, Math.ceil(pageIndicatorMeasure.implicitHeight) + 6)
+        readonly property real row3Y: row2Y + 52
+        readonly property real navRowY: wideMode ? 0 : row2Y
+        readonly property real jumpRowY: wideMode ? 0 : (twoRowMode ? row2Y : row3Y)
+
+        readonly property real centerGroupX: {
+            if (wideMode) {
+                var ideal = Math.round((width - wideCenterW) / 2)
+                var minX = Math.ceil(prevW + gap)
+                var maxX = Math.floor(width - nextW - gap - wideCenterW)
+                return Math.max(minX, Math.min(maxX, ideal))
+            }
+            if (twoRowMode) {
+                var row2W = showGoTo ? compactGoToJumpW : compactJumpW
+                var gapW = width - prevW - nextW
+                return Math.round(prevW + (gapW - row2W) / 2)
+            }
+            return Math.max(0, Math.round((width - compactJumpW) / 2))
+        }
+
+        height: wideMode ? 44 : (twoRowMode ? (row2Y + 44) : (row3Y + 44))
+
+        // Unconstrained probe so elide in narrow mode can never shrink the measured width.
+        Text {
+            id: pageIndicatorMeasure
+            visible: false
+            font.pixelSize: 12
+            text: pageIndicator.text
+        }
 
         ShelfButton {
             id: prevBtn
             objectName: "prevButton"
+            x: 0
+            y: turner.navRowY
             pal: panel.pal
             text: "Previous"
             enabled: panel.canPrev()
@@ -1180,68 +1409,76 @@ Rectangle {
             }
         }
 
-        Row {
-            id: skipRow
-            anchors.centerIn: parent
-            spacing: 8
+        Text {
+            id: goToLabel
+            visible: turner.showGoTo
+            x: turner.centerGroupX
+            y: turner.jumpRowY + Math.round((44 - height) / 2)
+            color: panel.pal.mute
+            font.pixelSize: 12
+            text: "Go to"
+        }
 
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                color: panel.pal.mute
-                font.pixelSize: 12
-                text: "Go to"
+        ShelfField {
+            id: jump
+            objectName: "pageJump"
+            x: turner.centerGroupX + (turner.showGoTo ? (turner.goToW + turner.gap) : 0)
+            y: turner.jumpRowY + Math.round((44 - height) / 2)
+            width: 56
+            height: 36
+            pal: panel.pal
+            placeholder: "Page"
+            maximumLength: 5
+            Component.onCompleted: {
+                if (panel.inTextReader)
+                    text = textReader.screenCount ? String(textReader.screenIndex + 1) : ""
+                else
+                    text = panel.pages.length ? String(panel.page + 1) : ""
             }
-
-            ShelfField {
-                id: jump
-                objectName: "pageJump"
-                width: 56
-                height: 36
-                pal: panel.pal
-                placeholder: "Page"
-                maximumLength: 5
-                Component.onCompleted: {
-                    if (panel.inTextReader)
-                        text = textReader.screenCount ? String(textReader.screenIndex + 1) : ""
-                    else
-                        text = panel.pages.length ? String(panel.page + 1) : ""
-                }
-                onAccepted: {
-                    panel.skipToPage()
-                    panel.focusReader()
-                }
+            onAccepted: {
+                panel.skipToPage()
+                panel.focusReader()
             }
+        }
 
-            ShelfButton {
-                objectName: "goButton"
-                pal: panel.pal
-                text: "Go"
-                onClicked: {
-                    panel.skipToPage()
-                    panel.focusReader()
-                }
+        ShelfButton {
+            id: goBtn
+            objectName: "goButton"
+            x: jump.x + jump.width + turner.gap
+            y: turner.jumpRowY
+            pal: panel.pal
+            text: "Go"
+            onClicked: {
+                panel.skipToPage()
+                panel.focusReader()
             }
+        }
 
-            Text {
-                objectName: "pageIndicator"
-                anchors.verticalCenter: parent.verticalCenter
-                color: panel.pal.mute
-                font.pixelSize: 12
-                text: {
-                    if (panel.inTextReader) {
-                        if (panel.showingEpub && panel.textChapters.length > 1)
-                            return "Chapter " + (panel.textChapter + 1) + " · page " + (textReader.screenIndex + 1) + " of " + textReader.screenCount
-                        return "Page " + (textReader.screenIndex + 1) + " of " + textReader.screenCount
-                    }
-                    return "Page " + (panel.page + 1) + " of " + panel.pages.length
+        Text {
+            id: pageIndicator
+            objectName: "pageIndicator"
+            x: turner.wideMode ? (goBtn.x + goBtn.width + turner.gap) : 0
+            y: turner.wideMode ? Math.round((44 - height) / 2) : 0
+            width: turner.wideMode ? turner.indW : turner.width
+            horizontalAlignment: turner.wideMode ? Text.AlignLeft : Text.AlignHCenter
+            elide: turner.wideMode ? Text.ElideNone : Text.ElideRight
+            color: panel.pal.mute
+            font.pixelSize: 12
+            text: {
+                if (panel.inTextReader) {
+                    if (panel.showingEpub && panel.textChapters.length > 1)
+                        return "Chapter " + (panel.textChapter + 1) + " · page " + (textReader.screenIndex + 1) + " of " + textReader.screenCount
+                    return "Page " + (textReader.screenIndex + 1) + " of " + textReader.screenCount
                 }
+                return "Page " + (panel.page + 1) + " of " + panel.pages.length
             }
         }
 
         ShelfButton {
             id: nextBtn
             objectName: "nextButton"
-            anchors.right: parent.right
+            x: turner.width - width
+            y: turner.navRowY
             pal: panel.pal
             text: "Next"
             enabled: panel.canNext()

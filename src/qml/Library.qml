@@ -62,6 +62,7 @@ Item {
     property string lastLocalMiss: ""
     property var shelfOwned: ({})
     property int overridesRev: 0
+    property int keptRev: 0
     property bool stoppingShare: false
     property string stoppingCid: ""
     property int stopShareGen: 0
@@ -75,6 +76,10 @@ Item {
     property int chainFetchGen: 0
     property int chainReadGen: 0
     property int chainFallbackMs: 20000
+    property bool viewVisible: true
+    property bool addFormOpen: false
+    property int incomingPollMs: Catalog.INCOMING_POLL_MS
+    property var _incomingPoller: null
 
     signal shared(string title, bool announced)
     signal shareFailed(string why)
@@ -89,8 +94,21 @@ Item {
     signal saveFailed(var work, string why)
     signal workAvailable(var work)
     signal stopShareDone(string cid, string title, bool ok, string message)
+    signal keptRemoved(string cid, string title)
     signal chainFetchReady(string stagedPath, int size, string chainCid, string lnsName, string sourceLabel)
     signal chainFetchFailed(string why)
+    signal incomingItemReady(string source, string title)
+
+    onViewVisibleChanged: {
+        if (viewVisible && bridge) pollIncoming()
+    }
+    onVisibleChanged: {
+        if (visible && bridge) pollIncoming()
+    }
+    onAddFormOpenChanged: {
+        if (!addFormOpen && (viewVisible || visible) && bridge && _incomingPoller && _incomingPoller.hasDeferred())
+            pollIncoming()
+    }
 
     onFetchFailed: {
         openWatch.stop()
@@ -120,13 +138,37 @@ Item {
     property var seenMessages: ({})
     property var seenMessageOrder: []
     property string unannounced: ""
+    property string lastAnnounceCid: ""
+    property string lastAnnounceHash: ""
+    property int announceBackoffStep: 0
+    property int announceGen: 0
+    property var announceBackoffMs: [5000, 30000, 120000, 600000]
+    property int periodicAnnounceMs: 900000
+    property bool announcePending: false
+    readonly property bool hasOwnWorks: {
+        var list = lib.works || []
+        var owned = lib.shelfOwned || {}
+        var i
+        for (i = 0; i < list.length; i++) {
+            var w = list[i]
+            if (!w) continue
+            if (w.mine || (w.cid && owned[w.cid]) || lib.isMine(w))
+                return true
+        }
+        return false
+    }
 
     property var queue: []
     property var job: null
     property string jobBytes: ""
     property int jobWant: 0
     property int jobSeen: 0
+    property int jobDiskBytes: 0
+    property bool jobPollInFlight: false
     property int jobProgressBytes: 0
+    property int fetchPollIntervalMs: 2000
+    property int fetchStallMs: 90000
+    property var activeDestFetches: ({})
     property int fileProgressBytes: 0
     property int storageStartPolls: 0
     property bool ignoreStandardPaths: false
@@ -180,9 +222,11 @@ Item {
     property int catalogFailures: 0
     property int catalogGen: 0
     property int catalogChunkGen: 0
+    property int catalogShareGen: 0
     property int catalogChunkTimeoutMs: 30000
     property int catalogTimeoutMs: 30000
     property int shareGen: 0
+    property int sharePublishGen: 0
     property string shareStage: ""
     property int shareTimeoutMs: 60000
 
@@ -212,6 +256,7 @@ Item {
         property string readingPositions: ""
         property string overrides: ""
         property string withdrawn: ""
+        property string kept: ""
         // Test runs set this to a /parallel-shelf-test/... topic (Catalog.topicFor).
         property string topicOverride: ""
     }
@@ -219,6 +264,7 @@ Item {
     readonly property string catalogTopic: Catalog.topicFor(saved.topicOverride)
     readonly property alias savedOverrides: saved.overrides
     readonly property alias savedWithdrawn: saved.withdrawn
+    readonly property alias savedKept: saved.kept
 
     function savedTextFontSize() {
         return Catalog.clampFontSize(saved.textFontSize)
@@ -232,8 +278,8 @@ Item {
         return Catalog.positionFor(saved.readingPositions, cid)
     }
 
-    function saveReadingPosition(cid, chapter, block) {
-        saved.readingPositions = Catalog.savePosition(saved.readingPositions, cid, chapter, block)
+    function saveReadingPosition(cid, chapter, block, part, screen, width) {
+        saved.readingPositions = Catalog.savePosition(saved.readingPositions, cid, chapter, block, undefined, part, screen, width)
     }
 
     function forgetReadingPosition(cid) {
@@ -287,6 +333,13 @@ Item {
         saved.withdrawn = Catalog.addWithdrawn(saved.withdrawn, cid)
     }
 
+    function forgetWithdrawn(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return
+        if (isWithdrawnCid(cid))
+            saved.withdrawn = Catalog.removeWithdrawn(saved.withdrawn, cid)
+    }
+
     onHostChanged: if (lib.host && !lib.bridge) lib.findBridge()
 
     Timer { id: bridgeSearch; interval: 100; running: true; repeat: true; onTriggered: lib.findBridge() }
@@ -295,19 +348,28 @@ Item {
     Timer { id: deliveryRetry; interval: 1500; onTriggered: lib.startDelivery() }
     Timer { id: deliveryProbe; interval: 1500; repeat: true; onTriggered: lib.probeDelivery() }
     Timer { id: historyFallback; interval: lib.historyFallbackMs; repeat: false; onTriggered: lib.onHistoryFallback() }
+    Timer { id: announceRetry; repeat: false; onTriggered: lib.retryAnnounce() }
+    Timer {
+        id: periodicAnnounce
+        interval: Math.max(100, lib.periodicAnnounceMs)
+        repeat: true
+        running: lib.deliveryState === "running" && lib.hasOwnWorks
+        onTriggered: lib.reannounceOwn()
+    }
     Timer { id: catalogChunkWatch; interval: lib.catalogChunkTimeoutMs; repeat: false; onTriggered: lib.catalogChunkTimedOut() }
     Timer { id: catalogWatch; interval: lib.catalogTimeoutMs; repeat: false; onTriggered: lib.catalogStepTimedOut() }
     Timer { id: shareWatch; interval: lib.shareTimeoutMs; repeat: false; onTriggered: lib.shareTimedOut() }
     Timer { id: sharePullWatch; interval: 15000; repeat: false; onTriggered: lib.sharePullTimedOut() }
     Timer { id: stopRemoveWatch; interval: Math.max(50, lib.stopRemoveTimeoutMs); repeat: false; onTriggered: lib.onStopRemoveTimeout() }
-    Timer { id: jobWatch; interval: 60000; onTriggered: lib.jobTimedOut() }
-    Timer { id: jobPoll; interval: 400; repeat: true; onTriggered: lib.pollJob() }
+    Timer { id: jobWatch; interval: Math.max(50, lib.fetchStallMs); onTriggered: lib.jobTimedOut() }
+    Timer { id: jobPoll; interval: Math.max(20, lib.fetchPollIntervalMs); repeat: true; onTriggered: lib.pollJob() }
     Timer { id: jobGrace; interval: 800; onTriggered: lib.jobStreamClosed() }
     Timer { id: bgRetry; interval: 20000; repeat: true; onTriggered: lib.runBgRetry() }
-    Timer { id: republish; onTriggered: if (lib.works.length > lib.largestCatalog) lib.publishCatalog() }
+    Timer { id: republish; onTriggered: if (!lib.sharing && !lib.stoppingShare && lib.works.length > lib.largestCatalog) lib.publishCatalog() }
     Timer { id: saveShelf; interval: 500; onTriggered: lib.persistShelf() }
     Timer { id: openWatch; interval: 1800; onTriggered: lib.openTimedOut() }
     Timer { id: chainFallbackWatch; interval: Math.max(50, lib.chainFallbackMs); repeat: false; onTriggered: lib.onChainFallbackTimeout() }
+    Timer { id: incomingPoll; interval: Math.max(50, lib.incomingPollMs); repeat: true; running: (lib.viewVisible || lib.visible) && !lib.addFormOpen && lib.bridge !== null; onTriggered: lib.pollIncoming() }
 
     function log(line) {
         console.log("parallel-shelf: " + line)
@@ -388,6 +450,8 @@ Item {
                 || s.indexOf("parallel_shelf_core.writeBase64Piece") === 0
                 || s.indexOf("parallel_shelf_core.sha256File") === 0
                 || s.indexOf("parallel_shelf_core.commitVerifiedFile") === 0
+                || s.indexOf("parallel_shelf_core.takeIncoming") === 0
+                || s.indexOf("parallel_shelf_core.queueIncoming") === 0
                 || s.indexOf("names.") === 0
                 || s.indexOf("lns_browser_core.") === 0)
             return
@@ -398,7 +462,7 @@ Item {
         var s = String(why || "")
         if (!s)
             return Catalog.OFFLINE_BOOK
-        if (s === Catalog.OFFLINE_BOOK || s === Catalog.CHOOSE_AGAIN)
+        if (s === Catalog.OFFLINE_BOOK || s === Catalog.STALLED_BOOK || s === Catalog.CHOOSE_AGAIN)
             return s
         var low = s.toLowerCase()
         if (s.indexOf("no writable dest") >= 0 || s.indexOf("fetchDest") >= 0
@@ -441,7 +505,8 @@ Item {
                     done({ ok: true, value: r.value, error: "" })
                     return
                 }
-                if (labeled.indexOf("No hold") >= 0 || labeled.indexOf("No source") >= 0) {
+                if (labeled.indexOf("No hold") >= 0 || labeled.indexOf("No source") >= 0
+                        || labeled.indexOf("No local copy") >= 0) {
                     done(r)
                     return
                 }
@@ -483,6 +548,7 @@ Item {
             giveUp.start()
             startStorage()
             startDelivery()
+            if (lib.viewVisible || lib.visible) pollIncoming()
             return
         }
         if (++bridgeTries > 30) {
@@ -729,6 +795,8 @@ Item {
         var mine = onlyMine(works)
         var i
         for (i = 0; i < mine.length; i++) add(mine[i].cid)
+        var keptList = readKeptList()
+        for (i = 0; i < keptList.length; i++) add(keptList[i].cid)
         var dl = readDownloaded()
         for (i = 0; i < dl.length; i++) add(dl[i])
         if (saved.catalog) add(saved.catalog)
@@ -785,7 +853,97 @@ Item {
         saved.shelf = ""
         saved.locals = ""
         saved.holds = ""
+        saved.kept = ""
         saved.epoch = shelfEpoch
+        announceRetry.stop()
+        lastAnnounceCid = ""
+        lastAnnounceHash = ""
+        announceBackoffStep = 0
+        announcePending = false
+    }
+
+    function readKeptList() {
+        return Catalog.readKept(saved.kept)
+    }
+
+    function isKept(work) {
+        if (!work || !work.cid) return false
+        if (isMine(work)) return false
+        return Catalog.isKeptCid(saved.kept, work.cid)
+    }
+
+    function keepWork(work, localPath, rawBytes) {
+        if (!work || !work.cid || isMine(work)) return
+        var cid = Catalog.cleanText(work.cid, 200)
+        if (!cid || isWithdrawnCid(cid)) return
+        var resolvedPath = Catalog.safeSource(localPath)
+        saved.kept = Catalog.addKept(saved.kept, work)
+        rememberDownloaded(cid)
+        if (resolvedPath) {
+            rememberHold(cid, resolvedPath)
+            if (files && typeof files.bindHold === "function") {
+                files.bindHold(cid, resolvedPath, function (ok, stored) {
+                    if (ok && stored) rememberHold(cid, stored)
+                })
+            }
+            if (files && typeof files.rememberSource === "function"
+                    && (Catalog.extensionOf(work.filename) === "pdf" || Catalog.isEpub(work.filename))) {
+                files.rememberSource(cid, resolvedPath, function () {})
+            }
+        } else if (rawBytes && rawBytes.length && !Catalog.isPageStub(rawBytes)
+                && files && typeof files.persistHold === "function") {
+            files.persistHold(cid, rawBytes, function (ok, holdPath) {
+                if (ok && holdPath) rememberHold(cid, holdPath)
+            })
+        }
+        keptRev++
+    }
+
+    function removeKept(work, done) {
+        var cid = work ? Catalog.cleanText(work.cid, 200) : ""
+        if (!work || !cid || !isKept(work)) {
+            if (typeof done === "function") done(false)
+            return
+        }
+        var shownWork = displayWork(work) || work
+        var title = shownWork && shownWork.title ? String(shownWork.title) : ""
+        var oldHold = cardHold(work)
+        var oldDest = destPath(work)
+
+        dropCachedBytes(cid)
+        var k
+        var nextFiles = {}
+        for (k in lastShareFile) if (String(k) !== cid) nextFiles[k] = lastShareFile[k]
+        lastShareFile = nextFiles
+        var nextByCid = {}
+        for (k in byCid) if (String(k) !== cid) nextByCid[k] = byCid[k]
+        byCid = nextByCid
+        var nextDest = {}
+        var workDestKey = destKey(work)
+        for (k in destById) {
+            if (String(k) !== cid && String(k) !== workDestKey)
+                nextDest[k] = destById[k]
+        }
+        destById = nextDest
+        clearRetryWork(cid)
+        forgetHoldSetting(cid)
+        forgetDownloaded(cid)
+        if (files && typeof files.forgetSize === "function") {
+            if (oldHold) files.forgetSize(oldHold)
+            if (oldDest) files.forgetSize(oldDest)
+        }
+        saved.kept = Catalog.removeKept(saved.kept, cid)
+        keptRev++
+
+        function finish() {
+            keptRemoved(cid, title)
+            if (typeof done === "function") done(true)
+        }
+        if (files && typeof files.forgetHold === "function") {
+            files.forgetHold(cid, function () { finish() })
+            return
+        }
+        finish()
     }
 
     function readLocals() {
@@ -918,13 +1076,17 @@ Item {
     }
 
     function stampLocals(list) {
+        var locals = readLocals()
         var i
         for (i = 0; i < (list || []).length; i++) {
             var w = list[i]
             if (!w || !w.cid) continue
-            if (shelfOwned[w.cid] || w.mine) {
+            var cid = Catalog.cleanText(w.cid, 200)
+            if (!cid) continue
+            if (shelfOwned[cid] || w.mine || Catalog.safeSource(locals[cid])) {
                 w.mine = true
-                ownCid(w.cid)
+                if (w.kept) delete w.kept
+                if (!shelfOwned[cid]) ownCid(cid)
             }
         }
         return list
@@ -950,6 +1112,7 @@ Item {
 
     function restoreShelf() {
         forgetOldShelf()
+        var keptList = Catalog.filterWithdrawn(readKeptList(), saved.withdrawn)
         if (works.length) {
             var owned = 0
             var i
@@ -958,11 +1121,19 @@ Item {
             }
             if (!owned && saved.shelf)
                 restoreMine()
+            if (keptList.length) {
+                var merged = Catalog.filterWithdrawn(Catalog.merge(works, keptList), saved.withdrawn)
+                if (merged.length !== works.length)
+                    works = stampLocals(merged)
+            }
             return
         }
         var listed = Catalog.filterWithdrawn(onlyMine(Catalog.readCatalog(saved.shelf, true) || []), saved.withdrawn)
-        if (listed.length) {
-            works = stampLocals(listed)
+        var combined = keptList.length
+            ? Catalog.filterWithdrawn(Catalog.merge(listed, keptList), saved.withdrawn)
+            : listed
+        if (combined.length) {
+            works = stampLocals(combined)
             persistShelf()
         }
     }
@@ -970,10 +1141,11 @@ Item {
     function destPdfReady(n) {
         n = Number(n) || 0
         if (n < 1000) return false
-        if (!job || job.kind !== "file" || !job.path) return false
-        if (!(job.work && Catalog.extensionOf(job.work.filename) === "pdf"))
+        if (!job || (job.kind !== "file" && !job.wantOpen) || !job.path) return false
+        var w = job.openWork || job.work
+        if (!(w && Catalog.extensionOf(w.filename) === "pdf"))
             return false
-        var want = jobWant || (job.work.size > 0 ? job.work.size : 0)
+        var want = jobWant || (w.size > 0 ? w.size : 0)
         if (want > 0) return n >= want
         return n > 1000
     }
@@ -981,26 +1153,41 @@ Item {
     function destEpubReady(n) {
         n = Number(n) || 0
         if (n < 22) return false
-        if (!job || job.kind !== "file" || !job.path) return false
-        if (!(job.work && Catalog.isEpub(job.work.filename)))
+        if (!job || (job.kind !== "file" && !job.wantOpen) || !job.path) return false
+        var w = job.openWork || job.work
+        if (!(w && Catalog.isEpub(w.filename)))
             return false
-        var want = jobWant || (job.work.size > 0 ? job.work.size : 0)
+        var want = jobWant || (w.size > 0 ? w.size : 0)
         if (want > 0) return n >= want
         return n >= 22
     }
 
     function fetchedEnough() {
-        if (destPdfReady(jobSeen) || destEpubReady(jobSeen)) return true
+        if (destPdfReady(jobDiskBytes) || destEpubReady(jobDiskBytes)) return true
         if (!job || !jobBytes.length) return false
         if (job.kind === "catalog") return false
-        if (job.kind === "file" && job.work && Catalog.extensionOf(job.work.filename) === "pdf"
+        var w = job.openWork || job.work
+        if ((job.kind === "file" || job.wantOpen) && w && Catalog.extensionOf(w.filename) === "pdf"
                 && !Catalog.isPdf(jobBytes))
             return false
-        if (job.kind === "file" && job.work && Catalog.isEpub(job.work.filename)
+        if ((job.kind === "file" || job.wantOpen) && w && Catalog.isEpub(w.filename)
                 && !Catalog.isEpubBytes(jobBytes))
             return false
         if (!job.streamDone && jobWant > 0 && jobBytes.length < jobWant) return false
         return true
+    }
+
+    function liveSizeOf(path, done) {
+        if (typeof done !== "function") return
+        if (files && typeof files.liveFileSize === "function") {
+            files.liveFileSize(path, done)
+            return
+        }
+        if (files && typeof files.stat === "function") {
+            files.stat(path, done)
+            return
+        }
+        done(-1)
     }
 
     function onDownloadDone(p) {
@@ -1018,10 +1205,11 @@ Item {
                 return
             }
             job.streamDone = true
-            if (job.path && files && typeof files.probe === "function") {
+            if (job.path) {
                 var started = job
-                files.probe(started.path, function (n) {
+                liveSizeOf(started.path, function (n) {
                     if (job !== started) return
+                    if (n > jobDiskBytes) jobDiskBytes = n
                     finishJob(n > 0, n > 0 ? "" : Catalog.OFFLINE_BOOK)
                 })
                 return
@@ -1224,8 +1412,9 @@ Item {
             err = part(data, 2)
         } else {
             var p = Catalog.eventPayload(data)
+            if (!p && data && typeof data === "object") p = data
             if (p) {
-                hash = p.messageHash ? String(p.messageHash) : ""
+                hash = p.messageHash ? String(p.messageHash) : (p.hash ? String(p.hash) : "")
                 kind = p.kind ? String(p.kind) : ""
                 err = p.error ? String(p.error) : ""
             }
@@ -1235,6 +1424,12 @@ Item {
             + (err ? (" error=" + err) : "")
         lastDeliveryError = line
         log(line)
+        if (hash && lastAnnounceHash && hash === lastAnnounceHash
+                && (lastAnnounceCid || hasOwnWorks)) {
+            if (lastAnnounceCid) unannounced = lastAnnounceCid
+            announcePending = true
+            scheduleAnnounceRetry()
+        }
     }
 
     function onDeliveryStarted() {
@@ -1261,7 +1456,8 @@ Item {
             deliveryState = "running"
             storePeer = 0
             historyFallback.restart()
-            announce()
+            if (unannounced) announce(true)
+            else if (hasOwnWorks) reannounceOwn()
         })
     }
 
@@ -1361,13 +1557,92 @@ Item {
         }, 20000)
     }
 
-    function announce() {
-        if (!unannounced || deliveryState !== "running") return
-        var cid = unannounced
-        var payload = Catalog.catalogPointer(cid, works)
+    function extractMessageHash(value) {
+        if (value === null || value === undefined) return ""
+        var v = value
+        if (typeof v === "string") {
+            var unwrapped = Catalog.unwrapJson(v)
+            if (unwrapped !== null && unwrapped !== undefined) v = unwrapped
+        }
+        if (typeof v === "string")
+            return Catalog.cleanText(v, 200)
+        if (v && typeof v === "object") {
+            var h = v.messageHash || v.hash || v.id || ""
+            return Catalog.cleanText(h, 200)
+        }
+        return ""
+    }
+
+    function announcePriority() {
+        var ownMap = {}
+        var keptMap = {}
+        var list = works || []
+        var i
+        for (i = 0; i < list.length; i++) {
+            var w = list[i]
+            var cid = w && Catalog.cleanText(w.cid, 200)
+            if (!cid) continue
+            if (isMine(w)) ownMap[cid] = true
+            else if (isKept(w)) keptMap[cid] = true
+        }
+        return { ownCids: ownMap, keptCids: keptMap }
+    }
+
+    function scheduleAnnounceRetry() {
+        if (deliveryState !== "running") return
+        var steps = (announceBackoffMs && announceBackoffMs.length)
+            ? announceBackoffMs : [5000, 30000, 120000, 600000]
+        var idx = Math.min(Math.max(0, announceBackoffStep), steps.length - 1)
+        var delay = Math.max(10, Number(steps[idx]) || 5000)
+        announceBackoffStep = Math.min(announceBackoffStep + 1, steps.length - 1)
+        announceRetry.interval = delay
+        announceRetry.restart()
+    }
+
+    function retryAnnounce() {
+        if (deliveryState !== "running") return
+        if (!unannounced && lastAnnounceCid) unannounced = lastAnnounceCid
+        announcePending = true
+        announce(false)
+    }
+
+    function reannounceOwn() {
+        if (deliveryState !== "running" || !hasOwnWorks) return
+        if (!unannounced) {
+            var cid = lastAnnounceCid || Catalog.cleanText(saved.catalog, 200)
+            if (cid) unannounced = cid
+        }
+        announcePending = true
+        announce(true)
+    }
+
+    function announce(resetBackoff) {
+        if (deliveryState !== "running") return
+        var cid = unannounced || (announcePending ? (lastAnnounceCid || Catalog.cleanText(saved.catalog, 200)) : "")
+        if (!cid && !(announcePending && hasOwnWorks)) return
+        if (resetBackoff) {
+            announceBackoffStep = 0
+            announceRetry.stop()
+        }
+        var gen = ++announceGen
+        lastAnnounceCid = cid
+        var payload = Catalog.catalogPointer(cid, works, announcePriority())
         call("delivery_module", "send", [lib.catalogTopic, payload], function (sent) {
-            if (!sent.ok) log("announce: " + sent.error)
-            else if (unannounced === cid) unannounced = ""
+            if (gen !== announceGen) return
+            if (!sent.ok) {
+                log("announce: " + sent.error)
+                if (!unannounced && cid) unannounced = cid
+                announcePending = true
+                scheduleAnnounceRetry()
+                return
+            }
+            var hash = extractMessageHash(sent.value)
+            if (hash) {
+                lastAnnounceHash = hash
+                rememberSeenMessage(hash)
+            }
+            if (unannounced === cid) unannounced = ""
+            announcePending = false
         }, Math.max(200, Math.min(15000, lib.shareTimeoutMs)))
     }
 
@@ -1405,7 +1680,7 @@ Item {
             }
         }
         var before = works.length
-        works = Catalog.filterWithdrawn(Catalog.merge(works, listed), saved.withdrawn)
+        works = stampLocals(Catalog.filterWithdrawn(Catalog.merge(works, listed), saved.withdrawn))
         var names = []
         for (i = 0; i < listed.length; i++) {
             if (listed[i] && listed[i].title)
@@ -1429,11 +1704,19 @@ Item {
         return listed.length
     }
 
+    function isForbiddenWritePath(path) {
+        if (files && typeof files.isForbiddenWritePath === "function")
+            return files.isForbiddenWritePath(path)
+        var viewDir = Catalog.folderOf(Catalog.pathOf(Qt.resolvedUrl("Library.qml")))
+        return Catalog.isForbiddenWritePath(path, viewDir)
+    }
+
     function tryLocation(loc) {
         if (ignoreStandardPaths) return ""
         try {
             var root = Catalog.pathOf(StandardPaths.writableLocation(loc)).replace(/\/+$/, "")
-            if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root))
+            if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root)
+                    && !isForbiddenWritePath(root))
                 return root
         } catch (e) {
         }
@@ -1441,31 +1724,33 @@ Item {
     }
 
     function destRoot() {
-        if (ignoreStandardPaths) return ""
-        // Muster swarmWorkDir is instance persistence / AppData, not Cache.
-        var keys = []
-        try { keys.push(StandardPaths.AppDataLocation) } catch (e) {}
-        try { keys.push(StandardPaths.AppLocalDataLocation) } catch (e) {}
-        try { keys.push(StandardPaths.GenericDataLocation) } catch (e) {}
-        try { keys.push(StandardPaths.CacheLocation) } catch (e) {}
-        try { keys.push(StandardPaths.GenericCacheLocation) } catch (e) {}
-        try { keys.push(StandardPaths.TempLocation) } catch (e) {}
-        try { keys.push(StandardPaths.DocumentsLocation) } catch (e) {}
-        try { keys.push(StandardPaths.DesktopLocation) } catch (e) {}
-        try { keys.push(StandardPaths.HomeLocation) } catch (e) {}
-        var i, root
-        for (i = 0; i < keys.length; i++) {
-            root = tryLocation(keys[i])
-            if (root) return root
+        // When StandardPaths gives nothing, use core's module_data folder
+        // (via files.holdRoot() / coreDataDir), never anything derived from
+        // the QML file's location (Catalog.installRootFromQml is not used as
+        // a writable fallback).
+        if (!ignoreStandardPaths) {
+            // Muster swarmWorkDir is instance persistence / AppData, not Cache.
+            var keys = []
+            try { keys.push(StandardPaths.AppDataLocation) } catch (e) {}
+            try { keys.push(StandardPaths.AppLocalDataLocation) } catch (e) {}
+            try { keys.push(StandardPaths.GenericDataLocation) } catch (e) {}
+            try { keys.push(StandardPaths.CacheLocation) } catch (e) {}
+            try { keys.push(StandardPaths.GenericCacheLocation) } catch (e) {}
+            try { keys.push(StandardPaths.TempLocation) } catch (e) {}
+            try { keys.push(StandardPaths.DocumentsLocation) } catch (e) {}
+            try { keys.push(StandardPaths.DesktopLocation) } catch (e) {}
+            try { keys.push(StandardPaths.HomeLocation) } catch (e) {}
+            var i, root
+            for (i = 0; i < keys.length; i++) {
+                root = tryLocation(keys[i])
+                if (root) return root
+            }
         }
-        // View sandbox often has empty StandardPaths. Derive THIS
-        // install's AppData from the live QML file, never a hardcoded home.
-        root = Catalog.installRootFromQml(Qt.resolvedUrl("Library.qml"))
-        if (root) return root
         if (files && typeof files.holdRoot === "function") {
-            root = files.holdRoot() || ""
-            if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root))
-                return root
+            var held = files.holdRoot() || ""
+            if (held && held.charAt(0) === "/" && !Catalog.isGlobalTmp(held)
+                    && !isForbiddenWritePath(held))
+                return held
         }
         return ""
     }
@@ -1505,7 +1790,8 @@ Item {
             }
         }
         root = root.replace(/\/+$/, "")
-        if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root)) {
+        if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root)
+                && !isForbiddenWritePath(root)) {
             if (root.indexOf("/Downloads") >= 0) return root
             return root + "/Downloads"
         }
@@ -1517,9 +1803,14 @@ Item {
             }
         }
         root = root.replace(/\/+$/, "")
-        if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root))
+        if (root && root.charAt(0) === "/" && !Catalog.isGlobalTmp(root)
+                && !isForbiddenWritePath(root + "/Downloads"))
             return root + "/Downloads"
-        if (homeDir) return String(homeDir).replace(/\/+$/, "") + "/Downloads"
+        if (homeDir) {
+            var hd = String(homeDir).replace(/\/+$/, "") + "/Downloads"
+            if (!isForbiddenWritePath(hd))
+                return hd
+        }
         return ""
     }
 
@@ -1696,6 +1987,10 @@ Item {
             if (source) view.source = source
             if (hold) view.holdPath = hold
             view.mine = true
+        } else if (isKept(view)) {
+            var keptHold = cardHold(view)
+            if (keptHold) view.holdPath = keptHold
+            view.kept = true
         }
         return view
     }
@@ -1903,7 +2198,8 @@ Item {
             var ext = Catalog.extensionOf(work && work.filename) || "pdf"
             files.fetchDest(id, ext, function (dest) {
                 log("destFor cid=" + (work && work.cid) + " dest=" + dest)
-                if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)) {
+                if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)
+                        && !isForbiddenWritePath(dest)) {
                     rememberDest(work, dest)
                     done(dest)
                     return
@@ -1915,8 +2211,7 @@ Item {
         var root = destRoot()
         var fallback = Catalog.destPath(work, root)
         log("destFor cid=" + (work && work.cid) + " dest=" + fallback)
-        if (files && files.sandboxMode && typeof files.isInInstallDir === "function"
-                && files.isInInstallDir(fallback)) {
+        if (isForbiddenWritePath(fallback)) {
             done("")
             return
         }
@@ -1925,6 +2220,49 @@ Item {
             done(fallback)
         else
             done("")
+    }
+
+    function findInFlightJob(cid) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid) return null
+        if (job && job.kind !== "catalog" && job.cid === cid)
+            return job
+        var i
+        for (i = 0; i < queue.length; i++) {
+            if (queue[i] && queue[i].kind !== "catalog" && queue[i].cid === cid)
+                return queue[i]
+        }
+        return null
+    }
+
+    function joinOpenJob(existing, work) {
+        if (!existing || !work) return
+        existing.wantOpen = true
+        existing.openWork = work
+        if (!existing.work) existing.work = work
+        openingWork = work
+        holdLoading = false
+        openWatch.stop()
+        fetchProgress = Math.max(fetchProgress, existing.progress || 0)
+        log("fetch join in-flight cid=" + existing.cid)
+    }
+
+    function joinSaveJob(existing, work, dest) {
+        if (!existing || !work || !dest) return
+        existing.wantSave = true
+        if (!existing.saveWaiters) existing.saveWaiters = []
+        var i
+        var seen = false
+        for (i = 0; i < existing.saveWaiters.length; i++) {
+            if (existing.saveWaiters[i].dest === dest) {
+                seen = true
+                break
+            }
+        }
+        if (!seen)
+            existing.saveWaiters.push({ work: work, dest: dest })
+        saveProgress = Math.max(saveProgress, existing.progress || fetchProgress || 0)
+        log("save join in-flight cid=" + existing.cid)
     }
 
     function dropJob() {
@@ -1950,6 +2288,8 @@ Item {
         jobBytes = ""
         jobWant = 0
         jobSeen = 0
+        jobDiskBytes = 0
+        jobPollInFlight = false
         jobProgressBytes = 0
     }
 
@@ -1958,19 +2298,64 @@ Item {
             fetchFromChain(work, "open", "")
             return
         }
+        var cid = work ? Catalog.cleanText(work.cid, 200) : ""
+        if (cid) {
+            var existing = findInFlightJob(cid)
+            if (existing) {
+                joinOpenJob(existing, work)
+                return
+            }
+            var pending = activeDestFetches[cid]
+            if (pending) {
+                pending.work = work
+                pending.wantOpen = true
+                openingWork = work
+                holdLoading = false
+                openWatch.stop()
+                return
+            }
+            activeDestFetches[cid] = { work: work, wantOpen: true, saveWaiters: [] }
+        }
         destFor(work, function (dest) {
-            if (!openingWork || openingWork.cid !== work.cid) return
+            var entry = cid ? activeDestFetches[cid] : null
+            if (cid && activeDestFetches[cid] === entry)
+                delete activeDestFetches[cid]
+            var targetWork = (entry && entry.work) ? entry.work : work
+            var waiters = (entry && entry.saveWaiters) ? entry.saveWaiters : []
+            var stillOpening = !!(openingWork && targetWork && openingWork.cid === targetWork.cid)
+            if (!stillOpening && !waiters.length) return
+            var nowRunning = cid ? findInFlightJob(cid) : null
+            if (nowRunning) {
+                if (stillOpening) joinOpenJob(nowRunning, targetWork)
+                var wi
+                for (wi = 0; wi < waiters.length; wi++)
+                    joinSaveJob(nowRunning, waiters[wi].work, waiters[wi].dest)
+                return
+            }
             if (dest && dest.charAt(0) === "/" && !Catalog.isGlobalTmp(dest)) {
-                log("open dest cid=" + work.cid + " path=" + dest)
-                fetchFromStorage(work, dest)
+                log("open dest cid=" + targetWork.cid + " path=" + dest)
+                if (stillOpening) {
+                    fetchFromStorage(targetWork, dest, waiters)
+                } else if (waiters.length) {
+                    saveAfter = { work: waiters[0].work, dest: waiters[0].dest, stage: dest }
+                    queueSaveFetch(waiters[0].work, dest, waiters)
+                }
                 return
             }
-            if (Catalog.validChainCid(work.chain)) {
-                fetchFromChain(work, "open", "")
+            if (waiters.length) {
+                saveBusy = false
+                saveProgress = 0
+                var si
+                for (si = 0; si < waiters.length; si++)
+                    saveFailed(waiters[si].work, "Could not write the file.")
+            }
+            if (!stillOpening) return
+            if (Catalog.validChainCid(targetWork.chain)) {
+                fetchFromChain(targetWork, "open", "")
                 return
             }
-            if (!isMine(work)) scheduleRetryWork(work)
-            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
+            if (!isMine(targetWork)) scheduleRetryWork(targetWork)
+            fetchFailed(targetWork, isMine(targetWork) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
         })
     }
 
@@ -1979,15 +2364,31 @@ Item {
         lastFetchFrom = ""
         chainReadGen++
         chainFallbackWatch.stop()
+        if (!work || !work.cid) {
+            holdLoading = false
+            openingWork = work
+            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
+            return
+        }
+        var inflight = findInFlightJob(work.cid)
+        if (inflight) {
+            joinOpenJob(inflight, work)
+            return
+        }
+        var pendingDest = activeDestFetches[Catalog.cleanText(work.cid, 200)]
+        if (pendingDest) {
+            pendingDest.work = work
+            pendingDest.wantOpen = true
+            openingWork = work
+            holdLoading = false
+            openWatch.stop()
+            return
+        }
         holdLoading = true
         openingWork = work
         openWatch.restart()
         fetchProgress = 0
-        if (!work || !work.cid) {
-            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
-            return
-        }
-        var cached = isMine(work) ? viewBytes(work) : ""
+        var cached = (isMine(work) || isKept(work)) ? viewBytes(work) : ""
         if (cached) {
             lastFetchFrom = "lastShare"
             fetchProgress = 1
@@ -2053,7 +2454,7 @@ Item {
         }
 
         function askCoreHold() {
-            var canCheckHold = isMine(work) || !!(work && Catalog.validChainCid(work.chain))
+            var canCheckHold = isMine(work) || isKept(work) || !!(work && Catalog.validChainCid(work.chain))
             if (triedCoreHold || !canCheckHold || !files || typeof files.caller !== "function") {
                 askCoreSource()
                 return
@@ -2113,7 +2514,22 @@ Item {
                 }
                 if (n > 1000)
                     beginDisk(path, origin)
-                else {
+                else if (n > 0 && Catalog.extensionOf(work.filename) === "pdf"
+                        && typeof files.readAll === "function") {
+                    files.readAll(path, 0, function (p) {
+                        if (p > fetchProgress && p < 1) fetchProgress = p
+                    }, function (bytes) {
+                        if (!openingWork || openingWork.cid !== work.cid) return
+                        if (bytes && Catalog.isPdf(bytes)) {
+                            lastFetchFrom = origin || "hold"
+                            dropJob()
+                            openFromHold(work, bytes)
+                            next()
+                            return
+                        }
+                        onMiss()
+                    })
+                } else {
                     log("open miss local cid=" + work.cid + " path=" + path + " n=" + n)
                     onMiss()
                 }
@@ -2124,20 +2540,20 @@ Item {
         var disk = ""
         var diskOrigin = "hold"
         var hasChain = !!(work && Catalog.validChainCid(work.chain))
-        // Others never stream a catalog dest/source. Works with `chain` try
-        // the local hold first, then Logos Storage, then LEZ.
+        // Others never stream a catalog dest/source. Kept works and works with
+        // `chain` try the local hold first, then Logos Storage, then LEZ.
         if (isMine(work)) {
             disk = cardHold(filled) || ""
             if (!disk) {
                 disk = cardSource(filled) || ""
                 if (disk) diskOrigin = "source"
             }
-        } else if (hasChain) {
+        } else if (isKept(work) || hasChain) {
             disk = cardHold(filled) || ""
         }
         if (disk)
             considerPath(disk, askCoreHold, diskOrigin)
-        else if (isMine(work) || hasChain)
+        else if (isMine(work) || isKept(work) || hasChain)
             askCoreHold()
         else
             beginStorage()
@@ -2145,7 +2561,7 @@ Item {
 
     function openHoldOrFail(work) {
         var want = work && work.size > 0 ? work.size : 0
-        if (!isMine(work) || !files || typeof files.loadHold !== "function") {
+        if (!(isMine(work) || isKept(work)) || !files || typeof files.loadHold !== "function") {
             if (!isMine(work)) scheduleRetryWork(work)
             fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
             return
@@ -2158,7 +2574,7 @@ Item {
                 openFromHold(work, bytes)
                 return
             }
-            fetchFailed(work, Catalog.CHOOSE_AGAIN)
+            fetchFailed(work, isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
         }, function (p) {
             if (p > fetchProgress && p < 1) fetchProgress = p
         })
@@ -2404,6 +2820,8 @@ Item {
                         next()
                         return
                     }
+                    if (!isMine(work))
+                        keepWork(work, path, "")
                     finishOk()
                 })
             }
@@ -2436,6 +2854,18 @@ Item {
                     fail(isMine(work) ? Catalog.CHOOSE_AGAIN : Catalog.OFFLINE_BOOK)
                     return
                 }
+                var cid = Catalog.cleanText(work.cid, 200)
+                var existing = findInFlightJob(cid)
+                if (existing) {
+                    joinSaveJob(existing, work, dest)
+                    return
+                }
+                var pending = activeDestFetches[cid]
+                if (pending) {
+                    if (!pending.saveWaiters) pending.saveWaiters = []
+                    pending.saveWaiters.push({ work: work, dest: dest })
+                    return
+                }
                 if (storageState !== "running") {
                     if (Catalog.validChainCid(work.chain)) {
                         fetchFromChain(work, "save", dest)
@@ -2447,6 +2877,11 @@ Item {
                     return
                 }
                 destFor(work, function (stagePath) {
+                    var nowRunning = findInFlightJob(cid)
+                    if (nowRunning) {
+                        joinSaveJob(nowRunning, work, dest)
+                        return
+                    }
                     if (!stagePath || stagePath.charAt(0) !== "/" || Catalog.isGlobalTmp(stagePath)) {
                         fail("Could not write the file.")
                         return
@@ -2455,7 +2890,7 @@ Item {
                         try { files.ensureDir(stagePath, function () {}) } catch (e) {}
                     }
                     saveAfter = { work: work, dest: dest, stage: stagePath }
-                    queueSaveFetch(work, stagePath)
+                    queueSaveFetch(work, stagePath, [{ work: work, dest: dest }])
                 })
             }
             function fromDest() {
@@ -2484,7 +2919,12 @@ Item {
                     copyPath(Catalog.pathOf(r && r.value), fromDest)
                 })
             }
-            if ((isMine(work) || Catalog.validChainCid(work.chain))
+            var saveCid = work ? Catalog.cleanText(work.cid, 200) : ""
+            if (saveCid && (findInFlightJob(saveCid) || activeDestFetches[saveCid])) {
+                fromStorage()
+                return
+            }
+            if ((isMine(work) || isKept(work) || Catalog.validChainCid(work.chain))
                     && files && typeof files.caller === "function") {
                 files.caller("parallel_shelf_core", "readHold", [work.cid], function (r) {
                     copyPath(Catalog.pathOf(r && r.value), isMine(work) ? fromSource : fromDest)
@@ -2538,7 +2978,7 @@ Item {
         }
     }
 
-    function fetchFromStorage(work, dest) {
+    function fetchFromStorage(work, dest, saveWaiters) {
         if (!dest || dest.charAt(0) !== "/" || Catalog.isGlobalTmp(dest)) {
             openHoldOrFail(work)
             return
@@ -2551,21 +2991,21 @@ Item {
         if (files && typeof files.probe === "function") {
             files.probe(dest, function (n) {
                 if (!openingWork || openingWork.cid !== work.cid) return
-                // Others always downloadToUrl the CID. Mine opens a dest
-                // already cached on this machine when present.
-                if (isMine(work) && Catalog.isEpub(work.filename) && n >= 22) {
+                // Others always downloadToUrl the CID. Mine and kept works open a
+                // dest already cached on this machine when present.
+                if ((isMine(work) || isKept(work)) && Catalog.isEpub(work.filename) && n >= 22) {
                     log("open dest already cid=" + work.cid + " n=" + n)
                     openEpubFromDisk(work, dest, "downloadToUrl")
                     return
                 }
-                if (isMine(work) && n > 1000) {
+                if ((isMine(work) || isKept(work)) && n > 1000) {
                     log("open dest already cid=" + work.cid + " n=" + n)
                     openFromDest(work, dest)
                     return
                 }
                 if (!(n > 1000))
                     log("open dest missing cid=" + work.cid + " n=" + n)
-                queueMusterFetch(work, dest)
+                queueMusterFetch(work, dest, saveWaiters)
             })
             return
         }
@@ -2573,17 +3013,31 @@ Item {
             openFromDest(work, dest)
             return
         }
-        queueMusterFetch(work, dest)
+        queueMusterFetch(work, dest, saveWaiters)
     }
 
-    function queueMusterFetch(work, dest) {
+    function queueMusterFetch(work, dest, saveWaiters) {
         holdLoading = false
         openWatch.stop()
+        var existing = findInFlightJob(work.cid)
+        if (existing) {
+            joinOpenJob(existing, work)
+            var wi
+            for (wi = 0; wi < (saveWaiters || []).length; wi++)
+                joinSaveJob(existing, saveWaiters[wi].work, saveWaiters[wi].dest)
+            return
+        }
         var isText = Catalog.isText(work.filename)
+        var waiters = (saveWaiters || []).slice(0)
         var wanted = {
             cid: work.cid, kind: isText ? "text" : "file", work: work, path: dest,
             local: false,
-            limit: isText ? Catalog.TEXT_BYTES_MAX : Catalog.FILE_BYTES_MAX
+            limit: isText ? Catalog.TEXT_BYTES_MAX : Catalog.FILE_BYTES_MAX,
+            wantOpen: true,
+            openWork: work,
+            wantSave: waiters.length > 0,
+            saveWaiters: waiters,
+            progress: 0
         }
         queue = [wanted].concat(queue)
         if (storageState !== "running" && work && Catalog.validChainCid(work.chain)) {
@@ -2593,22 +3047,47 @@ Item {
         next()
     }
 
-    function queueSaveFetch(work, dest) {
+    function queueSaveFetch(work, dest, saveWaiters) {
+        var waiters = (saveWaiters && saveWaiters.length)
+            ? saveWaiters.slice(0)
+            : ((saveAfter && saveAfter.dest) ? [{ work: work, dest: saveAfter.dest }] : [])
+        var existing = findInFlightJob(work.cid)
+        if (existing) {
+            var wi
+            for (wi = 0; wi < waiters.length; wi++)
+                joinSaveJob(existing, waiters[wi].work, waiters[wi].dest)
+            return
+        }
         var wanted = {
             cid: work.cid, kind: "save", work: work, path: dest,
             local: false,
-            limit: Catalog.FILE_BYTES_MAX
+            limit: Catalog.FILE_BYTES_MAX,
+            wantOpen: false,
+            openWork: null,
+            wantSave: true,
+            saveWaiters: waiters,
+            progress: 0
         }
         queue = [wanted].concat(queue)
         next()
     }
 
     function queueFetch(work, path) {
+        var existing = findInFlightJob(work.cid)
+        if (existing) {
+            joinOpenJob(existing, work)
+            return
+        }
         var isText = Catalog.isText(work.filename)
         var wanted = {
             cid: work.cid, kind: isText ? "text" : "file", work: work, path: path,
             local: false,
-            limit: isText ? Catalog.TEXT_BYTES_MAX : Catalog.FILE_BYTES_MAX
+            limit: isText ? Catalog.TEXT_BYTES_MAX : Catalog.FILE_BYTES_MAX,
+            wantOpen: true,
+            openWork: work,
+            wantSave: false,
+            saveWaiters: [],
+            progress: 0
         }
         queue = [wanted].concat(queue)
         next()
@@ -2629,12 +3108,14 @@ Item {
             finishJob(true, "")
             return
         }
-        if (!started.path || !files || typeof files.stat !== "function") {
+        if (!started.path) {
             notYet()
             return
         }
-        files.stat(started.path, function (n) {
+        liveSizeOf(started.path, function (n) {
             if (job !== started) return
+            if (n > jobDiskBytes) jobDiskBytes = n
+            if (n > jobSeen) jobSeen = n
             var want = jobWant || (started.work && started.work.size > 0 ? started.work.size : 0)
             if (n > 0 && (started.streamDone || want <= 0 || n >= want)) {
                 if (destPdfReady(n) || destEpubReady(n)) {
@@ -2675,12 +3156,24 @@ Item {
         }
         var started = queue[0]
         queue = queue.slice(1)
+        if ((started.kind === "file" || started.kind === "text" || started.kind === "save")
+                && Catalog.isChainOnlyWork(started.work)) {
+            // The file lives on LEZ only (it was added from LEZ); Logos Storage has no copy.
+            var chainDest = (started.kind === "save" && saveAfter && saveAfter.dest) ? saveAfter.dest : ""
+            if (started.kind === "save") saveAfter = null
+            log("work is on LEZ only, fetch from LEZ cid=" + started.cid)
+            fetchFromChain(started.work, started.kind === "save" ? "save" : "open", chainDest)
+            return
+        }
         job = started
         jobBytes = ""
         jobWant = (started.work && started.work.size > 0) ? started.work.size : 0
         jobSeen = 0
+        jobDiskBytes = 0
+        jobPollInFlight = false
         jobProgressBytes = 0
-        fetchProgress = 0
+        if (started.wantOpen || started.kind === "file" || started.kind === "text")
+            fetchProgress = 0
         started.asked = false
         if (started.local === undefined)
             started.local = started.kind === "file" || started.kind === "text"
@@ -2694,8 +3187,12 @@ Item {
         } else {
             chainFallbackWatch.stop()
         }
-        if (started.path) jobPoll.start()
-        else jobPoll.stop()
+        if (started.path) {
+            jobPoll.interval = Math.max(20, lib.fetchPollIntervalMs)
+            jobPoll.restart()
+        } else {
+            jobPoll.stop()
+        }
         log("fetch " + started.kind + " cid=" + started.cid
             + (started.path ? (" path=" + started.path) : "")
             + (started.kind === "catalog" ? " downloadChunks" : " downloadToUrl"))
@@ -2703,11 +3200,9 @@ Item {
     }
 
     function fileJobTimeout(started) {
-        var base = 60000
-        var want = jobWant || (started.work && started.work.size > 0 ? started.work.size : 0)
-        if (want > 0)
-            return Math.min(600000, Math.max(base, Math.floor(want / 40000) * 1000))
-        return base
+        if (started && started.kind === "catalog")
+            return 60000
+        return Math.max(50, lib.fetchStallMs)
     }
 
     function startDownload(started) {
@@ -2775,7 +3270,7 @@ Item {
         }
         started.triedHold = true
         var work = started.work
-        if (!isMine(work) || !work || !files || typeof files.loadHold !== "function") {
+        if (!(isMine(work) || isKept(work)) || !work || !files || typeof files.loadHold !== "function") {
             finishJob(false, isMine(work) ? Catalog.CHOOSE_AGAIN : miss)
             return
         }
@@ -2789,7 +3284,7 @@ Item {
                 finishJob(true, "")
                 return
             }
-            finishJob(false, Catalog.CHOOSE_AGAIN)
+            finishJob(false, isMine(work) ? Catalog.CHOOSE_AGAIN : miss)
         }, function (p) {
             if (p > fetchProgress && p < 1) fetchProgress = p
         })
@@ -2797,6 +3292,7 @@ Item {
 
     function scheduleRetryWork(work) {
         if (!work || !work.cid) return
+        if (Catalog.isChainOnlyWork(work)) return
         var cid = Catalog.cleanText(work.cid, 200)
         if (!cid) return
         var keys = Object.keys(retryWorks)
@@ -2915,31 +3411,43 @@ Item {
     }
 
     function pollJob() {
-        if (!job || !job.path || !files || typeof files.stat !== "function") return
+        if (!job || !job.path || jobPollInFlight) return
         if (fetchedEnough()) {
             finishJob(true, "")
             return
         }
         var started = job
-        var want = jobWant
-        files.stat(started.path, function (n) {
+        jobPollInFlight = true
+        liveSizeOf(started.path, function (n) {
+            jobPollInFlight = false
             if (job !== started) return
-            if (n > jobSeen) {
-                jobSeen = n
+            n = Number(n) || 0
+            var want = jobWant || (started.work && started.work.size > 0 ? started.work.size : 0)
+            if (n > jobDiskBytes) {
+                jobDiskBytes = n
+                if (n > jobSeen) jobSeen = n
                 jobWatch.restart()
                 if (chainFallbackWatch.running) chainFallbackWatch.restart()
             }
             if (want > 0 && n > 0) {
                 var ratio = Math.min(1, n / want)
-                if (started.kind === "save") saveProgress = Math.max(saveProgress, ratio)
-                else if (started.kind === "add") chainFetchProgress = Math.max(chainFetchProgress, 0.15 + ratio * 0.75)
-                else fetchProgress = Math.max(fetchProgress, ratio)
+                started.progress = Math.max(started.progress || 0, ratio)
+                if (started.wantSave || started.kind === "save")
+                    saveProgress = Math.max(saveProgress, ratio)
+                if (started.kind === "add")
+                    chainFetchProgress = Math.max(chainFetchProgress, 0.15 + ratio * 0.75)
+                if (started.wantOpen || started.kind === "file" || started.kind === "text")
+                    fetchProgress = Math.max(fetchProgress, ratio)
+            }
+            if (want <= 0 && n > 0 && !started.pulled) {
+                pullPieces(started)
+                return
             }
             if (fetchedEnough()) {
                 finishJob(true, "")
                 return
             }
-            if (n > 0 && (want <= 0 || n >= want)) {
+            if (n > 0 && ((want > 0 && n >= want) || (want <= 0 && (started.streamDone || started.pulledDone)))) {
                 if (started.kind === "save" || started.kind === "add") {
                     finishJob(true, "")
                     return
@@ -2959,9 +3467,12 @@ Item {
             if (!fetchedEnough()) retryWithoutLocal(job)
             return
         }
-        jobWatch.restart()
-        if (chainFallbackWatch.running && (p.chunk || (Number(p.bytes) || 0) > 0))
-            chainFallbackWatch.restart()
+        var delta = Number(p.bytes) || 0
+        if (p.chunk || delta > 0) {
+            jobWatch.restart()
+            if (chainFallbackWatch.running)
+                chainFallbackWatch.restart()
+        }
         var size = 0
         if (p.chunk) {
             var piece = Catalog.b64decode(p.chunk)
@@ -2971,7 +3482,11 @@ Item {
             var dest = job.path ? job.path : ("memory:" + job.cid)
             if (files && typeof files.writePiece === "function" && piece.length)
                 files.writePiece(dest, at, piece, function () {})
-            if (jobWant > 0) fetchProgress = Math.min(1, size / jobWant)
+            if (jobWant > 0) {
+                var chunkPct = Math.min(1, size / jobWant)
+                job.progress = Math.max(job.progress || 0, chunkPct)
+                fetchProgress = Math.max(fetchProgress, chunkPct)
+            }
             if (size > jobSeen) jobSeen = size
             if (fetchedEnough()) {
                 finishJob(true, "")
@@ -2980,13 +3495,17 @@ Item {
         } else if (p.bytes || p.total) {
             size = p.total > 0 ? p.total : 0
             // storage_module_plugin.cpp:193-206 emits incremental delta bytes per event.
-            jobProgressBytes += (Number(p.bytes) || 0)
+            jobProgressBytes += delta
             if (size > 0 && jobProgressBytes > size) jobProgressBytes = size
             if (size > 0) {
                 var pct = Math.min(1, jobProgressBytes / size)
-                if (job.kind === "save") saveProgress = Math.max(saveProgress, pct)
-                else if (job.kind === "add") chainFetchProgress = Math.max(chainFetchProgress, 0.15 + pct * 0.75)
-                else fetchProgress = Math.max(fetchProgress, pct)
+                job.progress = Math.max(job.progress || 0, pct)
+                if (job.wantSave || job.kind === "save")
+                    saveProgress = Math.max(saveProgress, pct)
+                if (job.kind === "add")
+                    chainFetchProgress = Math.max(chainFetchProgress, 0.15 + pct * 0.75)
+                if (job.wantOpen || job.kind === "file" || job.kind === "text")
+                    fetchProgress = Math.max(fetchProgress, pct)
             }
             if (jobProgressBytes > jobSeen) jobSeen = jobProgressBytes
             if (p.total > jobWant) jobWant = p.total
@@ -3012,7 +3531,10 @@ Item {
                     size = found[i].size
             }
             if (size > 0) jobWant = size
+            started.pulledDone = true
             if (fetchedEnough()) finishJob(true, "")
+            else if (started.path && jobDiskBytes > 0 && (jobWant <= 0 || jobDiskBytes >= jobWant))
+                pollJob()
         })
     }
 
@@ -3032,10 +3554,36 @@ Item {
             finishJob(true, "")
             return
         }
-        if (started.path && files && typeof files.stat === "function") {
-            files.stat(started.path, function (n) {
+        var stallMsg = started.kind === "catalog"
+            ? (lastCallError || "The catalog could not be read.")
+            : Catalog.STALLED_BOOK
+        if (started.path) {
+            liveSizeOf(started.path, function (n) {
                 if (job !== started) return
-                if (n > 0 && (jobWant <= 0 || n >= jobWant)) {
+                n = Number(n) || 0
+                var want = jobWant || (started.work && started.work.size > 0 ? started.work.size : 0)
+                if (n > jobDiskBytes) {
+                    jobDiskBytes = n
+                    if (n > jobSeen) jobSeen = n
+                    if (n > 0 && want > 0 && n >= want) {
+                        if (started.kind === "save" || started.kind === "add") {
+                            finishJob(true, "")
+                            return
+                        }
+                        if (destPdfReady(n) || destEpubReady(n)) {
+                            finishJob(true, "")
+                            return
+                        }
+                        readDestIntoJob(started, n, function () {
+                            if (job !== started) return
+                            openHoldThenFinish(started, stallMsg)
+                        })
+                        return
+                    }
+                    jobWatch.restart()
+                    return
+                }
+                if (n > 0 && (want <= 0 || n >= want)) {
                     if (started.kind === "save" || started.kind === "add") {
                         finishJob(true, "")
                         return
@@ -3046,15 +3594,90 @@ Item {
                     }
                     readDestIntoJob(started, n, function () {
                         if (job !== started) return
-                        openHoldThenFinish(started, lastCallError || Catalog.OFFLINE_BOOK)
+                        openHoldThenFinish(started, stallMsg)
                     })
                     return
                 }
-                openHoldThenFinish(started, lastCallError || Catalog.OFFLINE_BOOK)
+                openHoldThenFinish(started, stallMsg)
             })
             return
         }
-        openHoldThenFinish(started, lastCallError || Catalog.OFFLINE_BOOK)
+        openHoldThenFinish(started, stallMsg)
+    }
+
+    function deliverJoinedSaves(done, ok, failWhy) {
+        var waiters = (done.saveWaiters || []).slice(0)
+        if (saveAfter && saveAfter.dest && done.work && saveAfter.work && saveAfter.work.id === done.work.id) {
+            var already = false
+            var j
+            for (j = 0; j < waiters.length; j++) {
+                if (waiters[j].dest === saveAfter.dest) { already = true; break }
+            }
+            if (!already)
+                waiters.push({ work: saveAfter.work, dest: saveAfter.dest })
+            saveAfter = null
+        }
+        if (!waiters.length) return false
+        if (!ok) {
+            saveBusy = false
+            saveProgress = 0
+            var fi
+            for (fi = 0; fi < waiters.length; fi++)
+                saveFailed(waiters[fi].work, failWhy)
+            return true
+        }
+        var remaining = waiters.length
+        function copyOne(w) {
+            if (w.dest && done.path && w.dest !== done.path
+                    && files && typeof files.copyFile === "function") {
+                files.copyFile(done.path, w.dest, function (copied) {
+                    remaining--
+                    if (remaining <= 0) saveBusy = false
+                    if (copied) {
+                        saveProgress = 1
+                        saveReady(w.work, w.dest)
+                    } else {
+                        saveProgress = 0
+                        saveFailed(w.work, "Could not write the file.")
+                    }
+                })
+                return
+            }
+            remaining--
+            if (remaining <= 0) saveBusy = false
+            saveProgress = 1
+            saveReady(w.work, w.dest || done.path)
+        }
+        var i
+        for (i = 0; i < waiters.length; i++)
+            copyOne(waiters[i])
+        return true
+    }
+
+    function openJoinedFromDisk(openWork, path) {
+        if (!openWork || !path) return
+        if (Catalog.isText(openWork.filename)) {
+            if (files && typeof files.readAll === "function") {
+                files.readAll(path, 0, function () {}, function (bytes) {
+                    if (bytes && bytes.length)
+                        textReady(openWork, Catalog.utf8decode(bytes))
+                    else
+                        fetchFailed(openWork, Catalog.OFFLINE_BOOK)
+                })
+            } else {
+                fetchFailed(openWork, Catalog.OFFLINE_BOOK)
+            }
+            return
+        }
+        if (Catalog.isEpub(openWork.filename)) {
+            openEpubFromDisk(openWork, path, "downloadToUrl")
+            return
+        }
+        if (Catalog.extensionOf(openWork.filename) === "pdf") {
+            openFromDest(openWork, path)
+            return
+        }
+        fileReady(openWork, path)
     }
 
     function finishJob(ok, why) {
@@ -3069,11 +3692,15 @@ Item {
         jobBytes = ""
         jobWant = 0
         jobSeen = 0
+        jobDiskBytes = 0
+        jobPollInFlight = false
         jobProgressBytes = 0
         jobWatch.stop()
         jobPoll.stop()
         jobGrace.stop()
         chainFallbackWatch.stop()
+
+        var openWork = done.openWork || done.work
 
         if (done.kind === "catalog") {
             var listed = ok ? Catalog.readCatalog(Catalog.utf8decode(bytes)) : null
@@ -3102,120 +3729,93 @@ Item {
             next()
             return
         } else if (done.kind === "save") {
-            var targetDest = (saveAfter && saveAfter.dest) ? saveAfter.dest : ""
-            saveAfter = null
+            var targetDest = (saveAfter && saveAfter.dest) ? saveAfter.dest
+                : ((done.saveWaiters && done.saveWaiters.length) ? done.saveWaiters[0].dest : "")
             if (ok) {
                 clearRetryWork(done.cid)
                 rememberDownloaded(done.cid)
-                if (targetDest && done.path && targetDest !== done.path
-                        && files && typeof files.copyFile === "function") {
-                    files.copyFile(done.path, targetDest, function (copied) {
-                        saveBusy = false
-                        if (copied) {
-                            saveProgress = 1
-                            saveReady(done.work, targetDest)
-                        } else {
-                            saveProgress = 0
-                            saveFailed(done.work, "Could not write the file.")
-                        }
-                        next()
-                    })
-                    return
-                }
-                saveBusy = false
-                saveProgress = 1
-                saveReady(done.work, targetDest || done.path)
+                if (done.work && !isMine(done.work))
+                    keepWork(done.work, done.path, bytes)
+                deliverJoinedSaves(done, true, "")
+                if (done.wantOpen && openWork && done.path)
+                    openJoinedFromDisk(openWork, done.path)
             } else if (done.work && Catalog.validChainCid(done.work.chain)) {
+                saveAfter = null
                 fetchFromChain(done.work, "save", targetDest)
                 return
             } else {
-                saveBusy = false
-                saveProgress = 0
                 if (done.work && !isMine(done.work))
                     scheduleRetryWork(done.work)
                 var errMsg = (done.work && isMine(done.work))
                     ? Catalog.CHOOSE_AGAIN
                     : (Catalog.alreadyInitialized(why) ? Catalog.OFFLINE_BOOK : (readerWhy(why) || Catalog.OFFLINE_BOOK))
-                saveFailed(done.work, errMsg)
+                deliverJoinedSaves(done, false, errMsg)
+                if (done.wantOpen && openWork)
+                    fetchFailed(openWork, errMsg)
             }
-        } else if (ok && !bytes.length && done.path && done.work && Catalog.extensionOf(done.work.filename) === "pdf") {
+        } else if (ok && !bytes.length && done.path && openWork && Catalog.extensionOf(openWork.filename) === "pdf") {
             clearRetryWork(done.cid)
             rememberDownloaded(done.cid)
-            openFromDest(done.work, done.path)
+            if (!isMine(openWork))
+                keepWork(openWork, done.path, "")
+            deliverJoinedSaves(done, true, "")
+            openFromDest(openWork, done.path)
             next()
             return
-        } else if (ok && done.path && done.work && Catalog.isEpub(done.work.filename)) {
+        } else if (ok && done.path && openWork && Catalog.isEpub(openWork.filename)) {
             clearRetryWork(done.cid)
             rememberDownloaded(done.cid)
-            openEpubFromDisk(done.work, done.path, "downloadToUrl")
+            if (!isMine(openWork))
+                keepWork(openWork, done.path, "")
+            deliverJoinedSaves(done, true, "")
+            openEpubFromDisk(openWork, done.path, "downloadToUrl")
             return
         } else if (!ok) {
-            if (done.work && Catalog.validChainCid(done.work.chain)) {
-                var savedTarget = (saveAfter && saveAfter.work && saveAfter.work.id === done.work.id)
+            if (openWork && Catalog.validChainCid(openWork.chain)) {
+                var savedTarget = (saveAfter && saveAfter.work && saveAfter.work.id === openWork.id)
                     ? saveAfter.dest : ""
                 if (savedTarget) saveAfter = null
-                fetchFromChain(done.work, savedTarget ? "save" : "open", savedTarget)
+                fetchFromChain(openWork, savedTarget ? "save" : "open", savedTarget)
                 return
             }
-            var failWhy = (done.work && isMine(done.work))
+            var failWhy = (openWork && isMine(openWork))
                 ? Catalog.CHOOSE_AGAIN
                 : (Catalog.alreadyInitialized(why) ? Catalog.OFFLINE_BOOK : (readerWhy(why) || Catalog.OFFLINE_BOOK))
-            if (done.work && !isMine(done.work))
-                scheduleRetryWork(done.work)
-            if (saveAfter && saveAfter.work && done.work && saveAfter.work.id === done.work.id) {
-                saveAfter = null
-                saveBusy = false
-                saveProgress = 0
-                saveFailed(done.work, failWhy)
-            } else {
-                fetchFailed(done.work, failWhy)
-            }
-        } else if (saveAfter && saveAfter.work && done.work && saveAfter.work.id === done.work.id) {
-            var dest = saveAfter.dest
-            saveAfter = null
-            if (!bytes.length || (Catalog.extensionOf(done.work.filename) === "pdf" && !Catalog.isPdf(bytes))) {
-                saveBusy = false
-                saveProgress = 0
-                if (done.work && !isMine(done.work)) scheduleRetryWork(done.work)
-                saveFailed(done.work, Catalog.OFFLINE_BOOK)
-            } else if (done.path && files && typeof files.copyFile === "function") {
-                clearRetryWork(done.cid)
-                rememberDownloaded(done.cid)
-                files.copyFile(done.path, dest, function (copied) {
-                    saveBusy = false
-                    saveProgress = copied ? 1 : 0
-                    if (copied) saveReady(done.work, dest)
-                    else saveFailed(done.work, "Could not write the file.")
-                    next()
-                })
-                return
-            } else {
-                saveBusy = false
-                saveProgress = 0
-                saveFailed(done.work, "Could not write the file.")
-            }
+            if (openWork && !isMine(openWork))
+                scheduleRetryWork(openWork)
+            var hadSaves = deliverJoinedSaves(done, false, failWhy)
+            if (done.wantOpen || !hadSaves)
+                fetchFailed(openWork, failWhy)
         } else if (done.kind === "text") {
             if (!bytes.length) {
-                if (done.work && !isMine(done.work)) scheduleRetryWork(done.work)
-                fetchFailed(done.work, Catalog.OFFLINE_BOOK)
+                if (openWork && !isMine(openWork)) scheduleRetryWork(openWork)
+                deliverJoinedSaves(done, false, Catalog.OFFLINE_BOOK)
+                fetchFailed(openWork, Catalog.OFFLINE_BOOK)
             } else {
                 clearRetryWork(done.cid)
                 rememberDownloaded(done.cid)
-                textReady(done.work, Catalog.utf8decode(bytes))
+                if (!isMine(openWork))
+                    keepWork(openWork, done.path, bytes)
+                deliverJoinedSaves(done, true, "")
+                textReady(openWork, Catalog.utf8decode(bytes))
             }
-        } else if (bytes.length && (Catalog.extensionOf(done.work && done.work.filename) !== "pdf"
+        } else if (bytes.length && (Catalog.extensionOf(openWork && openWork.filename) !== "pdf"
                 || Catalog.isPdf(bytes))) {
             clearRetryWork(done.cid)
             rememberDownloaded(done.cid)
-            if (isMine(done.work))
-                holdShared(done.work.cid, bytes)
+            if (!isMine(openWork))
+                keepWork(openWork, done.path, bytes)
+            deliverJoinedSaves(done, true, "")
+            if (isMine(openWork))
+                holdShared(openWork.cid, bytes)
             if (!lastFetchFrom)
                 lastFetchFrom = done.path ? "downloadToUrl" : "hold"
-            bytesReady(done.work, bytes)
-            if (done.path) fileReady(done.work, done.path)
+            bytesReady(openWork, bytes)
+            if (done.path) fileReady(openWork, done.path)
         } else {
-            if (done.work && !isMine(done.work)) scheduleRetryWork(done.work)
-            fetchFailed(done.work, Catalog.OFFLINE_BOOK)
+            if (openWork && !isMine(openWork)) scheduleRetryWork(openWork)
+            deliverJoinedSaves(done, false, Catalog.OFFLINE_BOOK)
+            fetchFailed(openWork, Catalog.OFFLINE_BOOK)
         }
         next()
     }
@@ -3252,7 +3852,7 @@ Item {
     }
 
     function shelfSettled() {
-        if (works.length > largestCatalog && !catalogBusy && !republish.running && catalogFailures < 5) {
+        if (!sharing && !stoppingShare && works.length > largestCatalog && !catalogBusy && !republish.running && catalogFailures < 5) {
             republish.interval = 2000 + Math.floor(Math.random() * 4000)
             republish.start()
         }
@@ -3287,8 +3887,72 @@ Item {
         }
     }
 
+    // Gets a LEZ file into a new file in our staging folder. With LNS Browser core 0.4.10+
+    // (fetch_cid_to_dir) the browser core writes the verified file there itself, so the bytes
+    // never cross IPC (a 26.6 MB PDF took about a minute as base64). Older cores: fetch_cid_blob
+    // and writeBase64All. done(error, tempPath, size, sha256, filename, contentType, source);
+    // the caller's commitVerifiedFile checks the SHA-256 and gives the file its final name.
+    function lezToTempFile(cid, done) {
+        if (!files || typeof files.stageDest !== "function"
+                || typeof files.writeBase64All !== "function"
+                || typeof files.commitVerifiedFile !== "function"
+                || typeof files.caller !== "function") {
+            done("Could not save the file from LEZ.")
+            return
+        }
+        files.stageDest("lez-fetch.pdf", function (stagedPath) {
+            var slash = stagedPath ? stagedPath.lastIndexOf("/") : -1
+            if (slash <= 0) {
+                done("Could not prepare a staging file.")
+                return
+            }
+            var dir = stagedPath.substring(0, slash)
+            call("lns_browser_core", "fetch_cid_to_dir",
+                 [cid, "", String(Catalog.FILE_BYTES_MAX), "", dir], function (r) {
+                var f = Catalog.readCidFile(r)
+                if (f.ok) {
+                    if (f.path.indexOf(dir + "/") !== 0 || f.size > Catalog.FILE_BYTES_MAX) {
+                        done("Could not save the file from LEZ.")
+                        return
+                    }
+                    files.remember(f.path, f.size)
+                    done("", f.path, f.size, f.sha256, f.filename, f.contentType, f.source)
+                    return
+                }
+                if (f.final) {
+                    done(f.error)
+                    return
+                }
+                log("fetch_cid_to_dir: " + f.error + " (using fetch_cid_blob)")
+                call("lns_browser_core", "fetch_cid_blob",
+                     [cid, "", String(Catalog.FILE_BYTES_MAX), ""], function (r2) {
+                    var blob = Catalog.readCidBlob(r2)
+                    if (!blob.ok) {
+                        done(blob.error)
+                        return
+                    }
+                    if (!Catalog.isSha256Hex(blob.sha256)) {
+                        done("The copy on LEZ did not include a valid SHA-256 checksum.")
+                        return
+                    }
+                    files.writeBase64All(stagedPath, blob.base64, function (wrote, byteLen) {
+                        if (!wrote || !(byteLen > 0)) {
+                            done("Could not decode the file from LEZ.")
+                            return
+                        }
+                        if (byteLen > Catalog.FILE_BYTES_MAX) {
+                            done("It is larger than Parallel Shelf will open.")
+                            return
+                        }
+                        done("", stagedPath, byteLen, blob.sha256, blob.filename, blob.contentType, blob.source)
+                    })
+                }, 120000)
+            }, 120000)
+        })
+    }
+
     function fetchFromChain(work, mode, saveDest) {
-        var chainCid = work ? Catalog.validChainCid(work.chain) : ""
+        var chainCid = work ? (Catalog.validChainCid(work.chain) || Catalog.validChainCid(work.cid)) : ""
         if (!work || !chainCid) {
             if (mode === "save") {
                 saveBusy = false
@@ -3332,118 +3996,88 @@ Item {
         }
 
         log("fetch from LEZ cid=" + work.cid + " chain=" + chainCid + " mode=" + mode)
-        call("lns_browser_core", "fetch_cid_blob",
-             [chainCid, "", String(Catalog.FILE_BYTES_MAX), ""], function (r) {
+        lezToTempFile(chainCid, function (lezErr, tempPath, byteLen, lezSha) {
             if (stale()) return
-            var blob = Catalog.readCidBlob(r)
-            if (!blob.ok) {
-                failChain(blob.error)
+            if (lezErr) {
+                failChain(Catalog.readerChainError(lezErr))
                 return
             }
-            if (!Catalog.isSha256Hex(blob.sha256)) {
-                failChain("The copy on LEZ did not include a valid SHA-256 checksum.")
-                return
-            }
-            if (!files || typeof files.stageDest !== "function"
-                    || typeof files.writeBase64All !== "function"
-                    || typeof files.commitVerifiedFile !== "function"
-                    || typeof files.caller !== "function") {
-                failChain("Could not save the file from LEZ.")
-                return
-            }
-            var stageName = Catalog.destFileName(work)
-            files.stageDest(stageName, function (tempPath) {
+            var blob = { sha256: lezSha }
+            files.caller("parallel_shelf_core", "holdFile", [work.cid], function (hr) {
                 if (stale()) return
-                if (!tempPath) {
-                    failChain("Could not save the file from LEZ.")
+                var holdPath = Catalog.pathOf(hr && hr.value)
+                if (!(hr && hr.ok && holdPath && holdPath.charAt(0) === "/"
+                        && !Catalog.isGlobalTmp(holdPath)
+                        && holdPath.indexOf("/Downloads/") < 0
+                        && !isForbiddenWritePath(holdPath))) {
+                    failChain("Could not keep the file from LEZ.")
                     return
                 }
-                files.writeBase64All(tempPath, blob.base64, function (wrote, byteLen) {
+                if (typeof files.rememberCoreDataDir === "function")
+                    files.rememberCoreDataDir(holdPath)
+                files.commitVerifiedFile(tempPath, holdPath, blob.sha256, function (verifiedHold, vErr) {
                     if (stale()) return
-                    if (!wrote || !(byteLen > 0)) {
-                        failChain("Could not decode the file from LEZ.")
+                    if (!verifiedHold) {
+                        failChain(vErr || "This file failed its SHA-256 check.")
                         return
                     }
-                    if (byteLen > Catalog.FILE_BYTES_MAX) {
-                        failChain("It is larger than Parallel Shelf will open.")
-                        return
-                    }
-                    files.caller("parallel_shelf_core", "holdFile", [work.cid], function (hr) {
+                    files.remember(verifiedHold, byteLen)
+                    function finishWithHold(finalHold) {
                         if (stale()) return
-                        var holdPath = Catalog.pathOf(hr && hr.value)
-                        if (!(hr && hr.ok && holdPath && holdPath.charAt(0) === "/"
-                                && !Catalog.isGlobalTmp(holdPath)
-                                && holdPath.indexOf("/Downloads/") < 0)) {
-                            failChain("Could not keep the file from LEZ.")
+                        rememberHold(work.cid, finalHold)
+                        clearRetryWork(work.cid)
+                        if (!isMine(work))
+                            keepWork(work, finalHold, "")
+                        lastFetchFrom = "lez"
+                        if (mode === "save") {
+                            if (!saveDest || typeof files.copyFile !== "function") {
+                                failChain("Could not write the file.")
+                                return
+                            }
+                            files.copyFile(finalHold, saveDest, function (copied) {
+                                saveBusy = false
+                                saveProgress = copied ? 1 : 0
+                                if (copied) saveReady(work, saveDest)
+                                else saveFailed(work, "Could not write the file.")
+                                next()
+                            })
                             return
                         }
-                        files.commitVerifiedFile(tempPath, holdPath, blob.sha256, function (verifiedHold, vErr) {
-                            if (stale()) return
-                            if (!verifiedHold) {
-                                failChain(vErr || "This file failed its SHA-256 check.")
-                                return
-                            }
-                            files.remember(verifiedHold, byteLen)
-                            function finishWithHold(finalHold) {
+                        fetchProgress = 1
+                        if (Catalog.isText(work.filename)) {
+                            files.readAll(finalHold, byteLen, function () {}, function (bytes) {
                                 if (stale()) return
-                                rememberHold(work.cid, finalHold)
-                                clearRetryWork(work.cid)
-                                lastFetchFrom = "lez"
-                                if (mode === "save") {
-                                    if (!saveDest || typeof files.copyFile !== "function") {
-                                        failChain("Could not write the file.")
-                                        return
-                                    }
-                                    files.copyFile(finalHold, saveDest, function (copied) {
-                                        saveBusy = false
-                                        saveProgress = copied ? 1 : 0
-                                        if (copied) saveReady(work, saveDest)
-                                        else saveFailed(work, "Could not write the file.")
-                                        next()
-                                    })
-                                    return
-                                }
-                                fetchProgress = 1
-                                if (Catalog.isText(work.filename)) {
-                                    files.readAll(finalHold, byteLen, function () {}, function (bytes) {
-                                        if (stale()) return
-                                        if (bytes && bytes.length) {
-                                            openFromHold(work, bytes)
-                                            next()
-                                        } else {
-                                            failChain("Could not read the file from LEZ.")
-                                        }
-                                    })
-                                    return
-                                }
-                                if (Catalog.isEpub(work.filename)) {
-                                    openEpubFromDisk(work, finalHold, "lez")
-                                    return
-                                }
-                                if (Catalog.extensionOf(work.filename) === "pdf") {
-                                    openFromDest(work, finalHold, "lez")
+                                if (bytes && bytes.length) {
+                                    openFromHold(work, bytes)
                                     next()
-                                    return
+                                } else {
+                                    failChain("Could not read the file from LEZ.")
                                 }
-                                fileReady(work, finalHold)
-                                next()
-                            }
-                            if (typeof files.bindHold === "function") {
-                                files.bindHold(work.cid, verifiedHold, function (boundOk, boundPath) {
-                                    finishWithHold((boundOk && boundPath) ? boundPath : verifiedHold)
-                                })
-                                return
-                            }
-                            finishWithHold(verifiedHold)
+                            })
+                            return
+                        }
+                        if (Catalog.isEpub(work.filename)) {
+                            openEpubFromDisk(work, finalHold, "lez")
+                            return
+                        }
+                        if (Catalog.extensionOf(work.filename) === "pdf") {
+                            openFromDest(work, finalHold, "lez")
+                            next()
+                            return
+                        }
+                        fileReady(work, finalHold)
+                        next()
+                    }
+                    if (typeof files.bindHold === "function") {
+                        files.bindHold(work.cid, verifiedHold, function (boundOk, boundPath) {
+                            finishWithHold((boundOk && boundPath) ? boundPath : verifiedHold)
                         })
-                    }, 15000)
-                }, function (p) {
-                    if (stale()) return
-                    if (mode === "save") saveProgress = Math.max(saveProgress, 0.25 + p * 0.6)
-                    else fetchProgress = Math.max(fetchProgress, 0.25 + p * 0.6)
+                        return
+                    }
+                    finishWithHold(verifiedHold)
                 })
-            })
-        }, 120000)
+            }, 15000)
+        })
     }
 
     function failAddFetch(why) {
@@ -3555,15 +4189,34 @@ Item {
     }
 
     // Basecamp starts lns_browser_core only with the LNS Browser app; a call to it before then never
-    // answers. A quick config_get tells us within a few seconds instead of after the long fetch wait.
+    // answers, and a busy core during startup can also time out. Probe up to chainProbeAttempts times.
     property int chainProbeTimeoutMs: 6000
+    property int chainProbeAttempts: 3
     function probeBrowserCore(done) {
-        call("lns_browser_core", "config_get", [], function (r) {
-            var err = r && !r.ok ? String(r.error || "") : ""
-            if (Catalog.isNoAnswerError(err)) done(Catalog.BROWSER_NOT_OPEN)
-            else if (Catalog.isModuleMissingError(err)) done(Catalog.CHAIN_MODULES_MISSING)
-            else done("")
-        }, chainProbeTimeoutMs)
+        var gen = chainFetchGen
+        var maxAttempts = Math.max(1, Number(chainProbeAttempts) || 1)
+        function attempt(n) {
+            if (gen !== chainFetchGen || !fetchingChain) return
+            call("lns_browser_core", "config_get", [], function (r) {
+                if (gen !== chainFetchGen || !fetchingChain) return
+                var err = r && !r.ok ? String(r.error || "") : ""
+                if (Catalog.isModuleMissingError(err)) {
+                    done(Catalog.CHAIN_MODULES_MISSING)
+                    return
+                }
+                if (Catalog.isNoAnswerError(err)) {
+                    if (n < maxAttempts) {
+                        chainFetchStatus = "Waiting for the LNS Browser to answer…"
+                        attempt(n + 1)
+                    } else {
+                        done(Catalog.BROWSER_NOT_OPEN)
+                    }
+                    return
+                }
+                done("")
+            }, chainProbeTimeoutMs)
+        }
+        attempt(1)
     }
 
     function fetchLezForAdd(gen, lezCid, lnsName) {
@@ -3584,64 +4237,37 @@ Item {
         if (gen !== chainFetchGen || !fetchingChain) return
         chainFetchStatus = "Fetching from LEZ… (verified piece by piece)"
         chainFetchProgress = 0.2
-        call("lns_browser_core", "fetch_cid_blob",
-             [lezCid, "", String(Catalog.FILE_BYTES_MAX), ""], function (r) {
+        lezToTempFile(lezCid, function (lezErr, tempPath, byteLen, sha, filename, contentType, source) {
             if (gen !== chainFetchGen || !fetchingChain) return
-            var blob = Catalog.readCidBlob(r)
-            if (!blob.ok) {
-                failAddFetch(blob.error)
+            if (lezErr) {
+                failAddFetch(lezErr)
                 return
             }
-            var resolvedName = Catalog.resolveFetchedFilename(blob.filename, blob.contentType, lnsName)
+            var resolvedName = Catalog.resolveFetchedFilename(filename, contentType, lnsName)
             if (!resolvedName) {
                 failAddFetch("That file type is not supported. Use txt, md, pdf, epub, mp3, m4a or ogg.")
                 return
             }
-            if (!Catalog.isSha256Hex(blob.sha256)) {
+            if (!Catalog.isSha256Hex(sha)) {
                 failAddFetch("The file from LEZ is missing a valid SHA-256 checksum.")
                 return
             }
-            if (!files || typeof files.stageDest !== "function"
-                    || typeof files.writeBase64All !== "function"
-                    || typeof files.commitVerifiedFile !== "function") {
-                failAddFetch("Could not prepare a staging file.")
-                return
-            }
-            chainFetchProgress = 0.5
-            files.stageDest(resolvedName, function (stagedPath) {
+            chainFetchProgress = 0.9
+            var slash = tempPath.lastIndexOf("/")
+            var finalPath = tempPath.substring(0, slash + 1) + resolvedName
+            files.commitVerifiedFile(tempPath, finalPath, sha, function (verifiedPath, vErr) {
                 if (gen !== chainFetchGen || !fetchingChain) return
-                if (!stagedPath) {
-                    failAddFetch("Could not prepare a staging file.")
+                if (!verifiedPath) {
+                    failAddFetch(vErr || "This file failed its SHA-256 check.")
                     return
                 }
-                files.writeBase64All(stagedPath, blob.base64, function (wrote, byteLen) {
-                    if (gen !== chainFetchGen || !fetchingChain) return
-                    if (!wrote || !(byteLen > 0)) {
-                        failAddFetch("Could not decode the file from LEZ.")
-                        return
-                    }
-                    if (byteLen > Catalog.FILE_BYTES_MAX) {
-                        failAddFetch("It is larger than Parallel Shelf will open.")
-                        return
-                    }
-                    files.commitVerifiedFile(stagedPath, stagedPath, blob.sha256, function (verifiedPath, vErr) {
-                        if (gen !== chainFetchGen || !fetchingChain) return
-                        if (!verifiedPath) {
-                            failAddFetch(vErr || "This file failed its SHA-256 check.")
-                            return
-                        }
-                        files.remember(verifiedPath, byteLen)
-                        fetchingChain = false
-                        chainFetchStatus = ""
-                        chainFetchProgress = 1
-                        chainFetchReady(verifiedPath, byteLen, lezCid, lnsName || "", blob.source || "LEZ")
-                    })
-                }, function (p) {
-                    if (gen !== chainFetchGen || !fetchingChain) return
-                    chainFetchProgress = Math.max(chainFetchProgress, 0.5 + p * 0.45)
-                })
+                files.remember(verifiedPath, byteLen)
+                fetchingChain = false
+                chainFetchStatus = ""
+                chainFetchProgress = 1
+                chainFetchReady(verifiedPath, byteLen, lezCid, lnsName || "", source || "LEZ")
             })
-        }, 120000)
+        })
     }
 
     function fetchForAdd(rawInput) {
@@ -3667,19 +4293,75 @@ Item {
             return
         }
         chainFetchStatus = "Looking up name…"
-        call("names", "resolve", [parsed.name], function (r) {
+        lookupNameForAdd(gen, parsed.name, 1)
+    }
+
+    // The Names module answers "still reading this name" while it fetches a name it has not
+    // cached yet; ask again every 5 s (8 tries) instead of failing the add.
+    property int _nameRetryGen: 0
+    property string _nameRetryName: ""
+    property int _nameRetryTry: 0
+    Timer { id: nameRetry; interval: 5000; repeat: false; onTriggered: lib.lookupNameForAdd(lib._nameRetryGen, lib._nameRetryName, lib._nameRetryTry) }
+
+    function lookupNameForAdd(gen, name, tryNo) {
+        if (gen !== chainFetchGen || !fetchingChain) return
+        call("names", "resolve", [name], function (r) {
             if (gen !== chainFetchGen || !fetchingChain) return
-            var resolved = Catalog.readNameResolve(r, parsed.name)
+            var resolved = Catalog.readNameResolve(r, name)
             if (!resolved.ok) {
+                if (Catalog.isNameStillLoading(resolved.error) && tryNo < 8) {
+                    chainFetchStatus = "Looking up name… (still reading it from LEZ)"
+                    _nameRetryGen = gen
+                    _nameRetryName = name
+                    _nameRetryTry = tryNo + 1
+                    nameRetry.restart()
+                    return
+                }
                 failAddFetch(resolved.error)
                 return
             }
             if (Catalog.lezChunkHashFromCid(resolved.cid)) {
-                fetchLezForAdd(gen, resolved.cid, parsed.name)
+                fetchLezForAdd(gen, resolved.cid, name)
                 return
             }
-            fetchStorageForAdd(gen, resolved.cid, parsed.name)
+            fetchStorageForAdd(gen, resolved.cid, name)
         }, 15000)
+    }
+
+    // ---- Inbox polling (hand-off from LNS Browser) ------------------------
+
+    function ensureIncomingPoller() {
+        if (_incomingPoller) return _incomingPoller
+        _incomingPoller = Catalog.createIncomingPoller({
+            isVisible: function () { return lib.viewVisible || lib.visible },
+            isFormOpen: function () { return lib.addFormOpen },
+            callTake: function (done) {
+                if (!lib.bridge) {
+                    done({ ok: false, value: null, error: "no bridge" })
+                    return
+                }
+                // "Save to my shelf" items wait in the LNS Browser's core (it runs while the
+                // browser is in use). Asked quietly: when the browser is not running the call
+                // just times out and nothing is shown.
+                lib.callVia("lns_browser_core", "shelf_inbox_take", [], function (raw) {
+                    done(Catalog.readResult(raw))
+                }, 4000)
+            },
+            onItem: function (item) {
+                if (!item || !item.source) return
+                lib.incomingItemReady(item.source, item.title || "")
+            }
+        })
+        return _incomingPoller
+    }
+
+    function pollIncoming() {
+        if (!bridge) return
+        ensureIncomingPoller().poll()
+    }
+
+    function deferIncoming(source, title) {
+        ensureIncomingPoller().defer({ source: source, title: title })
     }
 
     // ---- Adding a work ----------------------------------------------------
@@ -3703,12 +4385,13 @@ Item {
         var stage = shareStage
         log("share timeout stage=" + stage)
         if (fileSession) call("storage_module", "uploadCancel", [fileSession], function () {})
-        if (catalogBusy) {
+        if (catalogBusy && catalogShareGen > 0 && catalogShareGen === shareGen) {
             if (catalogSession) call("storage_module", "uploadCancel", [catalogSession], function () {})
             catalogBusy = false
             catalogSession = ""
             catalogGen++
             catalogChunkGen = 0
+            catalogShareGen = 0
             catalogWatch.stop()
             catalogChunkWatch.stop()
         }
@@ -3755,7 +4438,9 @@ Item {
             chain: chainCid,
             name: lnsName
         }
+        republish.stop()
         sharing = true
+        sharePublishGen = 0
         shareProgress = 0.03
         fileProgressBytes = 0
         fileSession = ""
@@ -3810,6 +4495,12 @@ Item {
                 fileLen = n
                 draft.size = n
                 shareProgress = 0.05
+                if (draft.chain) {
+                    // Already on LEZ: list it by its chain CID instead of uploading a second copy.
+                    log("share from LEZ cid=" + draft.chain + ", no Storage upload")
+                    fileUploaded({ success: true, cid: draft.chain, size: n })
+                    return
+                }
                 function go() {
                     if (gen !== shareGen || !sharing) return
                     startUploadUrl(disk)
@@ -3914,6 +4605,12 @@ Item {
         }
         function putCard() {
             if (gen !== shareGen || !sharing) return
+            forgetWithdrawn(cid)
+            if (Catalog.isKeptCid(saved.kept, cid)) {
+                saved.kept = Catalog.removeKept(saved.kept, cid)
+                keptRev++
+            }
+            ownCid(cid)
             var sharedWork = {
                 id: Catalog.newId(),
                 title: draft.title,
@@ -3926,8 +4623,9 @@ Item {
             }
             if (draft.chain) sharedWork.chain = draft.chain
             if (draft.name) sharedWork.name = draft.name
-            works = Catalog.keepShare(works, sharedWork)
+            works = stampLocals(Catalog.keepShare(works, sharedWork))
             persistShelf()
+            sharePublishGen = gen
             publishCatalog()
         }
         function afterHold(ok, holdPath) {
@@ -3957,10 +4655,13 @@ Item {
                     if (gen !== shareGen || !sharing) return
                     var holdPath = Catalog.pathOf(r && r.value)
                     if (!holdPath || holdPath.charAt(0) !== "/" || Catalog.isGlobalTmp(holdPath)
-                            || holdPath.indexOf("/Downloads/") >= 0) {
+                            || holdPath.indexOf("/Downloads/") >= 0
+                            || isForbiddenWritePath(holdPath)) {
                         afterHold(false, "")
                         return
                     }
+                    if (typeof files.rememberCoreDataDir === "function")
+                        files.rememberCoreDataDir(holdPath)
                     files.ensureDir(holdPath, function () {
                         if (gen !== shareGen || !sharing) return
                         call("storage_module", "downloadToUrl",
@@ -4037,12 +4738,13 @@ Item {
 
     function cancelShare() {
         if (fileSession) call("storage_module", "uploadCancel", [fileSession], function () {})
-        if (catalogBusy) {
+        if (catalogBusy && catalogShareGen > 0 && catalogShareGen === shareGen) {
             if (catalogSession) call("storage_module", "uploadCancel", [catalogSession], function () {})
             catalogBusy = false
             catalogSession = ""
             catalogGen++
             catalogChunkGen = 0
+            catalogShareGen = 0
             catalogWatch.stop()
             catalogChunkWatch.stop()
         }
@@ -4061,6 +4763,7 @@ Item {
         shareWatch.stop()
         sharePullWatch.stop()
         shareGen++
+        sharePublishGen = 0
         shareStage = ""
         sharing = false
         fileSession = ""
@@ -4083,8 +4786,9 @@ Item {
     }
 
     function publishCatalog(allowEmpty) {
+        var forThisShare = sharing && sharePublishGen > 0 && sharePublishGen === shareGen
         if (storageState !== "running" || (!works.length && !allowEmpty)) {
-            if (sharing)
+            if (forThisShare)
                 failShare("Logos Storage is not running, so nothing can be added.")
             var stopCb = _stopPublishDone
             _stopPublishDone = null
@@ -4094,20 +4798,21 @@ Item {
         if (catalogBusy) {
             catalogStale = true
             if (allowEmpty) catalogStaleAllowEmpty = true
-            if (sharing) armShareWatch("catalog")
+            if (forThisShare) armShareWatch("catalog")
             return
         }
         catalogBusy = true
         catalogStale = false
         catalogStaleAllowEmpty = false
+        catalogShareGen = forThisShare ? shareGen : 0
         catalogCount = works.length
         catalogParts = Catalog.split(Catalog.catalogDocument(works), 60000)
         catalogPart = 0
         var initGen = ++catalogGen
-        var stepMs = Math.max(200, sharing ? lib.shareTimeoutMs : lib.catalogTimeoutMs)
+        var stepMs = Math.max(200, forThisShare ? lib.shareTimeoutMs : lib.catalogTimeoutMs)
         catalogWatch.interval = stepMs
         catalogWatch.restart()
-        if (sharing) armShareWatch("catalog")
+        if (forThisShare) armShareWatch("catalog")
         call("storage_module", "uploadInit", ["parallel-shelf.json", Catalog.BLOCK, true], function (opened) {
             if (initGen !== catalogGen || !catalogBusy) return
             catalogWatch.stop()
@@ -4124,12 +4829,13 @@ Item {
     function sendCatalogPart() {
         if (!catalogBusy || catalogPart >= catalogParts.length) return
         var gen = ++catalogGen
+        var forThisShare = sharing && catalogShareGen > 0 && catalogShareGen === shareGen
         // Arm before the call: the progress event can beat the RPC answer.
         catalogChunkGen = gen
-        var chunkMs = Math.max(200, sharing ? lib.shareTimeoutMs : lib.catalogChunkTimeoutMs)
+        var chunkMs = Math.max(200, forThisShare ? lib.shareTimeoutMs : lib.catalogChunkTimeoutMs)
         catalogChunkWatch.interval = chunkMs
         catalogChunkWatch.restart()
-        if (sharing) armShareWatch("catalog")
+        if (forThisShare) armShareWatch("catalog")
         call("storage_module", "uploadChunk", [catalogSession, catalogParts[catalogPart]], function (sent) {
             if (gen !== catalogGen || !catalogBusy) return
             if (!sent.ok) {
@@ -4178,10 +4884,11 @@ Item {
         var session = catalogSession
         catalogSession = ""
         var finGen = ++catalogGen
-        var stepMs = Math.max(200, sharing ? lib.shareTimeoutMs : lib.catalogTimeoutMs)
+        var forThisShare = sharing && catalogShareGen > 0 && catalogShareGen === shareGen
+        var stepMs = Math.max(200, forThisShare ? lib.shareTimeoutMs : lib.catalogTimeoutMs)
         catalogWatch.interval = stepMs
         catalogWatch.restart()
-        if (sharing) armShareWatch("catalog")
+        if (forThisShare) armShareWatch("catalog")
         call("storage_module", "uploadFinalize", [session], function (finished) {
             if (finGen !== catalogGen || !catalogBusy) return
             catalogWatch.stop()
@@ -4200,13 +4907,19 @@ Item {
         catalogFailures = 0
         catalogBusy = false
         catalogGen++
+        var forThisShare = sharing && catalogShareGen > 0 && catalogShareGen === shareGen
+        catalogShareGen = 0
         rememberFetchedCatalog(cid)
         largestCatalog = Math.max(largestCatalog, catalogCount)
         saved.catalog = cid
+        announceRetry.stop()
+        announceBackoffStep = 0
+        lastAnnounceCid = cid
         unannounced = cid
-        announce()
-        if (sharing) {
-            var title = draft.title
+        announcePending = true
+        announce(true)
+        if (forThisShare) {
+            var title = draft ? draft.title : ""
             endShare()
             shared(title, deliveryState === "running")
         }
@@ -4229,11 +4942,15 @@ Item {
         catalogSession = ""
         catalogGen++
         catalogChunkGen = 0
+        var forThisShare = sharing && catalogShareGen > 0 && catalogShareGen === shareGen
+        var retryForShare = !forThisShare && sharing && sharePublishGen > 0 && sharePublishGen === shareGen
+        var retryAllow = catalogStaleAllowEmpty
+        catalogShareGen = 0
         catalogStale = false
         catalogStaleAllowEmpty = false
         catalogWatch.stop()
         catalogChunkWatch.stop()
-        if (sharing) {
+        if (forThisShare) {
             if (timedOut || Catalog.isTimeoutError(why)) {
                 failShare("Logos Storage did not answer. Try again.")
             } else {
@@ -4241,6 +4958,9 @@ Item {
                 endShare()
                 shared(title, false)
             }
+        } else if (retryForShare) {
+            publishCatalog(retryAllow)
+            return
         }
         var stopCb = _stopPublishDone
         _stopPublishDone = null
@@ -4359,6 +5079,11 @@ Item {
             finishLocalAndAnnounce()
         }
 
+        // A work on LEZ only has no Storage copy to remove.
+        if (Catalog.validChainCid(cid)) {
+            afterStorageRemove()
+            return
+        }
         // Step 1: setAdvertise(cid, false), then remove(cid), wait on storageRemoveDone.
         if (storageState !== "running") {
             stopRemoveError = "Could not remove the stored copy"

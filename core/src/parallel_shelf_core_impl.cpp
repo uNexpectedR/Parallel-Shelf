@@ -2,6 +2,7 @@
 #include "epub.h"
 #include "file_meta.h"
 #include "file_read.h"
+#include "incoming.h"
 #include "page_render.h"
 #include "path_guard.h"
 #include "pdf_text.h"
@@ -298,6 +299,9 @@ std::string ParallelShelfCoreImpl::renderPage(const std::string& cid, int64_t pa
             || !path.endsWith(QLatin1String(".png"))
             || !parallelShelfAllowDiskRead(path)
             || parallelShelfFileSize(path) < 32) {
+        if (parallelShelfPdfForCid(qcid.trimmed()).isEmpty())
+            return reply(false, QJsonValue(),
+                         QStringLiteral("No local copy of this book."));
         if (parallelShelfPdftoppmBin().isEmpty())
             return reply(false, QJsonValue(),
                          QStringLiteral("pdftoppm is missing from this install."));
@@ -316,6 +320,9 @@ std::string ParallelShelfCoreImpl::renderPageDataUrl(const std::string& cid, int
     if (dataUrl.isEmpty() || !dataUrl.startsWith(QLatin1String("data:image/png;base64,"))) {
         if (!err.isEmpty())
             return reply(false, QJsonValue(), err);
+        if (parallelShelfPdfForCid(qcid.trimmed()).isEmpty())
+            return reply(false, QJsonValue(),
+                         QStringLiteral("No local copy of this book."));
         if (parallelShelfPdftoppmBin().isEmpty())
             return reply(false, QJsonValue(),
                          QStringLiteral("pdftoppm is missing from this install."));
@@ -382,4 +389,25 @@ std::string ParallelShelfCoreImpl::setLegacyViewWrite(bool enabled)
 {
     parallelShelfSetLegacyViewWrite(enabled);
     return reply(true, QJsonValue(enabled), QString());
+}
+
+std::string ParallelShelfCoreImpl::queueIncoming(const std::string& source, const std::string& title)
+{
+    QString err;
+    const QJsonObject res = parallelShelfQueueIncoming(
+        QString::fromStdString(source),
+        QString::fromStdString(title),
+        &err);
+    if (res.isEmpty())
+        return reply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not queue item.") : err);
+    return reply(true, QJsonValue(res), QString());
+}
+
+std::string ParallelShelfCoreImpl::takeIncoming()
+{
+    QString err;
+    const QJsonObject res = parallelShelfTakeIncoming(&err);
+    if (res.isEmpty())
+        return reply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not read inbox.") : err);
+    return reply(true, QJsonValue(res), QString());
 }

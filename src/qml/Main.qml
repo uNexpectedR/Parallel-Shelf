@@ -52,6 +52,8 @@ Item {
     // PDF/text page memory: false while pages load, so the reader's reset
     // to page 0 never overwrites the saved page.
     property bool readingPosReady: false
+    property bool readingFailed: false
+    property bool closingReader: false
     property var pdfTextCache: ({})
     property int pdfTextGen: 0
     property int textFontSize: 17
@@ -106,11 +108,19 @@ Item {
     property var sandboxImageRegistry: null
     property var sandboxImageInFlight: null
     property string activeReaderSandboxUrl: ""
+    property var _refreshPinnedCovers: []
     readonly property bool sandboxImagesActive: {
         var _h = root.sandboxImagesHost
         var _l = root.logosHost
         var _s = _l ? _l.sandboxImages : null
         return root.hasSandboxImagesApi()
+    }
+
+    Timer {
+        id: refreshPinRelease
+        interval: 250
+        repeat: false
+        onTriggered: root.releaseRefreshPins()
     }
 
     signal coverRefreshRequested(string cid)
@@ -156,7 +166,19 @@ Item {
         })
     }
 
+    function releaseRefreshPins() {
+        var list = root._refreshPinnedCovers || []
+        root._refreshPinnedCovers = []
+        var i
+        for (i = 0; i < list.length; i++) {
+            if (list[i] && list[i].url)
+                root.releaseSandboxImageUrl(list[i].url)
+        }
+    }
+
     function releaseAllSandboxImages() {
+        refreshPinRelease.stop()
+        root._refreshPinnedCovers = []
         root.activeReaderSandboxUrl = ""
         root.sandboxImageInFlight = SandboxImg.createSafeMap()
         if (!root.sandboxImageRegistry) return 0
@@ -348,7 +370,10 @@ Item {
         } else if (stoppingWork) {
             if (!library.stoppingShare) closeStopSharing()
         } else if (reading) {
-            if (reader.chaptersOpen) {
+            if (reader.confirmingRemoveKept) {
+                reader.confirmingRemoveKept = false
+                reader.focusReader()
+            } else if (reader.chaptersOpen) {
                 reader.chaptersOpen = false
                 reader.focusReader()
             } else if (reader.fullScreen) {
@@ -429,29 +454,153 @@ Item {
         return !!(library && library.isMine(work))
     }
 
+    function isKept(work) {
+        return !!(library && library.isKept(work))
+    }
+
+    function sameWorkItem(a, b) {
+        if (a === b) return true
+        if (!a || !b) return false
+        return String(a.id || "") === String(b.id || "")
+            && String(a.cid || "") === String(b.cid || "")
+            && String(a.title || "") === String(b.title || "")
+            && String(a.author || "") === String(b.author || "")
+            && String(a.origTitle || "") === String(b.origTitle || "")
+            && String(a.origAuthor || "") === String(b.origAuthor || "")
+            && String(a.filename || "") === String(b.filename || "")
+            && String(a.kind || "") === String(b.kind || "")
+            && Number(a.size || 0) === Number(b.size || 0)
+            && Number(a.addedAt || 0) === Number(b.addedAt || 0)
+            && String(a.chain || "") === String(b.chain || "")
+            && String(a.name || "") === String(b.name || "")
+            && !!a.mine === !!b.mine
+            && !!a.kept === !!b.kept
+            && !!a.edited === !!b.edited
+            && String(a.source || "") === String(b.source || "")
+            && String(a.holdPath || "") === String(b.holdPath || "")
+    }
+
+    function sameWorkList(a, b) {
+        if (a === b) return true
+        if (!a || !b || a.length !== b.length) return false
+        var i
+        for (i = 0; i < a.length; i++) {
+            if (!root.sameWorkItem(a[i], b[i])) return false
+        }
+        return true
+    }
+
+    function cachedCoverUrlForWork(work) {
+        if (!work || !work.cid || work.kind === "audiobook") return ""
+        if (!root.sandboxImageRegistry || !root.hasSandboxImagesApi()) return ""
+        var cid = Catalog.cleanText(work.cid, 200)
+        if (!cid) return ""
+        var ext = Catalog.extensionOf(work.filename)
+        var key = ""
+        if (ext === "pdf") key = SandboxImg.pageCacheKey(cid, 0, 640)
+        else if (ext === "epub") key = SandboxImg.epubCoverCacheKey(cid)
+        if (!key) return ""
+        return SandboxImg.lookupCachedSandboxImage(root.sandboxImageRegistry, key)
+    }
+
     function refresh() {
         var visibleWorks = library.displayWorks(Catalog.filterWithdrawn(library.works, library.savedWithdrawn))
-        var mine = []
+        var ownMine = []
+        var keptMine = []
         var others = []
         var i
         for (i = 0; i < visibleWorks.length; i++) {
             var w = visibleWorks[i]
             if (!Catalog.matches(w, query))
                 continue
-            if (root.isOwn(w))
-                mine.push(w)
-            else
+            if (root.isOwn(w)) {
+                if (w.kept) {
+                    var ownCopy = {}
+                    var ok
+                    for (ok in w) ownCopy[ok] = w[ok]
+                    delete ownCopy.kept
+                    ownMine.push(ownCopy)
+                } else {
+                    ownMine.push(w)
+                }
+            } else if (root.isKept(w)) {
+                var keptCopy = {}
+                var k
+                for (k in w) keptCopy[k] = w[k]
+                keptCopy.kept = true
+                keptMine.push(keptCopy)
+            } else {
                 others.push(w)
+            }
         }
-        // A book you shared that also comes back from the catalog history
-        // stands on Your Shelf only.
+        // Own books always win over kept books for the same CID, and a book
+        // you shared or kept that also comes back from catalog history stands
+        // on Your Shelf only.
+        var mine = ownMine.concat(keptMine)
         var mineCids = {}
         for (i = 0; i < mine.length; i++)
             if (mine[i] && mine[i].cid) mineCids[String(mine[i].cid)] = true
         others = others.filter(function (o) { return !(o && o.cid && mineCids[String(o.cid)]) })
-        shownMine = Catalog.byAddTime(Catalog.uniqueCid(mine))
-        shownOthers = Catalog.byAddTime(Catalog.uniqueCid(others))
-        shown = mine.concat(others)
+        var nextMine = Catalog.byAddTime(Catalog.uniqueCid(mine))
+        var nextOthers = Catalog.byAddTime(Catalog.uniqueCid(others))
+        var nextShown = mine.concat(others)
+        var mineChanged = !root.sameWorkList(shownMine, nextMine)
+        var othersChanged = !root.sameWorkList(shownOthers, nextOthers)
+
+        var survivingCids = {}
+        for (i = 0; i < nextMine.length; i++) {
+            if (nextMine[i] && nextMine[i].cid)
+                survivingCids[Catalog.cleanText(nextMine[i].cid, 200)] = true
+        }
+        for (i = 0; i < nextOthers.length; i++) {
+            if (nextOthers[i] && nextOthers[i].cid)
+                survivingCids[Catalog.cleanText(nextOthers[i].cid, 200)] = true
+        }
+
+        // Release any prior temporary cover pins for cards no longer shown.
+        var keptPins = []
+        var pinnedUrlSet = {}
+        var priorPins = root._refreshPinnedCovers || []
+        for (i = 0; i < priorPins.length; i++) {
+            var pin = priorPins[i]
+            if (!pin || !pin.url) continue
+            if (pin.cid && survivingCids[pin.cid]) {
+                keptPins.push(pin)
+                pinnedUrlSet[pin.url] = true
+            } else {
+                root.releaseSandboxImageUrl(pin.url)
+            }
+        }
+
+        // Pin cached cover URLs for surviving cards across a GridView model
+        // reset so delegate teardown cannot drop refcount to 0 and evict a
+        // cached sandbox URL before the replacement delegate mounts.
+        if ((mineChanged || othersChanged) && root.hasSandboxImagesApi() && root.sandboxImageRegistry) {
+            var resetting = []
+            if (mineChanged) resetting = resetting.concat(nextMine)
+            if (othersChanged) resetting = resetting.concat(nextOthers)
+            for (i = 0; i < resetting.length; i++) {
+                var rw = resetting[i]
+                var url = root.cachedCoverUrlForWork(rw)
+                if (url && !pinnedUrlSet[url]) {
+                    root.retainSandboxImageUrl(url)
+                    pinnedUrlSet[url] = true
+                    keptPins.push({ cid: Catalog.cleanText(rw.cid, 200), url: url })
+                }
+            }
+        }
+        root._refreshPinnedCovers = keptPins
+        if (keptPins.length === 0)
+            refreshPinRelease.stop()
+        else if (mineChanged || othersChanged || !refreshPinRelease.running)
+            refreshPinRelease.restart()
+
+        if (mineChanged)
+            shownMine = nextMine
+        if (othersChanged)
+            shownOthers = nextOthers
+        if (mineChanged || othersChanged || !root.sameWorkList(shown, nextShown))
+            shown = nextShown
         root.paintAllCovers()
     }
 
@@ -556,6 +705,8 @@ Item {
         disk.paintPdfPath = ""
         if (library && typeof library.destPath === "function")
             disk.paintPdfPath = library.destPath(work) || ""
+        if (!disk.paintPdfPath && library && typeof library.cardHold === "function")
+            disk.paintPdfPath = library.cardHold(work) || ""
         if (root.hasSandboxImagesApi()) {
             root.requestSandboxPage(work.cid, page, 640, function (res) {
                 var gotUrl = (res && res.ok && res.source) ? String(res.source) : ""
@@ -580,6 +731,8 @@ Item {
                 root.paintFailed = true
                 if (msg.indexOf("Could not draw") === 0)
                     root.readingNote = msg
+                else if (msg.indexOf("No local copy") >= 0)
+                    root.readingNote = "Could not draw this page."
                 else if (msg)
                     root.readingNote = "Could not draw this page. " + msg
                 else
@@ -614,6 +767,8 @@ Item {
             root.paintFailed = true
             if (msg.indexOf("Could not draw") === 0)
                 root.readingNote = msg
+            else if (msg.indexOf("No local copy") >= 0)
+                root.readingNote = "Could not draw this page."
             else if (msg)
                 root.readingNote = "Could not draw this page. " + msg
             else
@@ -632,6 +787,8 @@ Item {
             root.paintFailed = true
             if (msg.indexOf("Could not draw") === 0)
                 root.readingNote = msg
+            else if (msg.indexOf("No local copy") >= 0)
+                root.readingNote = "Could not draw this page."
             else
                 root.readingNote = "Could not draw this page. " + msg
         })
@@ -681,11 +838,15 @@ Item {
                 ? Math.max(0, Math.min(info.chapters.length - 1, savedPos.chapter))
                 : 0
             var startBlock = savedPos ? Math.max(0, savedPos.block) : 0
-            root.loadEpubChapter(work, startChapter, startBlock, false)
+            var startPart = savedPos ? Math.max(0, savedPos.part || 0) : 0
+            var startScreen = (savedPos && savedPos.screen !== undefined && savedPos.width > 0)
+                ? Math.max(0, savedPos.screen) : -1
+            var startWidth = (savedPos && savedPos.width > 0) ? savedPos.width : 0
+            root.loadEpubChapter(work, startChapter, startBlock, false, startPart, startScreen, startWidth)
         })
     }
 
-    function loadEpubChapter(work, chapterIdx, targetBlock, goToEnd) {
+    function loadEpubChapter(work, chapterIdx, targetBlock, goToEnd, targetPart, targetScreen, targetWidth) {
         if (!work || !root.isOpen(root.reading, work) || !root.readingEpubInfo) return
         var chapters = root.readingEpubInfo.chapters || []
         if (chapterIdx < 0 || chapterIdx >= chapters.length) return
@@ -694,7 +855,7 @@ Item {
         var cached = root.readingChapterCache[chapterIdx]
         if (cached && cached.length) {
             root.readingNote = ""
-            reader.setTextBlocks(cached, targetBlock || 0, !!goToEnd)
+            reader.setTextBlocks(cached, targetBlock || 0, !!goToEnd, targetPart || 0, targetScreen, targetWidth)
             return
         }
         root.readingNote = "Loading chapter…"
@@ -709,7 +870,7 @@ Item {
             nextCache[chapterIdx] = ch.blocks
             root.readingChapterCache = nextCache
             root.readingNote = ""
-            reader.setTextBlocks(ch.blocks, targetBlock || 0, !!goToEnd)
+            reader.setTextBlocks(ch.blocks, targetBlock || 0, !!goToEnd, targetPart || 0, targetScreen, targetWidth)
         })
     }
 
@@ -798,6 +959,7 @@ Item {
             reading = work
             readingPages = []
             readingNote = "Opening…"
+            readingFailed = false
             readingPdf = ""
             root.clearReaderPdfUrl()
             readingPath = ""
@@ -836,7 +998,7 @@ Item {
             : work
         if (library && typeof library.displayWork === "function")
             target = library.displayWork(target) || target
-        if (!target || !target.cid) return
+        if (!target || !target.cid || (!root.isOwn(target) && root.isKept(target))) return
         editingWork = target
         editDialog.openFor(target)
     }
@@ -872,29 +1034,43 @@ Item {
     }
 
     function closeReader() {
-        if (reading && reading.cid && readingEpub && reader && reader.textReader.screenCount > 0)
-            library.saveReadingPosition(reading.cid, readingChapter, reader.currentTextBlock())
+        if (reading && reading.cid && readingEpub && reader
+                && reader.textReader.screenCount > 0
+                && reader.textReader.layoutReady
+                && !(reader.textReader.restoring && reader.textReader._pendingScreen >= 0)) {
+            library.saveReadingPosition(
+                reading.cid,
+                readingChapter,
+                reader.currentTextBlock(),
+                reader.currentTextPart(),
+                reader.currentTextScreen(),
+                reader.currentLayoutWidth()
+            )
+        }
+        root.closingReader = true
         paintWatch.stop()
         paintWait.stop()
         paintGen++
         paintFailed = false
         epubLoadGen++
         pdfTextGen++
-        reader.fullScreen = false
-        reader.chaptersOpen = false
-        reader.setTextBlocks([], 0, false)
         reading = null
+        readingEpub = false
         readingPages = []
         readingPdf = ""
         root.clearReaderPdfUrl()
         readingPath = ""
         readingNote = ""
-        readingEpub = false
+        readingFailed = false
         readingEpubInfo = null
         readingChapter = 0
         readingChapterCache = ({})
         readingTextMode = false
         pdfTextCache = ({})
+        reader.fullScreen = false
+        reader.chaptersOpen = false
+        reader.setTextBlocks([], 0, false)
+        root.closingReader = false
         root.forceActiveFocus()
     }
 
@@ -945,8 +1121,18 @@ Item {
         id: library
         host: root.logosHost
         files: disk
+        viewVisible: root.visible
+        addFormOpen: root.adding
 
         onWorksChanged: root.refresh()
+
+        onShelfOwnedChanged: {
+            root.refresh()
+            if (root.reading && root.reading.cid)
+                root.reading = library.displayWork(library.filledWork(root.reading) || root.reading)
+            if (root.listening && root.listening.cid)
+                root.listening = library.displayWork(library.filledWork(root.listening) || root.listening)
+        }
 
         onOverridesRevChanged: {
             root.refresh()
@@ -954,6 +1140,23 @@ Item {
                 root.reading = library.displayWork(library.filledWork(root.reading) || root.reading)
             if (root.listening && root.listening.cid)
                 root.listening = library.displayWork(library.filledWork(root.listening) || root.listening)
+        }
+
+        onKeptRevChanged: {
+            root.refresh()
+            if (root.reading && root.reading.cid)
+                root.reading = library.displayWork(library.filledWork(root.reading) || root.reading)
+            if (root.listening && root.listening.cid)
+                root.listening = library.displayWork(library.filledWork(root.listening) || root.listening)
+        }
+
+        onKeptRemoved: function (cid, title) {
+            if (root.reading && root.reading.cid && String(root.reading.cid) === String(cid))
+                root.closeReader()
+            if (root.listening && root.listening.cid && String(root.listening.cid) === String(cid))
+                root.closePlayer()
+            root.notice = "Removed “" + title + "” from Your Shelf."
+            root.refresh()
         }
 
         onStopShareDone: function (cid, title, ok, message) {
@@ -973,7 +1176,7 @@ Item {
             upload.reset()
             root.notice = announced
                 ? "“" + title + "” is on the shelf."
-                : "“" + title + "” is on Logos Storage. Other people will see it once Logos Delivery is running and the list has been sent."
+                : "“" + title + "” is on your shelf. Other people will see it once Logos Delivery is running and the list has been sent."
         }
 
         onShareFailed: function (why) {
@@ -986,6 +1189,16 @@ Item {
 
         onChainFetchFailed: function (why) {
             upload.note = why
+        }
+
+        onIncomingItemReady: function (source, title) {
+            if (root.adding) {
+                library.deferIncoming(source, title)
+                return
+            }
+            upload.applyIncoming(source, title)
+            root.adding = true
+            library.fetchForAdd(source)
         }
 
         onFetchStatusChanged: function (work, note) {
@@ -1068,12 +1281,14 @@ Item {
 
         onFetchFailed: function (work, why) {
             var note = String(why || "")
+            if (root.isOpen(root.reading, work))
+                root.readingFailed = true
             if (library.isMine(work) && note.indexOf("Choose file") >= 0) {
                 if (root.isOpen(root.listening, work)) root.listeningNote = Catalog.CHOOSE_AGAIN
                 else if (root.isOpen(root.reading, work)) root.readingNote = Catalog.CHOOSE_AGAIN
                 return
             }
-            if (note === Catalog.OFFLINE_BOOK || note === Catalog.CHAIN_MODULES_MISSING) {
+            if (note === Catalog.OFFLINE_BOOK || note === Catalog.STALLED_BOOK || note === Catalog.CHAIN_MODULES_MISSING) {
                 if (root.isOpen(root.listening, work)) root.listeningNote = note
                 else if (root.isOpen(root.reading, work)) root.readingNote = note
                 return
@@ -1329,6 +1544,7 @@ Item {
             text: "Add to the shelf"
             onClicked: {
                 upload.note = ""
+                upload.incomingNote = ""
                 root.adding = true
             }
         }
@@ -1525,10 +1741,15 @@ Item {
         textChapters: (root.readingEpubInfo && root.readingEpubInfo.chapters) ? root.readingEpubInfo.chapters : []
         textChapter: root.readingChapter
         textFontSize: root.textFontSize
+        isKept: (library.keptRev >= 0) && root.reading !== null && !root.isOwn(root.reading) && root.isKept(root.reading)
+        canEdit: (library.keptRev >= 0) && root.reading !== null && (root.isOwn(root.reading) || !root.isKept(root.reading))
         canStopSharing: root.reading !== null && root.isOwn(root.reading)
+        canRetry: root.readingFailed
         stoppingShare: library.stoppingShare
         onClosed: root.closeReader()
+        onRetryRequested: function (w) { if (w) root.open(w) }
         onEditRequested: function (w) { root.openEdit(w) }
+        onRemoveFromShelfRequested: function (w) { if (w) library.removeKept(w) }
         onDownloadRequested: function (w) {
             root.readerSaveNote = ""
             if (w) root.download(w)
@@ -1560,9 +1781,11 @@ Item {
             if (root.reading && root.readingEpub)
                 root.loadEpubChapter(root.reading, chapterIndex, 0, goToEnd)
         }
-        onTextPositionChanged: function (chapterIndex, blockIndex) {
+        onTextPositionChanged: function (chapterIndex, blockIndex, blockPart, screenIndex, layoutWidth) {
+            if (root.closingReader)
+                return
             if (root.reading && root.reading.cid && root.readingEpub) {
-                library.saveReadingPosition(root.reading.cid, chapterIndex, blockIndex)
+                library.saveReadingPosition(root.reading.cid, chapterIndex, blockIndex, blockPart, screenIndex, layoutWidth)
             } else if (root.reading && root.readingTextMode && Catalog.isPdf(root.readingPdf)) {
                 var cachedText = root.pdfTextCache && root.pdfTextCache[root.reading.cid]
                 if (cachedText && cachedText.pageBlocks && cachedText.pageBlocks.length)

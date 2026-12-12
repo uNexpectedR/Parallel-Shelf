@@ -17,6 +17,7 @@ Item {
     Component { id: networkMaker; FakeNetwork {} }
     Component { id: installMaker; Install {} }
     Component { id: memoryMaker; Settings { category: "parallel_shelf_v1" } }
+    Component { id: textReaderMaker; TextReader {} }
 
     TestCase {
         id: check
@@ -302,6 +303,175 @@ Item {
 
             ana.shelf.closeReader()
             compare(Object.keys(ana.shelf.pdfTextCache).length, 0, "closing reader clears PDF text cache")
+        }
+
+        function test_split_block_reopen() {
+            var tr = createTemporaryObject(textReaderMaker, bench, { width: 260, height: 300 })
+            verify(tr !== null)
+
+            var sentence = "The quiet river winds through the sunlit valley past tall elms and stone bridges every morning. "
+            var longText = ""
+            var i
+            for (i = 0; i < 40; i++) longText += sentence
+            var sameBlocks = [
+                { kind: "h1", text: "Chapter One" },
+                { kind: "p", text: longText }
+            ]
+
+            tr.setBlocks(sameBlocks, 0, false, 0)
+            verify(tr.screenCount >= 4, "long paragraph splits across at least 4 screens (got " + tr.screenCount + ")")
+
+            compare(tr.goToScreen(2), true)
+            var savedScreen = tr.screenIndex
+            var savedBlock = tr.currentBlockIndex
+            var savedPart = tr.currentBlockPart
+            compare(savedScreen, 2)
+            compare(savedBlock, 1)
+            verify(savedPart > 0, "3rd screen starts on a continuation slice (got part " + savedPart + ")")
+
+            tr.setBlocks(sameBlocks, savedBlock, false, savedPart)
+            compare(tr.screenIndex, savedScreen, "reopening with (block, part) restores the exact screen")
+            compare(tr.currentBlockIndex, savedBlock)
+            compare(tr.currentBlockPart, savedPart)
+
+            tr.setBlocks(sameBlocks, savedBlock, false, 0)
+            verify(tr.screenIndex < savedScreen,
+                   "reopening with part 0 lands on the block's first screen (" + tr.screenIndex + " < " + savedScreen + ")")
+            compare(tr.currentBlockPart, 0)
+        }
+
+        function test_epub_reopen_same_screen_at_560_and_330() {
+            var epub = dir + "/pride-and-prejudice-pg1342-noimages.epub"
+            var ana = install({ sandboxImagesEnabled: true })
+            running(ana)
+
+            share(ana, "Pride and Prejudice", "Jane Austen", epub)
+            var work = ana.shelf.shown[0]
+            var reader = ana.shelf.readerPanel
+
+            function checkEpubReopenAtWidth(panelW) {
+                ana.width = panelW + 32
+                ana.height = 680
+                ana.shelf.library.forgetReadingPosition(work.cid)
+
+                ana.shelf.open(work)
+                tryVerify(function () {
+                    return reader.visible
+                            && reader.showingEpub
+                            && reader.inTextReader
+                            && reader.width === panelW
+                            && reader.textReader.screenCount >= 3
+                }, 20000, "EPUB opens at panel width " + panelW)
+                waitForRendering(reader)
+                compare(reader.textReader.screenIndex, 0, "starts on screen 0 at " + panelW)
+
+                mouseClick(reader.nextButton)
+                compare(reader.textReader.screenIndex, 1, "first Next reaches screen 1 at " + panelW)
+                mouseClick(reader.nextButton)
+                compare(reader.textReader.screenIndex, 2, "second Next reaches screen 2 at " + panelW)
+
+                var expectedChapter = reader.textChapter
+                ana.shelf.closeReader()
+                compare(ana.shelf.reading, null)
+
+                var saved = ana.shelf.library.savedReadingPosition(work.cid)
+                verify(saved !== null, "position saved on close at " + panelW)
+                compare(saved.chapter, expectedChapter)
+                compare(saved.screen, 2, "saved screen index is 2 at " + panelW)
+                compare(saved.width, panelW, "saved layout width is " + panelW)
+
+                ana.shelf.open(work)
+                tryVerify(function () {
+                    return reader.visible
+                            && reader.showingEpub
+                            && reader.inTextReader
+                            && reader.textChapter === expectedChapter
+                            && reader.textReader.screenCount >= 3
+                }, 20000, "EPUB reopens at panel width " + panelW)
+                waitForRendering(reader)
+                wait(100)
+                compare(reader.textReader.screenIndex, 2,
+                        "reopened EPUB lands on screen 2 at " + panelW)
+                ana.shelf.closeReader()
+            }
+
+            checkEpubReopenAtWidth(560)
+            checkEpubReopenAtWidth(330)
+
+            // Also verify a paragraph split across screens at both 560 px and 330 px,
+            // including surviving an interim width before final layout settles.
+            var sentence = "The quiet river winds through the sunlit valley past tall elms and stone bridges every morning. "
+            var longText = ""
+            var i
+            for (i = 0; i < 60; i++) longText += sentence
+            var splitBlocks = [
+                { kind: "h1", text: "Chapter One" },
+                { kind: "p", text: longText }
+            ]
+
+            var widths = [560, 330]
+            for (i = 0; i < widths.length; i++) {
+                var w = widths[i]
+                ana.width = w + 32
+                ana.height = 680
+                ana.shelf.library.forgetReadingPosition(work.cid)
+
+                ana.shelf.open(work)
+                tryVerify(function () {
+                    return reader.visible
+                            && reader.showingEpub
+                            && reader.inTextReader
+                            && reader.width === w
+                            && reader.textReader.screenCount > 0
+                }, 20000, "reader ready for split-block check at " + w)
+                waitForRendering(reader)
+                wait(100)
+
+                reader.setTextBlocks(splitBlocks, 0, false, 0, -1, 0)
+                verify(reader.textReader.screenCount >= 4,
+                       "split paragraph spans >= 4 screens at " + w + " (got " + reader.textReader.screenCount + ")")
+                compare(reader.textReader.screenIndex, 0)
+
+                mouseClick(reader.nextButton)
+                compare(reader.textReader.screenIndex, 1)
+                mouseClick(reader.nextButton)
+                compare(reader.textReader.screenIndex, 2)
+                var splitBlock = reader.textReader.currentBlockIndex
+                var splitPart = reader.textReader.currentBlockPart
+                compare(splitBlock, 1)
+                verify(splitPart > 0, "screen 2 is a continuation slice at " + w + " (part=" + splitPart + ")")
+
+                ana.shelf.closeReader()
+                var savedSplit = ana.shelf.library.savedReadingPosition(work.cid)
+                verify(savedSplit !== null)
+                compare(savedSplit.block, splitBlock)
+                compare(savedSplit.part, splitPart, "close preserves split part at " + w)
+                compare(savedSplit.screen, 2, "close preserves screen index at " + w)
+                compare(savedSplit.width, w, "close preserves layout width at " + w)
+
+                // Reopen and simulate an interim layout width before settling to w.
+                ana.shelf.open(work)
+                tryVerify(function () {
+                    return reader.visible
+                            && reader.showingEpub
+                            && reader.inTextReader
+                            && reader.textReader.screenCount > 0
+                }, 20000, "reopened reader ready for split-block restore at " + w)
+                waitForRendering(reader)
+                wait(100)
+
+                ana.width = (w === 560 ? 362 : 592)
+                reader.setTextBlocks(splitBlocks, savedSplit.block, false, savedSplit.part, savedSplit.screen, savedSplit.width)
+                ana.width = w + 32
+                waitForRendering(reader)
+                wait(100)
+
+                compare(reader.textReader.screenIndex, 2,
+                        "split paragraph restores screen 2 after interim width at " + w)
+                compare(reader.textReader.currentBlockIndex, splitBlock)
+                compare(reader.textReader.currentBlockPart, splitPart)
+                ana.shelf.closeReader()
+            }
         }
     }
 }

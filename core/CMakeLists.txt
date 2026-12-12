@@ -21,6 +21,7 @@ logos_module(
         src/parallel_shelf_core_impl.cpp
         src/path_guard.h
         src/file_read.h
+        src/incoming.h
         src/page_render.h
         src/epub.h
         src/pdf_text.h

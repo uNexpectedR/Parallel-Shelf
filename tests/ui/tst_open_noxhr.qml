@@ -33,6 +33,12 @@ Item {
             memory.setValue("catalog", "")
             memory.setValue("shelf", "")
             memory.setValue("epoch", "")
+            // A reading place saved by an earlier test would open page 2 instead of page 1.
+            memory.setValue("readingPositions", "")
+            memory.setValue("positions", "")
+            memory.setValue("holds", "")
+            memory.setValue("kept", "")
+            memory.setValue("locals", "")
             memory.sync()
             network = createTemporaryObject(networkMaker, bench)
         }

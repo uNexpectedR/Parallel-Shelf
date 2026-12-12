@@ -25,12 +25,25 @@ QtObject {
         return cid
     }
 
+    function unsubscribe(peer) {
+        if (!peer) return
+        var kept = []
+        var i
+        for (i = 0; i < subscribers.length; i++) {
+            if (subscribers[i] && subscribers[i] !== peer) kept.push(subscribers[i])
+        }
+        subscribers = kept
+    }
+
     function send(from, topic, body) {
         var message = { hash: "0x" + (history.length + 1).toString(16), topic: topic, body: body }
         history = history.concat([message])
         var i
         for (i = 0; i < subscribers.length; i++) {
-            if (subscribers[i] !== from) subscribers[i].receive(message)
+            var sub = subscribers[i]
+            if (sub && sub !== from && typeof sub.receive === "function")
+                sub.receive(message)
         }
+        return message.hash
     }
 }

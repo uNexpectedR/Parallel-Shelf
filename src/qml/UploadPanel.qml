@@ -18,6 +18,7 @@ Rectangle {
     property string chainCid: ""
     property string chainName: ""
     property string note: ""
+    property string incomingNote: ""
     property string chosen: ""
 
     signal share(string title, string author, string source)
@@ -43,6 +44,7 @@ Rectangle {
     property alias fetchChainButton: fetchChainBtn
     property alias chainSizeLabel: chainSizeLine
     property alias noteLabel: noteText
+    property alias incomingHintText: incomingHint
     readonly property var picker: dialog.item
     readonly property string pickerHere: dialog.item ? dialog.item.here : ""
 
@@ -54,12 +56,24 @@ Rectangle {
     property int _metaGen: 0
     property string _metaPath: ""
     property int metaDebounceMs: 300
+    property int metaRetryMs: 1500
 
     Timer {
         id: metaDebounce
         interval: Math.max(10, panel.metaDebounceMs)
         repeat: false
         onTriggered: panel.requestMeta(panel._metaPath)
+    }
+
+    Timer {
+        id: metaRetry
+        property string path: ""
+        interval: Math.max(10, panel.metaRetryMs)
+        repeat: false
+        onTriggered: {
+            if (metaRetry.path && metaRetry.path === panel._metaPath)
+                panel.requestMeta(metaRetry.path, 1)
+        }
     }
 
     function applyFileMeta(meta) {
@@ -90,8 +104,10 @@ Rectangle {
                            || (panel.authorAuto && authorField.text.length > 0)
     }
 
-    function requestMeta(rawPath) {
+    function requestMeta(rawPath, attempt) {
         metaDebounce.stop()
+        metaRetry.stop()
+        var tryNum = attempt ? Number(attempt) : 0
         var clean = Catalog.pathOf(rawPath).replace(/\/+$/, "")
         panel._metaPath = clean
         var gen = ++panel._metaGen
@@ -102,7 +118,18 @@ Rectangle {
         panel.files.fileMeta(clean, function (meta) {
             if (gen !== panel._metaGen || clean !== panel._metaPath)
                 return
-            if (!meta) return
+            if (!meta) {
+                if (tryNum === 0) {
+                    panel.applyFileMeta({
+                        title: Catalog.titleFromFilename(clean),
+                        author: "",
+                        source: "filename"
+                    })
+                    metaRetry.path = clean
+                    metaRetry.restart()
+                }
+                return
+            }
             panel.applyFileMeta(meta)
         })
     }
@@ -110,6 +137,8 @@ Rectangle {
     function reset() {
         if (dialog.item && dialog.item.picking) dialog.item.close()
         metaDebounce.stop()
+        metaRetry.stop()
+        metaRetry.path = ""
         panel._metaGen++
         panel._metaPath = ""
         panel._fillingMeta = true
@@ -128,6 +157,7 @@ Rectangle {
         panel.chainSizeText = ""
         chosen = ""
         note = ""
+        incomingNote = ""
     }
 
     onVisibleChanged: {
@@ -177,6 +207,19 @@ Rectangle {
         if (sourceLabel) parts.push("from " + sourceLabel)
         panel.chainSizeText = parts.join(" · ")
         if (path) panel.requestMeta(path)
+    }
+
+    function applyIncoming(source, title) {
+        reset()
+        var cleanTitle = Catalog.cleanText(title, Catalog.TITLE_MAX)
+        if (cleanTitle) {
+            panel._fillingMeta = true
+            titleField.text = cleanTitle
+            panel._fillingMeta = false
+            panel.titleAuto = false
+        }
+        chainField.text = String(source || "").replace(/^\s+|\s+$/g, "")
+        panel.incomingNote = Catalog.INCOMING_STATUS
     }
 
     function startDir() {
@@ -300,6 +343,18 @@ Rectangle {
             text: "Only add a work you have the right to share. Everyone with Parallel Shelf can open it. You can stop sharing later, but copies people already downloaded stay with them."
         }
 
+        Text {
+            id: incomingHint
+            objectName: "shelf.add.incomingHint"
+            width: parent.width
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            color: panel.pal.tealDeep
+            font.pixelSize: 12
+            visible: panel.incomingNote.length > 0
+            text: panel.incomingNote
+        }
+
         ShelfField {
             id: titleField
             objectName: "shelf.add.title"
@@ -386,6 +441,8 @@ Rectangle {
                 if (clean === panel._metaPath) return
                 panel._metaGen++
                 panel._metaPath = clean
+                metaRetry.stop()
+                metaRetry.path = ""
                 if (clean && clean.charAt(0) === "/" && Catalog.kindOf(Catalog.fileNameOf(clean)))
                     metaDebounce.restart()
                 else
@@ -401,6 +458,7 @@ Rectangle {
             ShelfField {
                 id: chainField
                 objectName: "shelf.add.chain"
+                anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - fetchChainBtn.width - 8
                 pal: panel.pal
                 enabled: !panel.busy && !panel.fetchingChain
@@ -466,7 +524,7 @@ Rectangle {
             font.pixelSize: 12
             visible: text.length > 0
             text: panel.busy
-                  ? "Putting it on Logos Storage…"
+                  ? (panel.chainCid ? "Adding it to the shelf from LEZ…" : "Putting it on Logos Storage…")
                   : (panel.fetchingChain ? (panel.chainStatus || "Fetching…") : panel.note)
         }
 
@@ -477,6 +535,7 @@ Rectangle {
             ShelfButton {
                 id: cancelBtn
                 objectName: "shelf.add.cancel"
+                anchors.verticalCenter: parent.verticalCenter
                 pal: panel.pal
                 text: "Cancel"
                 onClicked: panel.cancel()
@@ -486,6 +545,7 @@ Rectangle {
                 id: shareBtn
                 objectName: "shelf.add.share"
                 anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
                 pal: panel.pal
                 primary: true
                 enabled: !panel.busy && !panel.fetchingChain

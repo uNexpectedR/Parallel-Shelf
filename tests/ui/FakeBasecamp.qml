@@ -928,6 +928,26 @@ Item {
             })
             return ok()
         }
+        // 0.3.6 reconnect probes these before and after start.
+        if (method === "getConnectionStatus") {
+            if (wrong(method, args, [])) return failed("bad arguments")
+            return ok(deliveryRunning ? "Connected" : "")
+        }
+        if (method === "getNodeInfo") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            var field = String(args[0] || "")
+            if (field === "Version") return ok("0.4.0-test")
+            if (field === "PeerId") return ok("16Uiu2TestPeerId")
+            return ok("")
+        }
+        if (method === "rlnState") {
+            if (wrong(method, args, [])) return failed("bad arguments")
+            return ok("")
+        }
+        if (method === "getAvailableConfigs") {
+            if (wrong(method, args, [])) return failed("bad arguments")
+            return ok("[]")
+        }
 
         if (!deliveryRunning) {
             network.mistake(method + " before Delivery is started")

@@ -20,6 +20,12 @@ Rectangle {
     property string note: ""
     property string incomingNote: ""
     property string chosen: ""
+    /// The path field and the LNS/chain field are for people who know
+    /// they need them; folded away until asked for or already in use.
+    property bool showMoreWays: false
+    readonly property bool moreWaysShown: showMoreWays || pathField.text.length > 0
+                                          || chainField.text.length > 0 || fetchingChain
+                                          || chainSizeText.length > 0
 
     signal share(string title, string author, string source)
     signal cancel()
@@ -136,6 +142,7 @@ Rectangle {
 
     function reset() {
         if (dialog.item && dialog.item.picking) dialog.item.close()
+        panel.showMoreWays = false
         metaDebounce.stop()
         metaRetry.stop()
         metaRetry.path = ""
@@ -421,9 +428,27 @@ Rectangle {
             }
         }
 
+        Text {
+            id: moreWaysLink
+            objectName: "shelf.add.moreWays"
+            color: panel.pal.tealDeep
+            font.pixelSize: 13
+            font.underline: true
+            textFormat: Text.PlainText
+            text: panel.moreWaysShown ? "Fewer ways to add ▴" : "More ways to add: a file path, or an LNS name ▾"
+            visible: !panel.moreWaysShown || panel.showMoreWays
+            MouseArea {
+                anchors.fill: parent
+                anchors.margins: -10
+                cursorShape: Qt.PointingHandCursor
+                onClicked: panel.showMoreWays = !panel.moreWaysShown
+            }
+        }
+
         ShelfField {
             id: pathField
             objectName: "shelf.add.path"
+            visible: panel.moreWaysShown
             width: parent.width
             pal: panel.pal
             wrap: true
@@ -452,6 +477,7 @@ Rectangle {
 
         Row {
             id: chainRow
+            visible: panel.moreWaysShown
             width: parent.width
             spacing: 8
 

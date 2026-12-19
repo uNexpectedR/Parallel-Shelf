@@ -116,5 +116,23 @@ Item {
             var stop = a.shelf.findNamed(a.shelf, "shelf.dashboard.stop")
             verify(stop.mapToItem(a.shelf, 0, 0).x + stop.width <= a.shelf.width, "Stop sharing is on screen")
         }
+
+        function test_add_folds_path_and_lns_until_asked() {
+            var a = install()
+            running(a)
+            a.shelf.openAdd()
+            var up = a.shelf.uploadPanel
+            wait(50)
+            verify(!up.pathInput.visible, "path field folded on open")
+            verify(!up.chainInput.visible, "LNS field folded on open")
+            var more = a.shelf.findNamed(up, "shelf.add.moreWays")
+            verify(more && more.visible)
+            mouseClick(more)
+            verify(up.pathInput.visible && up.chainInput.visible, "More ways shows both")
+            up.reset()
+            verify(!up.pathInput.visible, "folded again after reset")
+            up.chainInput.text = "some-name"
+            verify(up.chainInput.visible, "a field in use stays shown")
+        }
     }
 }

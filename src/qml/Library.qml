@@ -3518,9 +3518,16 @@ Item {
     function cidAlreadyListed(cid) {
         cid = Catalog.cleanText(cid, 200)
         if (!cid) return false
-        // Hidden cards are books you stopped sharing. Sharing one again is
-        // allowed: putCard takes it off the withdrawn list.
-        return Catalog.cidOnShelf(works, cid)
+        // Only a book you already share counts. Hidden cards are books you
+        // stopped sharing: sharing one again is allowed (putCard takes it off
+        // the withdrawn list). A kept copy or a stranger's card with the same
+        // CID becomes yours when you share it: a stranger who lists a CID first
+        // must not stop you, and a second sharer is a second source.
+        var own = []
+        var i
+        for (i = 0; i < works.length; i++)
+            if (works[i] && isMine(works[i])) own.push(works[i])
+        return Catalog.cidOnShelf(own, cid)
     }
 
     // Your Shelf only. Parallel Shelf titles come from strangers: checking

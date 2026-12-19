@@ -331,11 +331,12 @@ Item {
                 Column {
                     id: rowTexts
                     objectName: "shelf.dashboard.rowTexts"
-                    anchors.left: parent.left
-                    anchors.right: stacked ? parent.right : rowActions.left
-                    anchors.rightMargin: stacked ? 0 : 14
-                    anchors.top: stacked ? parent.top : undefined
-                    anchors.verticalCenter: stacked ? undefined : parent.verticalCenter
+                    // Plain geometry, no anchors: anchors switched at runtime
+                    // left stale positions when the window crossed 560 px
+                    // (the same trap Main.qml notes for its bookcases).
+                    x: 0
+                    width: stacked ? parent.width : Math.max(0, parent.width - rowActions.width - 14)
+                    y: stacked ? 0 : (parent.height - height) / 2
                     spacing: 4
 
                     Item {
@@ -401,11 +402,8 @@ Item {
 
                 Row {
                     id: rowActions
-                    anchors.right: stacked ? undefined : parent.right
-                    anchors.left: stacked ? parent.left : undefined
-                    anchors.top: stacked ? rowTexts.bottom : undefined
-                    anchors.topMargin: stacked ? 8 : 0
-                    anchors.verticalCenter: stacked ? undefined : parent.verticalCenter
+                    x: stacked ? 0 : parent.width - width
+                    y: stacked ? rowTexts.height + 8 : (parent.height - height) / 2
                     spacing: 8
 
                     ShelfButton {

@@ -109,12 +109,18 @@ Item {
                                    work: { cid: "zTest", title: "Farewell to Westphalia" } }]
             a.shelf.dashboardOpen = true
             wait(50)
+            // Cross the breakpoint at runtime too, as a resized window does.
+            a.width = 960
+            wait(50)
+            a.width = 390
+            wait(50)
             var texts = a.shelf.findNamed(a.shelf, "shelf.dashboard.rowTexts")
             var panel = a.shelf.findNamed(a.shelf, "shelf.dashboard.panel")
             verify(texts && panel)
             verify(texts.width > panel.width * 0.8, "title uses the row width, not what the buttons leave")
             var stop = a.shelf.findNamed(a.shelf, "shelf.dashboard.stop")
             verify(stop.mapToItem(a.shelf, 0, 0).x + stop.width <= a.shelf.width, "Stop sharing is on screen")
+            verify(stop.mapToItem(texts, 0, 0).y >= texts.height, "buttons sit under the title, not over it")
         }
 
         function test_add_folds_path_and_lns_until_asked() {

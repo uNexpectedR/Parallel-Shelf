@@ -1176,7 +1176,26 @@ function merge(works, extra, keepSource) {
     return byAddTime(next)
 }
 
-// One card per CID. When the same CID appears twice, keep the oldest dated card.
+// A card this install vouches for: a book you shared, or one you kept.
+// Everything else came from a stranger on the public topic, with an addedAt
+// the stranger chose.
+function isOwnCard(w) {
+    return !!(w && (w.mine === true || w.kept === true))
+}
+
+// Which of two cards for the same CID or name to show. Your own or kept card
+// always wins. Between two strangers' cards the older one wins; a stranger can
+// backdate addedAt, which is why the date never beats an own card.
+function preferCard(prev, w) {
+    var po = isOwnCard(prev)
+    var wo = isOwnCard(w)
+    if (po !== wo) return wo ? w : prev
+    var pa = stampAddedAt(prev.addedAt)
+    var wa = stampAddedAt(w.addedAt)
+    return (wa && (!pa || wa < pa)) ? w : prev
+}
+
+// One card per CID: the same CID is the same file, so this hides nothing.
 function uniqueCid(list) {
     var best = {}
     var order = []
@@ -1192,59 +1211,75 @@ function uniqueCid(list) {
             order.push(cid)
             continue
         }
-        var pa = stampAddedAt(prev.addedAt)
-        var wa = stampAddedAt(w.addedAt)
-        if (wa && (!pa || wa < pa))
-            best[cid] = w
+        best[cid] = preferCard(prev, w)
     }
     var next = []
     for (i = 0; i < order.length; i++) next.push(best[order[i]])
     return next
 }
 
-// One card per title (case/space folded). Same title with two CIDs keeps the oldest dated card.
+// One card per title (case/space folded), but only where an own card is
+// involved: your own or kept card hides a stranger's card with the same
+// title, never the other way round. Two strangers' cards with the same title
+// and different CIDs both stay; folding them would let whoever claims the
+// older addedAt replace or hide the other one for everybody.
 function uniqueTitle(list) {
-    var best = {}
-    var order = []
+    var own = {}
     var i
-    for (i = 0; i < (list || []).length; i++) {
-        var w = list[i]
-        if (!w) continue
+    var all = list || []
+    for (i = 0; i < all.length; i++) {
+        var w = all[i]
+        if (!w || !isOwnCard(w)) continue
         var key = titleKey(w.title)
-        if (!key) continue
-        var prev = best[key]
-        if (!prev) {
-            best[key] = w
-            order.push(key)
+        if (key && !own[key]) own[key] = w
+    }
+    var next = []
+    var seenOwn = {}
+    for (i = 0; i < all.length; i++) {
+        var x = all[i]
+        if (!x) continue
+        var k = titleKey(x.title)
+        if (!k) continue
+        if (own[k]) {
+            if (seenOwn[k]) continue
+            seenOwn[k] = true
+            next.push(own[k])
             continue
         }
-        var pa = stampAddedAt(prev.addedAt)
-        var wa = stampAddedAt(w.addedAt)
-        if (wa && (!pa || wa < pa))
-            best[key] = w
+        next.push(x)
     }
-    var next = []
-    for (i = 0; i < order.length; i++) next.push(best[order[i]])
     return next
 }
 
+// Cards to show. Same CID: one card (own first). Same title or a title that
+// is an own card's author (the swapped title/author upload): the own card
+// stays and the stranger's is folded under it. A stranger's card never hides
+// another card, whatever addedAt it claims.
 function uniqueCards(list) {
     var ordered = byAddTime(uniqueCid(list))
     var titles = {}
     var authors = {}
-    var out = []
     var i
+    for (i = 0; i < ordered.length; i++) {
+        var o = ordered[i]
+        if (!isOwnCard(o)) continue
+        var ot = titleKey(o.title)
+        var oa = authorKey(o.author)
+        if (ot) titles[ot] = true
+        if (oa) authors[oa] = true
+    }
+    var out = []
     for (i = 0; i < ordered.length; i++) {
         var w = ordered[i]
         if (!w) continue
-        var t = titleKey(w.title)
-        var a = authorKey(w.author)
-        if (t && (titles[t] || authors[t]))
-            continue
-        if (a && titles[a])
-            continue
-        if (t) titles[t] = true
-        if (a) authors[a] = true
+        if (!isOwnCard(w)) {
+            var t = titleKey(w.title)
+            var a = authorKey(w.author)
+            if (t && (titles[t] || authors[t]))
+                continue
+            if (a && titles[a])
+                continue
+        }
         out.push(w)
     }
     return out
@@ -1912,7 +1947,9 @@ function readAnnouncement(body) {
     var cid = cleanText(obj.cid, 200)
     var listed = []
     if (Array.isArray(obj.works)) {
-        listed = merge(obj.works, null, false)
+        // A sender packs at most DELIVERY_WORKS_MAX works (catalogPointer);
+        // a longer list did not come from Parallel Shelf.
+        listed = merge(obj.works.slice(0, DELIVERY_WORKS_MAX), null, false)
     }
     var retracts = []
     if (Array.isArray(obj.retracts)) {

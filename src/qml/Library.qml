@@ -3523,12 +3523,22 @@ Item {
         return false
     }
 
+    // Your Shelf only. Parallel Shelf titles come from strangers: checking
+    // them would let anyone stop a book from being added by listing its
+    // title (or naming it as an author) first.
     function titleAlreadyListed(title, author) {
+        return Catalog.nameOnShelf(ownWorks(), title, author)
+    }
+
+    function ownWorks() {
+        var out = []
         var shown = displayWorks(works)
-        var hidden = hiddenCardList()
-        if (Catalog.nameOnShelf(shown, title, author)) return true
-        if (Catalog.nameOnShelf(hidden, title, author)) return true
-        return false
+        var i
+        for (i = 0; i < shown.length; i++) {
+            if (shown[i] && (isMine(shown[i]) || shown[i].kept === true))
+                out.push(shown[i])
+        }
+        return out
     }
 
     function persistUniqueKept() {
@@ -6390,7 +6400,7 @@ Item {
         else if (!path) problem = "Choose a file."
         else if (path.charAt(0) !== "/") problem = "Use the full path to the file, starting with /."
         else if (!Catalog.kindOf(filename)) problem = Catalog.SUPPORTED_FILES
-        else if (works.length >= Catalog.WORKS_MAX) problem = "The shelf is full."
+        else if (ownWorks().length >= Catalog.WORKS_MAX) problem = "Your Shelf is full."
         else if (chainCid && cidAlreadyListed(chainCid)) problem = Catalog.ALREADY_ON_SHELF
         else if (titleAlreadyListed(title, author)) problem = Catalog.ALREADY_ON_SHELF
         else if (storageState === "starting") problem = "Logos Storage is still starting. Try again in a moment."

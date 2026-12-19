@@ -204,30 +204,42 @@ test("two different CIDs stay two cards even with the same title", () => {
   assert.equal(merged.map((w) => w.cid).sort().join(","), "zDvA,zDvB,zDvC")
 })
 
-test("uniqueCards keeps oldest title and folds case/space", () => {
-  const older = { id: "a", title: "The era of internet anonymity is over",
-                  filename: "a.pdf", cid: "zDvOld", addedAt: 1797348206333 }
-  const newer = { id: "b", title: "  THE ERA OF INTERNET ANONYMITY IS OVER  ",
-                  filename: "b.pdf", cid: "zz3New", addedAt: 1797349730682 }
+test("uniqueCards folds a stranger's same-title card under your own, case/space folded", () => {
+  const mine = { id: "a", title: "The era of internet anonymity is over", mine: true,
+                 filename: "a.pdf", cid: "zDvOld", addedAt: 1797348206333 }
+  const theirs = { id: "b", title: "  THE ERA OF INTERNET ANONYMITY IS OVER  ",
+                   filename: "b.pdf", cid: "zz3New", addedAt: 1797349730682 }
   const other = { id: "c", title: "Eric S Raymond", filename: "c.pdf",
                   cid: "zDvEric", addedAt: 1797510534370 }
   assert.equal(c.titleKey("  THE ERA OF INTERNET ANONYMITY IS OVER  "),
                "the era of internet anonymity is over")
-  assert.equal(c.titleOnShelf([older, other], "The ERA of internet anonymity is over"), true)
-  assert.equal(c.titleOnShelf([older, other], "Eric S Raymond"), true)
-  assert.equal(c.titleOnShelf([older, other], "Pride and Prejudice"), false)
-  const u = c.uniqueCards([newer, older, other])
-  assert.equal(u.length, 2)
-  assert.equal(u[0].cid, "zDvOld")
-  assert.equal(u[1].cid, "zDvEric")
-  const listed = c.uniqueCards(c.merge([older, other, newer], null))
-  assert.equal(listed.length, 2)
-  assert.equal(listed.find((w) => c.titleKey(w.title) === c.titleKey(older.title)).cid, "zDvOld")
+  assert.equal(c.titleOnShelf([mine, other], "The ERA of internet anonymity is over"), true)
+  assert.equal(c.titleOnShelf([mine, other], "Eric S Raymond"), true)
+  assert.equal(c.titleOnShelf([mine, other], "Pride and Prejudice"), false)
+  const u = c.uniqueCards([theirs, mine, other])
+  same(u.map((w) => w.cid), ["zDvOld", "zDvEric"])
 })
 
-test("title-in-author is a duplicate; same author with two titles is not", () => {
+test("two strangers' cards with the same title and different CIDs both stay", () => {
+  const older = { id: "a", title: "Walden", filename: "a.pdf", cid: "zDvA", addedAt: 1 }
+  const newer = { id: "b", title: "WALDEN", filename: "b.pdf", cid: "zDvB", addedAt: 2 }
+  same(c.uniqueCards([newer, older]).map((w) => w.cid), ["zDvA", "zDvB"])
+  same(c.uniqueCards(c.merge([older, newer], null)).map((w) => w.cid), ["zDvA", "zDvB"])
+})
+
+test("the same CID is one card, and your own copy beats an older-dated stranger's", () => {
+  const mine = { id: "m", title: "River", filename: "r.txt", cid: "zDvR", addedAt: 500, mine: true }
+  const theirs = { id: "t", title: "River (scan)", filename: "r.txt", cid: "zDvR", addedAt: 1 }
+  const u = c.uniqueCid([theirs, mine])
+  assert.equal(u.length, 1)
+  assert.equal(u[0].id, "m")
+  const twoStrangers = c.uniqueCid([{ ...theirs, id: "t2", addedAt: 9 }, theirs])
+  assert.equal(twoStrangers[0].id, "t")
+})
+
+test("title-in-author: a stranger's swapped upload folds under your own book only", () => {
   const pride = { id: "p", title: "Pride and Prejudice", author: "Jane Austen",
-                  filename: "p.epub", cid: "zDvPride", addedAt: 1 }
+                  filename: "p.epub", cid: "zDvPride", addedAt: 1, mine: true }
   const swapped = { id: "s", title: "Austen scan", author: "Pride and Prejudice",
                     filename: "s.pdf", cid: "zDvSwap", addedAt: 2 }
   const murphy = { id: "m", title: "Joseph Murphy",
@@ -245,18 +257,52 @@ test("title-in-author is a duplicate; same author with two titles is not", () =>
   assert.equal(c.writerIsListedTitle([pride], "Pride and Prejudice"), true)
   assert.equal(c.nameOnShelf([pride], "Austen scan", "Pride and Prejudice"), true)
   assert.equal(c.nameOnShelf([pride, eric], "LAN Zine", "Unknown author"), false)
-  const collapsed = c.uniqueCards([pride, swapped])
-  assert.equal(collapsed.length, 1)
-  assert.equal(collapsed[0].cid, "zDvPride")
-  const laterTitle = c.uniqueCards([murphy, {
-    id: "m2", title: "The Power of Your Subconcious Mind", author: "Joseph Murphy",
-    filename: "m2.pdf", cid: "zDvReal", addedAt: 6,
-  }])
-  assert.equal(laterTitle.length, 1)
-  assert.equal(laterTitle[0].cid, "zDvMurph")
-  const twoEric = c.uniqueCards([ray, eric])
-  assert.equal(twoEric.length, 2)
-  assert.equal(twoEric.map((w) => w.cid).sort().join(","), "zDvEric,zDvRay")
+  same(c.uniqueCards([pride, swapped]).map((w) => w.cid), ["zDvPride"])
+  // Strangers only: the mislabelled upload does not hide the real one.
+  const real = { id: "m2", title: "The Power of Your Subconcious Mind", author: "Joseph Murphy",
+                 filename: "m2.pdf", cid: "zDvReal", addedAt: 6 }
+  same(c.uniqueCards([murphy, real]).map((w) => w.cid), ["zDvMurph", "zDvReal"])
+  same(c.uniqueCards([ray, eric]).map((w) => w.cid).sort(), ["zDvEric", "zDvRay"])
+})
+
+// One message on the public topic, as Library.applyCatalogList takes it in.
+function receive(shelf, message) {
+  const ann = c.readAnnouncement(JSON.stringify(message))
+  return c.uniqueCards(c.merge(shelf, c.uniqueCards(ann.works)))
+}
+
+test("a stranger cannot take over a listed title by backdating addedAt", () => {
+  const now = Date.now()
+  const mine = { id: "a1", title: "Moby Dick", author: "Herman Melville", filename: "moby.epub",
+                 cid: "zDvRealMoby", size: 9, addedAt: now - 3600e3, mine: true, source: "/home/a/moby.epub" }
+  const bob = { id: "b1", title: "Walden", author: "Thoreau", filename: "walden.pdf",
+                cid: "zDvRealWalden", size: 9, addedAt: now - 1800e3 }
+  const shelf = c.merge([mine, bob], null, true)
+  const after = receive(shelf, { kind: "shelf", cid: "", works: [
+    { id: "x1", title: "moby  DICK", author: "Herman Melville", filename: "moby.epub", cid: "zDvEVIL", size: 1, addedAt: 1 },
+    { id: "x2", title: "walden", author: "Thoreau", filename: "w.pdf", cid: "zDvEVIL2", size: 1, addedAt: 1 },
+  ] })
+  const cids = after.map((w) => w.cid)
+  assert.ok(cids.includes("zDvRealMoby"), "your own book stays")
+  assert.ok(!cids.includes("zDvEVIL"), "the copy of your title folds under yours")
+  assert.ok(cids.includes("zDvRealWalden"), "another stranger's book is not replaced")
+})
+
+test("a stranger cannot hide a book by naming it as an author", () => {
+  const bob = { id: "b1", title: "Walden", author: "Thoreau", filename: "walden.pdf",
+                cid: "zDvRealWalden", size: 9, addedAt: Date.now() - 1800e3 }
+  const after = receive([bob], { kind: "shelf", cid: "", works: [
+    { id: "x", title: "zzz", author: "Walden", filename: "z.txt", cid: "zDvZ", size: 1, addedAt: 1 },
+  ] })
+  assert.ok(after.some((w) => w.cid === "zDvRealWalden"))
+})
+
+test("an announcement carries at most DELIVERY_WORKS_MAX works", () => {
+  const works = []
+  for (let i = 0; i < 300; i++)
+    works.push({ id: "j" + i, title: "junk " + i, filename: "j.txt", cid: "zDvJ" + i, size: 1, addedAt: 1 + i })
+  const ann = c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "", works }))
+  assert.equal(ann.works.length, c.DELIVERY_WORKS_MAX)
 })
 
 test("cidOnShelf is true for Your Shelf and Parallel catalog CIDs", () => {

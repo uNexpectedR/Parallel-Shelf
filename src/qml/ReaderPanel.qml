@@ -798,7 +798,7 @@ Rectangle {
                     textFormat: Text.PlainText
                     color: panel.pal.ink
                     font.pixelSize: 12
-                    text: "Remove this book from Your Shelf and delete its local copy? It will stay on Parallel Shelf."
+                    text: "Remove this book from Your Shelf? It goes back to Parallel Shelf, and the copy you downloaded stays on this computer so it still opens offline."
                 }
 
                 Flow {

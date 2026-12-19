@@ -203,10 +203,12 @@ Item {
                     && ben2.shelf.shownOthers[0].cid === work.cid
             }, 5000, "book moves back to Parallel Shelf after Remove")
             compare(!!ben2.shelf.shownOthers[0].kept, false)
-            tryVerify(function () {
-                return TestFileBytes.fileSize(holdPath) <= 0
-            }, 5000, "local copy is deleted from disk")
-            compare(TestFileBytes.readHold(work.cid), "")
+            // 0.3.6 keeps downloaded files (dest) across Remove and restart, so the
+            // book still opens from Parallel Shelf without a fetch. Only the hold
+            // record goes.
+            tryVerify(function () { return TestFileBytes.readHold(work.cid) === "" }, 5000,
+                      "hold record is forgotten")
+            compare(TestFileBytes.fileSize(holdPath), story.length, "the downloaded copy stays on disk")
         }
 
         function test_download_other_book_also_keeps_it() {

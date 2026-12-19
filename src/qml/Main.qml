@@ -823,13 +823,23 @@ Item {
         var words = { starting: "starting", running: "running", down: "not running" }
         var prefix = root.narrow ? "" : "Logos "
         var del = prefix + "Delivery: " + words[library.deliveryState]
-        if (library.deliveryNetwork)
-            del += " · " + library.deliveryNetwork
-        if (library.deliveryConnection)
-            del += " · " + library.deliveryConnection
-        else if (library.historyWaitingConnected)
-            del += " · waiting"
+        // Only words a reader understands. The network id and any raw
+        // status token (an enum name, or an error such as "nosuchmethod")
+        // belong in the Dashboard log, not in the always-on status line.
+        if (library.deliveryConnection) {
+            var conn = root.connectionWords(library.deliveryConnection)
+            if (conn) del += " · " + conn
+        } else if (library.historyWaitingConnected) {
+            del += " · waiting for peers"
+        }
         return prefix + "Storage: " + words[library.storageState] + " · " + del
+    }
+
+    function connectionWords(state) {
+        // "Connected" adds nothing to "running"; unknown values are dropped.
+        if (state === "PartiallyConnected") return "few peers"
+        if (state === "Disconnected") return "no peers"
+        return ""
     }
 
     function mineEmptyLine() {

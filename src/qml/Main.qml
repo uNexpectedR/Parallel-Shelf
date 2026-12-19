@@ -1682,7 +1682,7 @@ Item {
             anchors.bottom: parent.bottom
             anchors.bottomMargin: root.narrow ? 10 : 16
             width: root.narrow
-                   ? Math.max(0, parent.width - 36 - 72)
+                   ? Math.max(0, parent.width - 36)
                    : Math.min(implicitWidth, Math.max(0, parent.width - 36 - countText.implicitWidth - 84))
             elide: Text.ElideRight
             color: "#f5fbff"
@@ -1697,9 +1697,12 @@ Item {
             id: dashboardToggle
             objectName: "shelf.dashboardToggle"
             z: 8
-            anchors.left: statusText.right
-            anchors.leftMargin: 10
-            anchors.bottom: statusText.bottom
+            // Narrow: the status line fills the width, so Dashboard and
+            // Retry move up to the book-count line instead of running off
+            // the right edge.
+            anchors.left: root.narrow ? parent.left : statusText.right
+            anchors.leftMargin: root.narrow ? 18 : 10
+            anchors.bottom: root.narrow ? countText.bottom : statusText.bottom
             color: "#d0e4f0"
             font.pixelSize: 12
             font.family: "Avenir Next"
@@ -1709,7 +1712,7 @@ Item {
             text: "Dashboard"
             MouseArea {
                 anchors.fill: parent
-                anchors.margins: -6
+                anchors.margins: -12
                 cursorShape: Qt.PointingHandCursor
                 onClicked: {
                     if (Date.now() < root.dashClickReadyAt)
@@ -1725,8 +1728,8 @@ Item {
             z: 8
             visible: library.storageState === "down" || library.deliveryState === "down" || library.reconnectNeeded
             anchors.left: dashboardToggle.right
-            anchors.leftMargin: 10
-            anchors.bottom: statusText.bottom
+            anchors.leftMargin: root.narrow ? 16 : 10
+            anchors.bottom: dashboardToggle.bottom
             color: "#d0e4f0"
             font.pixelSize: 12
             font.family: "Avenir Next"
@@ -1736,7 +1739,7 @@ Item {
             text: "Retry"
             MouseArea {
                 anchors.fill: parent
-                anchors.margins: -6
+                anchors.margins: -12
                 cursorShape: Qt.PointingHandCursor
                 onClicked: root.retryShelf()
             }

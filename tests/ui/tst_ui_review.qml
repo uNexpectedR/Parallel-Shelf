@@ -81,5 +81,23 @@ Item {
             compare(mine.canRetry, true)
             compare(mine.actionText, "", "no Add while Storage is down")
         }
+
+        function test_status_links_stay_on_screen_when_narrow() {
+            var a = install()
+            a.width = 390
+            running(a)
+            a.shelf.library.reconnectNeeded = true
+            wait(50)
+            var dash = a.shelf.findNamed(a.shelf, "shelf.dashboardToggle")
+            var retry = a.shelf.findNamed(a.shelf, "shelf.retry")
+            verify(dash && retry && retry.visible)
+            var r = retry.mapToItem(a.shelf, 0, 0)
+            verify(r.x + retry.width <= a.shelf.width, "Retry is inside the window at 390 px")
+            var d = dash.mapToItem(a.shelf, 0, 0)
+            verify(d.x >= 0 && d.x + dash.width <= a.shelf.width, "Dashboard is inside the window")
+            a.shelf.dashClickReadyAt = 0   // the view ignores Dashboard clicks for 5 s after start
+            mouseClick(dash)
+            verify(a.shelf.dashboardOpen, "Dashboard opens from the narrow layout")
+        }
     }
 }

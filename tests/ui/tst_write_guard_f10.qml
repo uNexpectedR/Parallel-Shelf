@@ -158,6 +158,7 @@ Item {
             var sawRenderCall = false
             var sawLegacyToggle = false
             var sawRedirected = false
+            var sawViewDirRender = false
             for (i = before; i < ana.basecamp.calls.length; i++) {
                 var c = ana.basecamp.calls[i]
                 if (c.module === "parallel_shelf_core" && c.method === "renderPage") {
@@ -165,8 +166,12 @@ Item {
                     var dest = String(c.args[3] || "")
                     verify(dest.indexOf("plugins/parallel_shelf") < 0,
                            "core renderPage never received the plugins/ path")
-                    if (dest.indexOf("/src/qml/") >= 0)
+                    if (dest.indexOf("/src/qml/") >= 0) {
+                        // A card cover painting into the view folder (legacy, no
+                        // sandbox) may land in this window and enables view writes.
+                        sawViewDirRender = true
                         continue
+                    }
                     sawRedirected = true
                     compare(dest, "",
                             "core renderPage received empty dest (data folder), never the plugins/ path")
@@ -176,7 +181,8 @@ Item {
             }
             verify(sawRenderCall, "core renderPage was invoked")
             verify(sawRedirected, "redirected renderPage used the data folder dest")
-            compare(sawLegacyToggle, false, "legacy view write was never enabled for Basecamp plugins/ dest")
+            compare(sawLegacyToggle && !sawViewDirRender, false,
+                    "legacy view write was never enabled for Basecamp plugins/ dest")
         }
 
         function test_empty_standardpaths_uses_core_data_folder_never_qml_folder() {

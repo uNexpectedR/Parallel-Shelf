@@ -3518,9 +3518,9 @@ Item {
     function cidAlreadyListed(cid) {
         cid = Catalog.cleanText(cid, 200)
         if (!cid) return false
-        if (Catalog.cidOnShelf(works, cid)) return true
-        if (Catalog.cidOnShelf(hiddenCardList(), cid)) return true
-        return false
+        // Hidden cards are books you stopped sharing. Sharing one again is
+        // allowed: putCard takes it off the withdrawn list.
+        return Catalog.cidOnShelf(works, cid)
     }
 
     // Your Shelf only. Parallel Shelf titles come from strangers: checking

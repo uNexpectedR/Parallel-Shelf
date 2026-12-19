@@ -468,6 +468,24 @@ Item {
             compare(ana.shelf.shownOthers[0].cid, benCid)
         }
 
+        function test_share_again_after_stop_sharing() {
+            var ana = install()
+            running(ana)
+            var bytes = "A book shared, stopped, then shared again"
+            var path = file("Documents/again-book.txt", bytes)
+            share(ana, "Again Book", "Ana", path)
+            var cid = ana.shelf.library.works[0].cid
+            ana.shelf.library.stopSharing(ana.shelf.library.works[0])
+            tryVerify(function () { return !ana.shelf.library.stoppingShare }, 5000, "Stop sharing finished")
+            compare(ana.shelf.shownMine.length, 0)
+            verify(ana.shelf.library.isWithdrawnCid(cid), "stopped CID is withdrawn")
+
+            share(ana, "Again Book", "Ana", path)
+            compare(ana.shelf.shownMine.length, 1, "the book is back on Your Shelf")
+            compare(ana.shelf.shownMine[0].cid, cid)
+            verify(!ana.shelf.library.isWithdrawnCid(cid), "sharing again lifts the withdrawal")
+        }
+
         function test_stop_sharing_remove_timeout_reports_and_still_cleans_up() {
             var ana = install({ hangRemoveDone: true })
             running(ana)

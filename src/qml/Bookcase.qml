@@ -420,7 +420,10 @@ Item {
                                             coverArt.armedCid = scid
                                             coverArt.coverSandboxUrl = gotUrl
                                             coverArt.coverSrc = gotUrl
-                                            if (prev && prev !== gotUrl && bay.app
+                                            // gotUrl arrives with its own reference. Drop the one
+                                            // held for prev even when it is the same cached url,
+                                            // or every re-arm of this card leaks one reference.
+                                            if (prev && bay.app
                                                     && typeof bay.app.releaseSandboxImageUrl === "function")
                                                 bay.app.releaseSandboxImageUrl(prev)
                                             return

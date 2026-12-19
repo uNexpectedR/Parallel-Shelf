@@ -2557,8 +2557,12 @@ Item {
             var coverUrl = String(cover.source)
             var src0 = ana.basecamp.sandboxImages.sourceForCount
             verify(src0 >= 1, "cover asked SandboxImages for a URL")
-            compare(ana.basecamp.sandboxImages.releaseCount, 0)
-            compare(ana.basecamp.sandboxImages.activeCount(), 1)
+            // The cover thumbnail encoder borrows a second url while it shrinks the
+            // cover for the catalog, and gives it back when done (or stuck).
+            tryVerify(function () { return ana.basecamp.sandboxImages.activeCount() === 1 }, 6000,
+                      "only the cover's url stays active once the thumbnail is encoded")
+            verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(coverUrl) < 0, "the cover's url is kept")
+            src0 = ana.basecamp.sandboxImages.sourceForCount
 
             // Open page 0: reuses cached sandbox URL already held by the cover.
             var dataCallsBeforeOpen = dataUrlCalls(ana, work.cid, 0, 0)

@@ -238,6 +238,7 @@ Item {
     property string fileSession: ""
     property var files: null                 // FileBytes.qml: FolderListModel sizes, core readPiece
     property var sandboxSourceFor: null      // Main: data URL -> sandbox image:// url
+    property var sandboxRelease: null        // Main: free a url from sandboxSourceFor
     property string fileDisk: ""
     property string fileSource: ""
     property string filePending: ""
@@ -7366,6 +7367,15 @@ Item {
         property int thumbTries: 0
         property bool thumbAwaitPaint: false
 
+        // A source that never loads or a Canvas that never paints (no window,
+        // offscreen) would stall the queue for good and keep its sandbox url.
+        Timer {
+            id: thumbWatch
+            interval: 4000
+            repeat: false
+            onTriggered: if (coverShrink.thumbBusy && coverShrink.thumbJob) coverShrink.failJob()
+        }
+
         Image {
             id: coverShrinkSrc
             width: 96
@@ -7447,18 +7457,33 @@ Item {
             coverShrinkCanvas.height = 144
             coverShrinkSrc.source = ""
             coverShrinkSrc.source = thumbJob.mapped || thumbJob.url
+            thumbWatch.restart()
             if (coverShrinkSrc.status === Image.Ready)
                 Qt.callLater(encodeOnce)
+        }
+
+        // A sandbox url the shrinker asked for is freed once the job no longer
+        // shows it; otherwise every shared cover leaks one SandboxImages entry.
+        function releaseMapped(job) {
+            if (!job || !job.usedSandbox || !job.mapped)
+                return
+            job.usedSandbox = false
+            if (typeof lib.sandboxRelease === "function") {
+                try { lib.sandboxRelease(job.mapped) } catch (e) {}
+            }
         }
 
         function failJob() {
             if (thumbJob && thumbJob.usedSandbox && thumbJob.url
                     && coverShrinkSrc.source !== thumbJob.url) {
-                thumbJob.usedSandbox = false
+                releaseMapped(thumbJob)
+                thumbWatch.restart()
                 coverShrinkSrc.source = thumbJob.url
                 return
             }
             var cb = thumbJob && thumbJob.done
+            releaseMapped(thumbJob)
+            thumbWatch.stop()
             thumbJob = null
             thumbAwaitPaint = false
             if (typeof cb === "function")
@@ -7499,6 +7524,8 @@ Item {
                 bytes = Catalog.rasterFromDataUrl(url)
             }
             var cb = thumbJob.done
+            releaseMapped(thumbJob)
+            thumbWatch.stop()
             thumbJob = null
             if (typeof cb === "function")
                 cb(bytes && bytes.length <= Catalog.COVER_PNG_MAX ? url : "")

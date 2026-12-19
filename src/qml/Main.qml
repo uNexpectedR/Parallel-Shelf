@@ -1523,6 +1523,12 @@ Item {
                 return url
             }
         }
+        sandboxRelease: function (url) {
+            var api = root.sandboxImagesApi()
+            if (api && typeof api.release === "function") {
+                try { api.release(url) } catch (e) {}
+            }
+        }
 
         onWorksChanged: root.refresh()
         onCoverFileRevChanged: root.refresh()

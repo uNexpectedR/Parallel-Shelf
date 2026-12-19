@@ -75,13 +75,13 @@ test("the folder of a file is its parent directory", () => {
   assert.equal(c.folderOf("relative.pdf"), "")
 })
 
-test("a fetched file name is <id>.<ext> under AppData/parallel-shelf", () => {
-  assert.equal(c.destFileName(night), "b2.mp3")
-  assert.equal(c.localName(night), "b2.mp3")
+test("a fetched file name is <id>-<cid tag>.<ext> under AppData/parallel-shelf", () => {
+  assert.equal(c.destFileName(night), "b2-zdvnight.mp3")
+  assert.equal(c.localName(night), "b2-zdvnight.mp3")
   assert.equal(c.destPath(night, "/Users/ana/Library/Application Support/app"),
-               "/Users/ana/Library/Application Support/app/parallel-shelf/b2.mp3")
+               "/Users/ana/Library/Application Support/app/parallel-shelf/b2-zdvnight.mp3")
   assert.equal(c.destPath(night, "/Users/ana/Library/Application Support/app/parallel-shelf"),
-               "/Users/ana/Library/Application Support/app/parallel-shelf/b2.mp3")
+               "/Users/ana/Library/Application Support/app/parallel-shelf/b2-zdvnight.mp3")
   assert.equal(c.destPath({ id: "../../etc/passwd", filename: "x.mp3" }, "/data"),
                "/data/parallel-shelf/etcpasswd.mp3")
   assert.equal(c.destPath({ id: "ok", filename: "scan.pdf" }, "/tmp"), "")
@@ -148,9 +148,21 @@ test("merging two shelves keeps every work once, oldest first", () => {
 test("a later catalog cannot rewrite a work that is already listed", () => {
   const forged = { ...river, title: "Something else", cid: "zDvElsewhere" }
   const merged = c.merge([river], [forged])
-  assert.equal(merged.length, 1)
-  assert.equal(merged[0].title, "River")
-  assert.equal(merged[0].cid, "zDvRiver")
+  const kept = merged.find((w) => w.cid === "zDvRiver")
+  assert.equal(kept.title, "River")
+  assert.equal(kept.id, "a1")
+  // The reused id is a different work (other CID): its own card and id.
+  const other = merged.find((w) => w.cid === "zDvElsewhere")
+  assert.ok(other.id !== "a1")
+})
+
+test("a stranger reusing a listed id cannot push the real book out, even arriving first", () => {
+  const real = { id: "bk-walden", title: "Walden", author: "Thoreau", filename: "walden.epub", cid: "zDvRealWalden", addedAt: 1 }
+  const evil = { ...real, cid: "zDvEVIL", addedAt: 2 }
+  // Store history is read newest-first, so a newcomer can meet the copy first.
+  const shelf = c.merge(c.merge([], [evil]), [real])
+  same(shelf.map((w) => w.cid).sort(), ["zDvEVIL", "zDvRealWalden"])
+  assert.notEqual(c.destFileName(real), c.destFileName(evil))
 })
 
 test("re-uploads of the same CID collapse to the first card", () => {

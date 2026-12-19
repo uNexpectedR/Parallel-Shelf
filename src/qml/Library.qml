@@ -1513,7 +1513,7 @@ Item {
 
     function liveDestPath(work) {
         var root = destRoot()
-        var id = Catalog.safeId(work && work.id)
+        var id = Catalog.destId(work)
         var ext = Catalog.extensionOf(work && work.filename) || "pdf"
         if (!root || !id)
             return ""
@@ -3440,7 +3440,7 @@ Item {
 
     function destKey(work) {
         if (!work) return ""
-        return Catalog.safeId(work.id) || Catalog.cleanText(work.cid, 200) || ""
+        return Catalog.destId(work) || Catalog.cleanText(work.cid, 200) || ""
     }
 
     function destFolder() {
@@ -4196,7 +4196,7 @@ Item {
         // Ask parallel_shelf_core for a path inside its own app folder instead
         // of building a view-local StandardPaths path under ~/Library.
         if (files && typeof files.fetchDest === "function" && typeof files.caller === "function") {
-            var id = Catalog.safeId(work && work.id) || "book"
+            var id = Catalog.destId(work) || "book"
             var ext = Catalog.extensionOf(work && work.filename) || "pdf"
             files.fetchDest(id, ext, function (dest) {
                 log("destFor cid=" + (work && work.cid) + " dest=" + dest)

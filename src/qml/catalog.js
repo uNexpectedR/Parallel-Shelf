@@ -141,8 +141,23 @@ function safeId(raw) {
 
 // Filename only: <id>.<ext>. The directory is owned by parallel_shelf_core
 // (fetchDest).
+// Local file key for a work's downloaded copy. Strangers choose `id`, so two
+// entries can carry the same one; the CID tag keeps their files apart, and
+// the name no longer depends on which entry arrived first.
+function cidTag(cid) {
+    var c = String(cid || "").replace(/[^A-Za-z0-9]/g, "")
+    return c.substring(Math.max(0, c.length - 12)).toLowerCase()
+}
+
+function destId(work) {
+    var id = safeId(work && work.id).substring(0, 34)
+    var tag = cidTag(work && work.cid)
+    if (!tag) return id
+    return (id ? id + "-" : "") + tag
+}
+
 function destFileName(work) {
-    var id = safeId(work && work.id) || "book"
+    var id = destId(work) || "book"
     var ext = extensionOf(work && work.filename)
     if (AUDIO_EXT.indexOf(ext) < 0 && BOOK_EXT.indexOf(ext) < 0) ext = "pdf"
     return id + "." + ext
@@ -1098,7 +1113,13 @@ function takeWork(map, order, work, keepSource) {
     var id = safeId(work.id)
     if (!title || !cid || !kind || !id) return
     var addedAt = stampAddedAt(work.addedAt)
-    var existing = map[id] || map["cid:" + cid]
+    // The same CID is the same work. An id already taken by another CID is a
+    // different work: give it its own id instead of folding it into (or, when
+    // it arrives first, pushing out) the one that holds the id.
+    var existing = map["cid:" + cid]
+    if (!existing && map[id] && map[id].cid !== cid)
+        id = safeId(id.substring(0, 34) + "-" + cidTag(cid))
+    if (!existing && map[id]) existing = map[id]
     if (existing) {
         if (addedAt > 0 && (!existing.addedAt || addedAt < existing.addedAt))
             existing.addedAt = addedAt

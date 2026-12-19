@@ -12,6 +12,9 @@ Item {
     property bool syncing: false
     property bool canRetry: false
     signal retryRequested()
+    /// One way forward from an empty bay ("Add a book"); empty = none.
+    property string actionText: ""
+    signal actionRequested()
     property alias grid: grid
     property int post: 18
     property int rail: 16
@@ -931,7 +934,8 @@ Item {
             width: Math.max(0, parent.width - 24)
             y: Math.max(0, (Math.min(parent.height, grid.cellHeight - 22) - height) / 2)
             spacing: 12
-            visible: bay.works.length === 0 && (bay.emptyLine.length > 0 || bay.syncing || bay.canRetry)
+            visible: bay.works.length === 0 && (bay.emptyLine.length > 0 || bay.syncing || bay.canRetry
+                                                || bay.actionText.length > 0)
             z: 2
 
             Item {
@@ -987,6 +991,16 @@ Item {
                 font.pixelSize: 14
                 font.family: "Avenir Next"
                 text: bay.emptyLine
+            }
+
+            ShelfButton {
+                objectName: "shelfActionButton"
+                visible: bay.actionText.length > 0 && !bay.canRetry
+                anchors.horizontalCenter: parent.horizontalCenter
+                pal: bay.app ? bay.app.roomPal : bay.pal
+                primary: true
+                text: bay.actionText
+                onClicked: bay.actionRequested()
             }
 
             Rectangle {

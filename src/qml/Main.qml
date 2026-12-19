@@ -844,7 +844,22 @@ Item {
 
     function mineEmptyLine() {
         if (root.query) return "Nothing of yours matches that search."
-        return "Nothing here yet. Use Add to the shelf to share a book."
+        if (library.storageState === "down")
+            return "Logos Storage is not running, so you cannot add a book yet. Check it is installed in Basecamp, then Retry."
+        if (library.storageState === "starting") return "Starting Logos Storage…"
+        return "Books you share stand here. Everyone with Parallel Shelf can open them."
+    }
+
+    /// Your Shelf's own way forward while it is empty and Storage is up.
+    function mineEmptyAction() {
+        if (root.query || root.shownMine.length > 0) return ""
+        return library.storageState === "running" ? "Add a book" : ""
+    }
+
+    function openAdd() {
+        upload.note = ""
+        upload.incomingNote = ""
+        root.adding = true
     }
 
     function othersEmptyLine() {
@@ -1752,8 +1767,12 @@ Item {
             works: root.shownMine
             heading: "Your Shelf"
             emptyLine: root.mineEmptyLine()
-            canRetry: (library.storageState === "down" || library.deliveryState === "down" || library.reconnectNeeded) && root.shownMine.length === 0
+            // Your Shelf is local: only Storage being down is a reason to
+            // retry here. Delivery trouble belongs to the Parallel side.
+            canRetry: library.storageState === "down" && root.shownMine.length === 0
             onRetryRequested: root.retryShelf()
+            actionText: root.mineEmptyAction()
+            onActionRequested: root.openAdd()
             // Plain geometry, no anchors: switching anchors on and off at
             // runtime left stale sizes when the window crossed 700 px.
             x: 18
@@ -1892,11 +1911,7 @@ Item {
             pal: root.roomPal
             primary: true
             text: "Add to the shelf"
-            onClicked: {
-                upload.note = ""
-                upload.incomingNote = ""
-                root.adding = true
-            }
+            onClicked: root.openAdd()
         }
 
         Row {

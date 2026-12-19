@@ -57,5 +57,29 @@ Item {
             lib.deliveryConnection = "PartiallyConnected"
             compare(a.shelf.networkLine(), "Logos Storage: running · Logos Delivery: running · few peers")
         }
+
+        function test_your_shelf_empty_offers_add_not_retry() {
+            var a = install()
+            running(a)
+            var mine = a.shelf.findNamed(a.shelf, "leftCase")
+            verify(mine)
+            // Delivery trouble is not a reason to retry Your Shelf.
+            a.shelf.library.reconnectNeeded = true
+            compare(mine.canRetry, false)
+            compare(mine.actionText, "Add a book")
+            var btn = a.shelf.findNamed(mine, "shelfActionButton")
+            verify(btn && btn.visible)
+            mouseClick(btn)
+            verify(a.shelf.adding, "the action opens Add to the shelf")
+        }
+
+        function test_your_shelf_says_when_storage_is_down() {
+            var a = install({ storageInstalled: false })
+            tryVerify(function () { return a.shelf.library.storageState === "down" }, 8000)
+            var mine = a.shelf.findNamed(a.shelf, "leftCase")
+            verify(a.shelf.mineEmptyLine().indexOf("Logos Storage is not running") === 0)
+            compare(mine.canRetry, true)
+            compare(mine.actionText, "", "no Add while Storage is down")
+        }
     }
 }

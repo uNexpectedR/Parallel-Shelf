@@ -28,6 +28,7 @@ Item {
     readonly property string defaultPdfChainCid: "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
     readonly property string defaultEpubChainCid: Catalog.cidFromLezChunkHash("cb0d439ee71c4a14f18249759ad5bf1f753b201a298ccb0b10b53536bf5818b6")
     property bool resultBeforeAnswer: false   // events overtake the answer to the call
+    property string connectionStatus: "Connected"   // getConnectionStatus answer once Delivery runs
     property bool base64Messages: false       // message bodies arrive base64 encoded
     property bool uploadEvents: true          // Basecamp 0.3 sometimes drops these
     property bool downloadEvents: true        // one Basecamp build dropped Storage done events
@@ -934,7 +935,7 @@ Item {
         if (method === "getConnectionStatus") {
             if (!deliveryRunning)
                 return failed("node is not started")
-            return ok("Connected")
+            return ok(connectionStatus)
         }
         if (method === "getNodeInfo")
             return ok("")

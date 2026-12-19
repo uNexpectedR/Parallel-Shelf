@@ -86,6 +86,12 @@ Item {
             var a = install()
             a.width = 390
             running(a)
+            // Let the first Store answer land (it clears the reconnect state), then
+            // stay Disconnected so nothing clears the state this test sets.
+            tryVerify(function () {
+                return a.shelf.library.historyStoreStarted && !a.shelf.library.historyStoreBusy
+            }, 5000, "first Store answer")
+            a.basecamp.connectionStatus = "Disconnected"
             a.shelf.library.reconnectNeeded = true
             wait(50)
             var dash = a.shelf.findNamed(a.shelf, "shelf.dashboardToggle")

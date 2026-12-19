@@ -99,5 +99,22 @@ Item {
             mouseClick(dash)
             verify(a.shelf.dashboardOpen, "Dashboard opens from the narrow layout")
         }
+
+        function test_dashboard_titles_keep_their_width_when_narrow() {
+            var a = install()
+            a.width = 390
+            running(a)
+            a.shelf.dashYours = [{ title: "Farewell to Westphalia", author: "Jarrad Hope, Peter Ludlow",
+                                   state: "sharing", canStop: true,
+                                   work: { cid: "zTest", title: "Farewell to Westphalia" } }]
+            a.shelf.dashboardOpen = true
+            wait(50)
+            var texts = a.shelf.findNamed(a.shelf, "shelf.dashboard.rowTexts")
+            var panel = a.shelf.findNamed(a.shelf, "shelf.dashboard.panel")
+            verify(texts && panel)
+            verify(texts.width > panel.width * 0.8, "title uses the row width, not what the buttons leave")
+            var stop = a.shelf.findNamed(a.shelf, "shelf.dashboard.stop")
+            verify(stop.mapToItem(a.shelf, 0, 0).x + stop.width <= a.shelf.width, "Stop sharing is on screen")
+        }
     }
 }

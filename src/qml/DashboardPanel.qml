@@ -305,6 +305,10 @@ Item {
             required property int index
             readonly property bool canStop: !!(modelData && modelData.canStop)
             readonly property bool hasWork: !!(modelData && modelData.work && modelData.work.cid)
+            // Narrow: title and author get the full width, the buttons go
+            // on their own line under them instead of squeezing the title
+            // down to "Farewell…".
+            readonly property bool stacked: width < 560
 
             Rectangle {
                 anchors.left: parent.left
@@ -321,14 +325,17 @@ Item {
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.topMargin: 12
-                height: Math.max(rowTexts.height, rowActions.height)
+                height: stacked ? rowTexts.height + 8 + rowActions.height
+                                : Math.max(rowTexts.height, rowActions.height)
 
                 Column {
                     id: rowTexts
+                    objectName: "shelf.dashboard.rowTexts"
                     anchors.left: parent.left
-                    anchors.right: rowActions.left
-                    anchors.rightMargin: 14
-                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.right: stacked ? parent.right : rowActions.left
+                    anchors.rightMargin: stacked ? 0 : 14
+                    anchors.top: stacked ? parent.top : undefined
+                    anchors.verticalCenter: stacked ? undefined : parent.verticalCenter
                     spacing: 4
 
                     Item {
@@ -394,8 +401,11 @@ Item {
 
                 Row {
                     id: rowActions
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.right: stacked ? undefined : parent.right
+                    anchors.left: stacked ? parent.left : undefined
+                    anchors.top: stacked ? rowTexts.bottom : undefined
+                    anchors.topMargin: stacked ? 8 : 0
+                    anchors.verticalCenter: stacked ? undefined : parent.verticalCenter
                     spacing: 8
 
                     ShelfButton {

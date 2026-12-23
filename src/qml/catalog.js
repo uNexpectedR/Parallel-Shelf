@@ -27,6 +27,10 @@ var QUEUE_MAX = 20
 var PAGE_CHARS = 5000
 var DELIVERY_WORKS_MAX = 50
 var DELIVERY_BYTES_MAX = 49152
+// A message longer than twice that (or with more take-backs or signed titles than fit in one) did not
+// come from Parallel Shelf.
+var MESSAGE_CHARS_MAX = 100000
+var MESSAGE_ITEMS_MAX = 200
 var COVER_INLINE_MAX = 16000
 var COVER_PNG_MAX = 12000
 var BOOK_EXT = ["pdf", "epub", "txt", "md"]
@@ -76,14 +80,16 @@ function cleanText(raw, max) {
     if (raw === null || raw === undefined) return ""
     var t = typeof raw === "string" ? raw : String(raw)
     if (t.length <= max && !_notClean.test(t)) return t
-    var s = t.replace(/^\s+|\s+$/g, "").replace(/\s+/g, " ")
+    // trim(), and cut before the rest: /^\s+|\s+$/ looks at a long run of spaces again from every
+    // one of them, which took a minute for a title of 200,000.
+    var s = t.trim().substring(0, max * 8 + 200).replace(/\s+/g, " ")
     var out = ""
     var i
     for (i = 0; i < s.length && out.length < max; i++) {
         if (s.charCodeAt(i) < 32) continue
         out += s.charAt(i)
     }
-    return out.replace(/^\s+|\s+$/g, "")
+    return out.trim()
 }
 
 function extensionOf(name) {
@@ -102,7 +108,7 @@ function kindOf(filename) {
 // A file dialog hands back a file:// address. Storage wants an absolute path.
 // Qt on a Mac sometimes gives file:///Users/… and sometimes file://user/Downloads/…
 function pathOf(url) {
-    var s = String(url || "").replace(/^\s+|\s+$/g, "")
+    var s = String(url || "").trim()
     if (s.indexOf("file:") === 0) {
         s = s.replace(/^file:\/\//i, "")
         if (s.indexOf("localhost/") === 0) s = s.substring("localhost".length)
@@ -644,7 +650,7 @@ function readAuthored(raw) {
     if (!Array.isArray(raw)) return []
     var out = []
     var i
-    for (i = 0; i < raw.length; i++) {
+    for (i = 0; i < raw.length && i < MESSAGE_ITEMS_MAX; i++) {
         var item = raw[i]
         if (!item || typeof item !== "object") continue
         var cid = cleanText(item.cid, 200)
@@ -810,11 +816,11 @@ function filterRetracted(works, raw, keepCids) {
 
 function acceptRetract(event, publishersRaw) {
     var ev = readRetract(event)
-    if (!ev || !verifyRetract(ev)) return { ok: false, pending: false, event: ev }
+    if (!ev) return { ok: false, pending: false, event: ev }
+    // Whose book it is first: that costs nothing, a signature a quarter of a second.
     var pub = publisherOf(publishersRaw, ev.cid)
     if (!pub) return { ok: false, pending: true, event: ev }
-    if (pub !== ev.pub) return { ok: false, pending: false, event: ev }
-    return { ok: true, pending: false, event: ev }
+    return { ok: pub === ev.pub && verifyRetract(ev), pending: false, event: ev }
 }
 
 function signStateDocument(publishers, retracted, pending, signed) {
@@ -1191,7 +1197,7 @@ function saveName(work) {
             .replace(/[\/\\:*?"<>|]/g, " ")
             .replace(/^\.+/, "")
             .replace(/\s+/g, " ")
-            .replace(/^\s+|\s+$/g, "")
+            .trim()
         if (stem && stem !== "." && stem !== "..")
             return stem + "." + ext
     }
@@ -2328,6 +2334,7 @@ function readJson(text) {
 // from plain JSON or base64. Returns { cid, works, retracts } or null.
 // 0.3.7 shelf-retract events are a separate kind so 0.3.6 ignores them.
 function readAnnouncement(body) {
+    if (body && body.length > MESSAGE_CHARS_MAX) return null
     var obj = readJson(body) || readJson(b64decode(body))
     if (!obj) return null
     if (obj.kind === RETRACT_KIND) {
@@ -2345,11 +2352,10 @@ function readAnnouncement(body) {
     }
     var retracts = []
     if (Array.isArray(obj.retracts)) {
-        var i
-        for (i = 0; i < obj.retracts.length; i++) {
-            var ev = readRetract(obj.retracts[i])
+        obj.retracts.slice(-MESSAGE_ITEMS_MAX).forEach(function (one) {
+            var ev = readRetract(one)
             if (ev) retracts.push(ev)
-        }
+        })
     }
     if (!cid && !listed.length && !retracts.length) return null
     return {
@@ -2434,7 +2440,7 @@ function unwrapJson(raw) {
     for (i = 0; i < 3; i++) {
         if (v === null || v === undefined) return null
         if (typeof v !== "string") break
-        var s = v.replace(/^\s+|\s+$/g, "")
+        var s = v.trim()
         if (!s) return null
         try { v = JSON.parse(s) } catch (e) { return v }
     }
@@ -2757,7 +2763,7 @@ function comparePickerFiles(a, b) {
 }
 
 function pickerSearchTerm(query) {
-    return String(query === null || query === undefined ? "" : query).replace(/^\s+|\s+$/g, "")
+    return String(query === null || query === undefined ? "" : query).trim()
 }
 
 function pickerEmptyText(query, waiting) {
@@ -3377,7 +3383,7 @@ function lezChunkHashFromCid(cid) {
 
 // Encodes a 64-hex lez-chunk manifest tx hash into its canonical CIDv1 ("z...").
 function cidFromLezChunkHash(hex) {
-    var h = String(hex === null || hex === undefined ? "" : hex).replace(/^\s+|\s+$/g, "").toLowerCase()
+    var h = String(hex === null || hex === undefined ? "" : hex).trim().toLowerCase()
     if (!SHA256_RE.test(h)) return ""
     var bytes = LEZ_CHUNK_CID_PREFIX.slice()
     var i
@@ -3406,7 +3412,7 @@ function isValidLnsName(raw) {
 
 function normalizeLnsName(raw) {
     if (typeof raw !== "string") return ""
-    var s = raw.replace(/^\s+|\s+$/g, "").toLowerCase()
+    var s = raw.trim().toLowerCase()
     if (s.indexOf("lns://") === 0) s = s.substring(6)
     if (s.length > 4 && s.substring(s.length - 4) === ".lns")
         s = s.substring(0, s.length - 4)
@@ -3415,7 +3421,7 @@ function normalizeLnsName(raw) {
 
 function looksLikeStorageCid(raw) {
     if (typeof raw !== "string") return false
-    var s = raw.replace(/^\s+|\s+$/g, "")
+    var s = raw.trim()
     if (!s || lezChunkHashFromCid(s)) return false
     if (/^zDv[A-Za-z0-9]{2,197}$/.test(s)) return true
     if (/^z[1-9A-HJ-NP-Za-km-z]{30,199}$/.test(s)) return true
@@ -3425,7 +3431,7 @@ function looksLikeStorageCid(raw) {
 }
 
 function classifyAddInput(raw) {
-    var s = String(raw === null || raw === undefined ? "" : raw).replace(/^\s+|\s+$/g, "")
+    var s = String(raw === null || raw === undefined ? "" : raw).trim()
     if (!s) return { kind: "empty", value: "" }
     if (lezChunkHashFromCid(s)) return { kind: "lez", cid: s }
     if (looksLikeStorageCid(s)) return { kind: "storage", cid: s }
@@ -3436,7 +3442,7 @@ function classifyAddInput(raw) {
 
 function isSha256Hex(raw) {
     if (typeof raw !== "string") return false
-    return SHA256_RE.test(raw.replace(/^\s+|\s+$/g, "").toLowerCase())
+    return SHA256_RE.test(raw.trim().toLowerCase())
 }
 
 function isModuleMissingError(error) {
@@ -3456,7 +3462,7 @@ function isModuleMissingError(error) {
 }
 
 function extensionForContentType(contentType) {
-    var ct = String(contentType || "").toLowerCase().split(";")[0].replace(/^\s+|\s+$/g, "")
+    var ct = String(contentType || "").toLowerCase().split(";")[0].trim()
     if (ct === "application/pdf") return "pdf"
     if (ct === "application/epub+zip") return "epub"
     if (ct === "text/plain") return "txt"
@@ -3467,7 +3473,7 @@ function extensionForContentType(contentType) {
 function resolveFetchedFilename(filename, contentType, fallbackStem) {
     var base = fileNameOf(cleanText(filename, 180))
     if (base && base !== "." && base !== "..") {
-        base = base.replace(/[\/\\:*?"<>|]/g, "_").replace(/^\.+/, "").replace(/^\s+|\s+$/g, "")
+        base = base.replace(/[\/\\:*?"<>|]/g, "_").replace(/^\.+/, "").trim()
     } else {
         base = ""
     }
@@ -3482,7 +3488,7 @@ function resolveFetchedFilename(filename, contentType, fallbackStem) {
     }
     if (!stem) {
         var fb = cleanText(fallbackStem, 80).replace(/[\/\\:*?"<>|]/g, "_")
-            .replace(/^\.+/, "").replace(/^\s+|\s+$/g, "")
+            .replace(/^\.+/, "").trim()
         stem = fb || "book"
     }
     return stem + "." + mimeExt
@@ -3560,7 +3566,7 @@ function readLezFile(result) {
         return { ok: false, error: "Could not fetch from LEZ." }
     if (val.error && !val.path)
         return { ok: false, error: String(val.error) }
-    var sha = String(val.sha256 || "").replace(/^\s+|\s+$/g, "").toLowerCase()
+    var sha = String(val.sha256 || "").trim().toLowerCase()
     var path = typeof val.path === "string" ? val.path : ""
     var size = Number(val.size)
     if (!path || path.charAt(0) !== "/" || path.indexOf("/../") >= 0 || !isSha256Hex(sha) || !(size > 0))
@@ -3570,9 +3576,9 @@ function readLezFile(result) {
         path: path,
         size: size,
         sha256: sha,
-        contentType: String(val.contentType || val.content_type || "").replace(/^\s+|\s+$/g, ""),
-        filename: String(val.filename || "").replace(/^\s+|\s+$/g, ""),
-        source: String(val.source || "LEZ").replace(/^\s+|\s+$/g, "")
+        contentType: String(val.contentType || val.content_type || "").trim(),
+        filename: String(val.filename || "").trim(),
+        source: String(val.source || "LEZ").trim()
     }
 }
 
@@ -3684,14 +3690,14 @@ var FREE_BOOK_BYTES_MAX = 314572800 // 300 MiB
 
 function normalizeDoiInput(raw) {
     if (typeof raw !== "string") return ""
-    var s = raw.replace(/^\s+|\s+$/g, "")
+    var s = raw.trim()
     var low = s.toLowerCase()
     if (low.indexOf("https://doi.org/") === 0) s = s.substring(16)
     else if (low.indexOf("http://doi.org/") === 0) s = s.substring(15)
     else if (low.indexOf("https://dx.doi.org/") === 0) s = s.substring(19)
     else if (low.indexOf("http://dx.doi.org/") === 0) s = s.substring(18)
     else if (low.indexOf("doi:") === 0) s = s.substring(4)
-    s = s.replace(/^\s+|\s+$/g, "").toLowerCase()
+    s = s.trim().toLowerCase()
     if (!s || s.length > 300) return ""
     if (!/^10\.\d{4,9}\/\S+$/.test(s)) return ""
     return s
@@ -3795,13 +3801,13 @@ function readOpenAccessDoi(result) {
     var rawUrls = Array.isArray(val.pdfUrls) ? val.pdfUrls : []
     var i
     for (i = 0; i < rawUrls.length; i++) {
-        var u = String(rawUrls[i] || "").replace(/^\s+|\s+$/g, "")
+        var u = String(rawUrls[i] || "").trim()
         if (u.indexOf("https://") === 0 && !seen[u]) {
             seen[u] = true
             urls.push(u)
         }
     }
-    var landing = String(val.landingUrl || "").replace(/^\s+|\s+$/g, "")
+    var landing = String(val.landingUrl || "").trim()
     if (landing.indexOf("https://") !== 0) landing = ""
     var yearNum = Number(val.year)
     return {
@@ -3825,7 +3831,7 @@ function readFreeBookFile(result, defaultSource) {
         var err = result && result.error ? String(result.error) : ""
         var errVal = result ? unwrapJson(result.value) : null
         var errLanding = (errVal && typeof errVal === "object" && typeof errVal.landingUrl === "string")
-            ? errVal.landingUrl.replace(/^\s+|\s+$/g, "") : ""
+            ? errVal.landingUrl.trim() : ""
         if (errLanding.indexOf("https://") !== 0) errLanding = ""
         if (isNoAnswerError(err)) {
             return { ok: false, error: "The download timed out. Try again.", landingUrl: errLanding }
@@ -3839,7 +3845,7 @@ function readFreeBookFile(result, defaultSource) {
     if (val.error && !val.path) {
         return { ok: false, error: String(val.error), landingUrl: "" }
     }
-    var sha = String(val.sha256 || "").replace(/^\s+|\s+$/g, "").toLowerCase()
+    var sha = String(val.sha256 || "").trim().toLowerCase()
     var path = typeof val.path === "string" ? val.path : ""
     var size = Number(val.size !== undefined ? val.size : val.bytes)
     if (!path || path.charAt(0) !== "/" || path.indexOf("/../") >= 0
@@ -3851,9 +3857,9 @@ function readFreeBookFile(result, defaultSource) {
         path: path,
         size: size,
         sha256: sha,
-        contentType: String(val.contentType || val.content_type || "").replace(/^\s+|\s+$/g, ""),
-        filename: String(val.filename || "").replace(/^\s+|\s+$/g, ""),
-        source: String(val.source || fallbackSource).replace(/^\s+|\s+$/g, ""),
+        contentType: String(val.contentType || val.content_type || "").trim(),
+        filename: String(val.filename || "").trim(),
+        source: String(val.source || fallbackSource).trim(),
         error: "",
         landingUrl: ""
     }

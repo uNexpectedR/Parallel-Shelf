@@ -1852,6 +1852,33 @@ function oldReadAnnouncement(body) {
   return { cid: obj.cid, works: listed }
 }
 
+test("no message or book list can hold up the app", () => {
+  const t0 = Date.now()
+  const spaces = " ".repeat(200000)
+  assert.equal(c.cleanText("a" + spaces + "b", 80), "a")
+  assert.equal(c.cleanText(spaces + "River" + spaces, 80), "River")
+  assert.equal(c.cleanText("  Slow \n\t River ", 80), "Slow River")
+  assert.equal(c.cleanText("x ".repeat(100), 9), "x x x x x")
+
+  // Take-backs nobody asked for: whose book it is comes first, the signature after.
+  const ident = c.identityFromSeed(seedFor("flood-seed"))
+  const one = c.retractEvent(ident, "zDvFlood", 2, 1000)
+  const flood = Array.from({ length: 1000 }, (_, i) => ({ cid: "z" + i, pub: "p", sig: "s", seq: 2 }))
+  const ann = c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvCat",
+    retracts: flood.concat(one), authored: flood }))
+  assert.equal(ann.retracts.length, c.MESSAGE_ITEMS_MAX)
+  assert.equal(ann.retracts.at(-1).cid, "zDvFlood", "the newest are the last ones")
+  assert.equal(ann.authored.length, c.MESSAGE_ITEMS_MAX)
+  assert.equal(c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvCat", pad: spaces })), null)
+  const known = c.rememberPublisher("{}", "zDvFlood", "somebody else")
+  for (let i = 0; i < 300; i++) {
+    assert.equal(c.acceptRetract(one, "{}").pending, true)
+    assert.equal(c.acceptRetract(one, known).ok, false)
+  }
+  assert.equal(c.acceptRetract(one, c.rememberPublisher("{}", "zDvFlood", ident.pub)).ok, true)
+  assert.ok(Date.now() - t0 < 2000, "took " + (Date.now() - t0) + " ms")
+})
+
 test("identity lives under module_data parallel-shelf, never plugins", () => {
   const app = "/Users/ana/Library/Application Support/LogosBasecamp/module_data/parallel_shelf_core"
   assert.equal(c.identityFilePath(app),

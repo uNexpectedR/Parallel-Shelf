@@ -305,6 +305,18 @@ int main(int argc, char **argv)
                          int(hit), int(sibling), int(parallelShelfPpmLooksPresent(ppm)));
             return 1;
         }
+        // Not from a folder everybody can write to, nor from above it.
+        const QFileDevice::Permissions before = QFile::permissions(root);
+        QFile::setPermissions(root, before | QFileDevice::WriteOther);
+        QStringList open;
+        parallelShelfCollectFromPluginFile(&open,
+                root + QStringLiteral("/variants/darwin-arm64/parallel_shelf_core_plugin.dylib"));
+        QFile::setPermissions(root, before);
+        if (!open.contains(ppm) || open.contains(root + QStringLiteral("/bin/pdftoppm"))
+                || open.contains(home + QStringLiteral("/bin/pdftoppm"))) {
+            std::fprintf(stderr, "FIND_FAIL looks in a folder open to everybody\n");
+            return 1;
+        }
         bool relOk = false;
         const QStringList rel = parallelShelfPdftoppmRelatives();
         for (const QString &r : rel) {

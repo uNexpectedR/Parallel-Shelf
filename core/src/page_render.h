@@ -193,6 +193,9 @@ inline void parallelShelfCollectPoppler(QStringList *bins, const QDir &start, co
     QDir dir = start;
     const QStringList rel = parallelShelfPopplerRelatives(toolName);
     for (int i = 0; i < 16; ++i) {
+        // Any program could have put a tool in a folder everybody writes to (/tmp).
+        if (QFileInfo(dir.absolutePath()).permission(QFileDevice::WriteOther))
+            break;
         for (const QString &r : rel)
             parallelShelfAddPpm(bins, dir.filePath(r));
         if (!dir.cdUp())

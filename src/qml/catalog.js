@@ -2217,24 +2217,29 @@ function attachSignatures(obj, identity, ownedExtra, retracts, claimWorks, place
     return obj
 }
 
+// The oldest book of others, or the oldest of your own when there is none.
+function dropOldest(works, owned) {
+    var i = works.findIndex(function (w) { return !(owned && owned[w.cid]) })
+    works.splice(Math.max(0, i), 1)
+}
+
 function signedPointerText(obj, identity, ownedExtra, retracts, maxBytes, claimWorks) {
-    obj = attachSignatures(obj, identity, ownedExtra, retracts, claimWorks, true)
+    var extra = claimWorks || []
+    obj = attachSignatures(obj, identity, ownedExtra, retracts, extra, true)
     var text = escapeAscii(JSON.stringify(obj))
     var cap = maxBytes || DELIVERY_BYTES_MAX
     while (text.length > cap) {
-        if (obj.retracts && obj.retracts.length) {
-            obj.retracts.pop()
-            if (!obj.retracts.length) delete obj.retracts
-        } else if (obj.authored && obj.authored.length) {
-            obj.authored.pop()
-            if (!obj.authored.length) delete obj.authored
-        } else if (obj.works && obj.works.length) {
-            obj.works.pop()
-        } else {
-            break
-        }
+        // A book takes its claim with it. (Claims were dropped on their own
+        // once, and came right back: with long titles that never ended.)
+        var left = obj.retracts || []
+        if (left.length) left = left.slice(0, -1)
+        else if (extra.length) extra = extra.slice(0, -1)
+        else if (obj.works && obj.works.length) dropOldest(obj.works, ownedExtra)
+        else break
+        delete obj.retracts
+        delete obj.authored
         delete obj.sig
-        obj = attachSignatures(obj, identity, ownedExtra, obj.retracts, claimWorks, true)
+        obj = attachSignatures(obj, identity, ownedExtra, left, extra, true)
         text = escapeAscii(JSON.stringify(obj))
     }
     if (obj && obj.sig === ANNOUNCE_SIG_PLACEHOLDER) {

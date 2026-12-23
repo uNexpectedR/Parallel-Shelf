@@ -2233,6 +2233,21 @@ test("a shrunk announce is signed once, over the CIDs it really lists", () => {
   assert.equal(s.cryptoVerify(obj.pub, s.announceSignText(obj.pub, obj.cid, cids), obj.sig), true)
 })
 
+test("many books of your own with long titles still make a message that fits", () => {
+  const ident = c.identityFromSeed(seedFor("long-titles"))
+  const works = Array.from({ length: 50 }, (_, i) => ({
+    id: "k" + i, title: i + " " + "Книга с длинным названием ".repeat(8), author: "Автор", size: 10, addedAt: 100 + i,
+    filename: "книга с длинным именем файла ".repeat(4) + i + ".pdf", cid: "zDvLong" + i }))
+  const owned = Object.fromEntries(works.slice(1).map((w) => [w.cid, true]))
+  c.signLongTitles = () => c.catalogPointer("zDvC", works, { ownCids: owned }, { identity: ident, ownedCids: owned, retracts: [] })
+  const text = vm.runInContext("signLongTitles()", c, { timeout: 60000 })
+  assert.ok(text.length <= c.DELIVERY_BYTES_MAX)
+  const got = JSON.parse(text)
+  assert.ok(got.works.length > 20)
+  same(got.authored.map((a) => a.cid), got.works.map((w) => w.cid), "each with its claim")
+  assert.ok(got.works.some((w) => w.cid === "zDvLong49"), "the newest stays")
+})
+
 test("b64encode matches standard base64 for every tail length and large input", () => {
   for (let len = 0; len < 40; len++) {
     const buf = Buffer.from(Array.from({ length: len }, (_, i) => (i * 37 + len) & 255))

@@ -488,18 +488,24 @@ inline bool parallelShelfWakePdftoppm()
 // PDF from a stranger can be made to take for ever.
 inline QDeadlineTimer parallelShelfDrawTime() { return QDeadlineTimer(10000); }
 
-// Runs a tool to the end; true when it said it went well. What it prints is thrown away: kept, the
-// complaints about a broken file filled the core's memory.
+// Starts a tool. What it prints is thrown away: kept, the complaints about a broken file filled the
+// core's memory.
+inline bool parallelShelfStartTool(QProcess *proc, const QString &bin, const QStringList &args)
+{
+    parallelShelfUseToolFolder(proc, bin);
+    proc->setStandardOutputFile(QProcess::nullDevice());
+    proc->setStandardErrorFile(QProcess::nullDevice());
+    proc->start(bin, args);
+    return proc->waitForStarted(2000);
+}
+
+// Runs a tool to the end; true when it said it went well.
 inline bool parallelShelfRunTool(const QString &bin, const QStringList &args, const QDeadlineTimer &until)
 {
     if (until.hasExpired())
         return false;
     QProcess proc;
-    parallelShelfUseToolFolder(&proc, bin);
-    proc.setStandardOutputFile(QProcess::nullDevice());
-    proc.setStandardErrorFile(QProcess::nullDevice());
-    proc.start(bin, args);
-    if (!proc.waitForStarted(2000) || !proc.waitForFinished(int(until.remainingTime()))) {
+    if (!parallelShelfStartTool(&proc, bin, args) || !proc.waitForFinished(int(until.remainingTime()))) {
         parallelShelfKillProc(&proc);
         return false;
     }

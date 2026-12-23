@@ -135,23 +135,48 @@ static bool harmfulPdfIsBounded(const QString &dir)
     return !ended && timer.elapsed() < 3500;
 }
 
-// A cover that takes too long is given up, and the next card asking for it is answered at once.
-static bool slowCoverIsTriedOnce(const QString &dir, const QString &cid)
+// The core does not wait for a cover that takes long: it answers at once and is asked again. One
+// that takes too long is given up, and not tried again.
+static bool slowCoverHoldsNobodyUp(const QString &dir, const QString &cid)
 {
     const QByteArray before = qgetenv("PARALLEL_SHELF_PDFTOPPM");
+    const auto ask = [&](int width, qint64 *longest) {
+        QString error = kParallelShelfCoverStillDrawing;
+        QString png;
+        for (int i = 0; i < 100 && error == kParallelShelfCoverStillDrawing; ++i) {
+            QElapsedTimer timer;
+            timer.start();
+            error.clear();
+            png = parallelShelfRenderCoverPng(cid, width, &error, QDeadlineTimer(2500));
+            *longest = qMax(*longest, timer.elapsed());
+            QThread::msleep(50);
+        }
+        return png.isEmpty() ? error : png;
+    };
+    // A second and a half late, but it arrives.
+    const QStringList real = parallelShelfPresentTools(parallelShelfPdftoppmCandidates());
+    const QString late = dir + QStringLiteral("/late-tool");
+    QFile tool(late);
+    if (real.isEmpty() || !tool.open(QIODevice::WriteOnly)
+            || tool.write("#!/bin/sh\nsleep 1.5\nexec \"" + QFile::encodeName(real.first()) + "\" \"$@\"\n") < 0)
+        return false;
+    tool.close();
+    tool.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    qint64 longest = 0;
+    qputenv("PARALLEL_SHELF_PDFTOPPM", QFile::encodeName(late));
+    const QString arrived = ask(301, &longest);
     qputenv("PARALLEL_SHELF_PDFTOPPM", QFile::encodeName(dir + QStringLiteral("/endless-tool")));
-    QString first;
-    QString second;
-    const bool drew = !parallelShelfRenderCoverPng(cid, 311, &first, QDeadlineTimer(300)).isEmpty();
-    QElapsedTimer timer;
-    timer.start();
-    const bool drewAgain = !parallelShelfRenderCoverPng(cid, 311, &second).isEmpty();
-    const qint64 took = timer.elapsed();
+    const QString never = ask(311, &longest);
+    qint64 again = 0;
+    const QString still = ask(311, &again);
     if (before.isNull())
         qunsetenv("PARALLEL_SHELF_PDFTOPPM");
     else
         qputenv("PARALLEL_SHELF_PDFTOPPM", before);
-    return !drew && !drewAgain && took < 200 && first.contains(QLatin1String("too long")) && second == first;
+    std::printf("COVER longest call %lld ms, asked again %lld ms\n", static_cast<long long>(longest),
+                static_cast<long long>(again));
+    return QImage(arrived).width() == 301 && longest < 1300 && never.contains(QLatin1String("too long"))
+        && still == never && again < 200;
 }
 
 int main(int argc, char **argv)
@@ -235,8 +260,8 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "RENDER_FAIL writeHold dest=%s\n", qPrintable(destPdf));
         return 1;
     }
-    if (!slowCoverIsTriedOnce(tmpHome.path(), cid)) {
-        std::fprintf(stderr, "HARM_FAIL a cover that takes too long is tried again\n");
+    if (!slowCoverHoldsNobodyUp(tmpHome.path(), cid)) {
+        std::fprintf(stderr, "HARM_FAIL a slow cover holds up the core\n");
         return 1;
     }
 

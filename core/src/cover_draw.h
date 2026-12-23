@@ -18,6 +18,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonObject>
+#include <QSet>
 #include <QStringList>
 #include <atomic>
 
@@ -34,8 +35,15 @@ inline int parallelShelfCoverWidth(int width)
 
 // Page 1 of the book's PDF as a PNG `width` px wide (height keeps the page's
 // shape). Cached next to the page renders; "" when it cannot be drawn.
-inline QString parallelShelfRenderCoverPng(const QString &cid, int width, QString *errorOut = nullptr)
+inline QString parallelShelfRenderCoverPng(const QString &cid, int width, QString *errorOut = nullptr,
+                                           const QDeadlineTimer &until = parallelShelfDrawTime())
 {
+    // Cards ask again whenever they come on screen: a page that took all the time is not tried twice.
+    static QSet<QString> tooSlow;
+    if (tooSlow.contains(cid)) {
+        if (errorOut) *errorOut = QStringLiteral("This page takes too long to draw.");
+        return QString();
+    }
     const int w = parallelShelfCoverWidth(width);
     const QString out = parallelShelfPagePngPathAt(cid, 0, QStringLiteral("-cover%1").arg(w));
     if (out.isEmpty())
@@ -59,7 +67,6 @@ inline QString parallelShelfRenderCoverPng(const QString &cid, int width, QStrin
     const QString got = prefix + QStringLiteral(".png");
 
     bool ran = false;
-    const QDeadlineTimer until = parallelShelfDrawTime();
     for (const QString &raw : parallelShelfPresentTools(parallelShelfPdftoppmCandidates())) {
         const QString bin = parallelShelfPreparePdftoppm(raw);
         if (bin.isEmpty())
@@ -75,8 +82,10 @@ inline QString parallelShelfRenderCoverPng(const QString &cid, int width, QStrin
         QFile::remove(got);
     }
     if (!ran) {
-        if (until.hasExpired() && errorOut)
-            *errorOut = QStringLiteral("This page takes too long to draw.");
+        if (until.hasExpired()) {
+            tooSlow.insert(cid);
+            if (errorOut) *errorOut = QStringLiteral("This page takes too long to draw.");
+        }
         return QString();
     }
     QFile::remove(out);

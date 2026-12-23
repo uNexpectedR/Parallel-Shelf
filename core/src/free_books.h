@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -77,6 +78,9 @@ inline constexpr int kParallelShelfFreeBooksSearchLimitDefault = 30;
 inline constexpr int kParallelShelfFreeBooksSearchLimitMax = 100;
 inline constexpr int kParallelShelfFreeBooksApiTimeoutMs = 30000;
 inline constexpr int kParallelShelfFreeBooksDownloadTimeoutMs = 60000;
+// One request of the view, all its tries together. The view stops waiting after
+// 180 s, and the core can do nothing else until this ends.
+inline constexpr int kParallelShelfFreeBooksWholeTimeoutMs = 170000;
 
 enum class ParallelShelfFreeBooksHostPolicy {
     AnyPublicHttps,
@@ -1481,6 +1485,7 @@ public:
     bool checkDns = true;
     uint64_t maxBytes = kParallelShelfFreeBooksMaxFileBytes;
     int transferTimeoutMs = kParallelShelfFreeBooksDownloadTimeoutMs;
+    QDeadlineTimer whole{kParallelShelfFreeBooksWholeTimeoutMs};
     QString destPath;      // if non-empty, stream response to this file
     bool requirePdfHead = false;
     QByteArray acceptHeader;
@@ -1535,12 +1540,16 @@ protected:
                 timedOut = true;
                 reply->abort();
             });
-            idleTimer.start(transferTimeoutMs);
+            // A byte now and then does not keep it going for ever.
+            auto waitOn = [&]() {
+                idleTimer.start(static_cast<int>(std::min<qint64>(transferTimeoutMs, whole.remainingTime())));
+            };
+            waitOn();
 
             auto handleChunk = [&](const QByteArray &chunk) {
                 if (chunk.isEmpty() || oversized || writeFailed || notPdf)
                     return;
-                idleTimer.start(transferTimeoutMs);
+                waitOn();
                 if (received + static_cast<uint64_t>(chunk.size()) > maxBytes) {
                     oversized = true;
                     reply->abort();
@@ -1582,7 +1591,7 @@ protected:
             };
 
             QObject::connect(reply, &QNetworkReply::metaDataChanged, reply, [&]() {
-                idleTimer.start(transferTimeoutMs);
+                waitOn();
                 const QVariant cl = reply->header(QNetworkRequest::ContentLengthHeader);
                 if (cl.isValid()) {
                     const qint64 len = cl.toLongLong();
@@ -1709,7 +1718,8 @@ inline ParallelShelfFreeBooksHttpResult parallelShelfFreeBooksHttpGet(
     const QString &destPath = QString(),
     bool requirePdfHead = false,
     const QByteArray &acceptHeader = QByteArray(),
-    bool checkDns = true)
+    bool checkDns = true,
+    QDeadlineTimer whole = QDeadlineTimer(kParallelShelfFreeBooksWholeTimeoutMs))
 {
     ParallelShelfFreeBooksHttpThread worker;
     worker.initialUrl = url;
@@ -1717,6 +1727,7 @@ inline ParallelShelfFreeBooksHttpResult parallelShelfFreeBooksHttpGet(
     worker.checkDns = checkDns;
     worker.maxBytes = maxBytes;
     worker.transferTimeoutMs = timeoutMs;
+    worker.whole = whole;
     worker.destPath = destPath;
     worker.requirePdfHead = requirePdfHead;
     worker.acceptHeader = acceptHeader;
@@ -1973,6 +1984,7 @@ inline QJsonObject parallelShelfFetchGutenbergToDir(const QString &rawId, QStrin
     };
 
     QString lastErr;
+    const QDeadlineTimer whole(kParallelShelfFreeBooksWholeTimeoutMs);
     for (const Candidate &cand : candidates) {
         const QString safeName = parallelShelfFreeBooksSanitizeFilename(
             title,
@@ -1990,7 +2002,7 @@ inline QJsonObject parallelShelfFetchGutenbergToDir(const QString &rawId, QStrin
             ParallelShelfFreeBooksHostPolicy::GutenbergOnly,
             kParallelShelfFreeBooksMaxFileBytes,
             kParallelShelfFreeBooksDownloadTimeoutMs,
-            destPath);
+            destPath, false, QByteArray(), true, whole);
 
         if (!http.ok) {
             QFile::remove(destPath);

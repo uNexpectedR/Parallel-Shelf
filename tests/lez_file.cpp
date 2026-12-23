@@ -4,6 +4,7 @@
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
@@ -743,6 +744,21 @@ void testEndToEndThroughFakeRpc()
     swappedHash.fill(0x66u);
     server.putTx(swappedHash, goodV1.manifestTx, 305);
 
+    // 11. A manifest of 300 pieces that are all the same one
+    BuiltFile liar = goodV1;
+    liar.manifest.total = 300;
+    liar.manifest.totalSize = uint64_t(300) * liar.manifest.pieceSize;
+    liar.manifest.originalSize = liar.manifest.totalSize;
+    liar.manifest.pieceTxs.assign(300, goodV1.manifest.pieceTxs[0]);
+    {
+        ParallelShelfLezInstruction mix;
+        mix.kind = ParallelShelfLezInstruction::Kind::Manifest;
+        mix.manifest = liar.manifest;
+        liar.manifestTx = encodePublicTxBorsh(sender, progV1, mix);
+        liar.manifestHash = txIdOf(liar.manifestTx);
+        server.putTx(liar.manifestHash, liar.manifestTx, 306);
+    }
+
     const QString rpcUrl = server.startServer();
     check(!rpcUrl.endsWith(QLatin1String(":0/")), "mock RPC server bound to port");
 
@@ -822,6 +838,32 @@ void testEndToEndThroughFakeRpc()
         check(err.startsWith(QLatin1String(kParallelShelfLezCheckFailPrefix))
                   && err.contains(QLatin1String("Merkle root mismatch")),
               "tampered piece fails with Merkle root mismatch");
+    }
+
+    // Case D2: a list that lies is given up at the first wrong piece
+    {
+        const int before = server.calls.load();
+        QString err;
+        const QJsonObject res = parallelShelfFetchLezToDirWithRpc(
+            parallelShelfLezCidFromHash(liar.manifestHash),
+            QString(), 0, rpcUrl, net.lezChunkPrograms, &err);
+        check(res.isEmpty() && err.contains(QLatin1String("mismatch")), "the same piece again and again is rejected");
+        check(server.calls.load() - before <= 1 + 2 * static_cast<int>(kParallelShelfLezMaxConcurrentRpc),
+              "and the rest of 300 pieces is not asked for");
+    }
+
+    // Case D3: a slow server cannot keep the core busy
+    {
+        server.delayMs.store(150);
+        QElapsedTimer t;
+        t.start();
+        QString err;
+        const QJsonObject res = parallelShelfFetchLezToDirWithRpc(
+            parallelShelfLezCidFromHash(goodV1.manifestHash),
+            QString(), 0, rpcUrl, net.lezChunkPrograms, &err, 5000, 400);
+        server.delayMs.store(0);
+        check(res.isEmpty() && err.contains(QLatin1String("took too long")), "a slow file is given up");
+        check(t.elapsed() < 2000, "at the time set for the whole file");
     }
 
     // Case E: Piece from another program rejected

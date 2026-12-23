@@ -79,14 +79,18 @@ function isNoAnswerError(error) {
 // Already clean text (no control characters, no whitespace other than
 // single inner spaces) is returned as it is, without the per-character
 // rebuild below: cids and titles are cleaned again and again on a big shelf.
-var _notClean = /[\x00-\x1f]|[^\S ]|  |^ | $/
+var _notClean = /[\x00-\x1f\x7f-\x9f\u00ad\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069]|[^\S ]|  |^ | $/
+// Signs nobody sees: they make two different texts look the same, or turn the
+// letters around. (Joiners stay, some languages are written with them.)
+var _unseen = /[\x7f-\x9f\u00ad\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069]/g
+var _joiner = /[\u200c\u200d]/g
 function cleanText(raw, max) {
     if (raw === null || raw === undefined) return ""
     var t = typeof raw === "string" ? raw : String(raw)
     if (t.length <= max && !_notClean.test(t)) return t
     // trim(), and cut before the rest: /^\s+|\s+$/ looks at a long run of spaces again from every
     // one of them, which took a minute for a title of 200,000.
-    var s = t.trim().substring(0, max * 8 + 200).replace(/\s+/g, " ")
+    var s = t.trim().substring(0, max * 8 + 200).replace(_unseen, "").replace(/\s+/g, " ")
     var out = ""
     var i
     for (i = 0; i < s.length && out.length < max; i++) {
@@ -897,11 +901,11 @@ function cidOnShelf(works, cid) {
 }
 
 function titleKey(title) {
-    return cleanText(title, TITLE_MAX).toLowerCase()
+    return cleanText(title, TITLE_MAX).toLowerCase().replace(_joiner, "")
 }
 
 function authorKey(author) {
-    var key = cleanText(author, AUTHOR_MAX).toLowerCase()
+    var key = cleanText(author, AUTHOR_MAX).toLowerCase().replace(_joiner, "")
     if (!key || key === "unknown author")
         return ""
     return key

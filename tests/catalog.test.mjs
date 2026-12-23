@@ -57,6 +57,11 @@ test("text is trimmed, flattened to one line and capped", () => {
   assert.equal(c.cleanText("abcdef", 3), "abc")
   assert.equal(c.cleanText(null, 10), "")
   assert.equal(c.cleanText("a\u0000b", 10), "ab")
+  // Nothing hidden: no letters turned around, no two titles that only look the same.
+  assert.equal(c.cleanText("Wal\u200bden \u202efdp.exe\u202c", 80), "Walden fdp.exe")
+  assert.equal(c.cleanText("\ufeffWalden\u2069", 80), "Walden")
+  assert.equal(c.titleKey("Wal\u200cden"), "walden")
+  assert.equal(c.cleanText("می\u200cخواهم", 80), "می\u200cخواهم")
 })
 
 test("the file extension decides a supported book, and rejects audio", () => {

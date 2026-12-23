@@ -542,7 +542,7 @@ Item {
     function coverMissFinal(err) {
         err = String(err || "")
         return err.indexOf("No local copy") >= 0 || err.indexOf("No cover picture") >= 0
-            || err.indexOf("Not a PDF or EPUB") >= 0
+            || err.indexOf("Not a PDF or EPUB") >= 0 || err.indexOf("takes too long") >= 0
     }
 
     // Page 1 of a PDF at card size, drawn and saved on disk by core

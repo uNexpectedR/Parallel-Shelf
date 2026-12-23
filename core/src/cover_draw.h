@@ -34,7 +34,7 @@ inline int parallelShelfCoverWidth(int width)
 
 // Page 1 of the book's PDF as a PNG `width` px wide (height keeps the page's
 // shape). Cached next to the page renders; "" when it cannot be drawn.
-inline QString parallelShelfRenderCoverPng(const QString &cid, int width)
+inline QString parallelShelfRenderCoverPng(const QString &cid, int width, QString *errorOut = nullptr)
 {
     const int w = parallelShelfCoverWidth(width);
     const QString out = parallelShelfPagePngPathAt(cid, 0, QStringLiteral("-cover%1").arg(w));
@@ -59,6 +59,7 @@ inline QString parallelShelfRenderCoverPng(const QString &cid, int width)
     const QString got = prefix + QStringLiteral(".png");
 
     bool ran = false;
+    const QDeadlineTimer until = parallelShelfDrawTime();
     for (const QString &raw : parallelShelfPresentTools(parallelShelfPdftoppmCandidates())) {
         const QString bin = parallelShelfPreparePdftoppm(raw);
         if (bin.isEmpty())
@@ -68,13 +69,16 @@ inline QString parallelShelfRenderCoverPng(const QString &cid, int width)
                    << QStringLiteral("-l") << QStringLiteral("1")
                    << QStringLiteral("-scale-to-x") << QString::number(w)
                    << QStringLiteral("-scale-to-y") << QStringLiteral("-1")
-                   << resolvedPdf, prefix) && QFile::exists(got);
+                   << resolvedPdf, prefix, until) && QFile::exists(got);
         if (ran)
             break;
         QFile::remove(got);
     }
-    if (!ran)
+    if (!ran) {
+        if (until.hasExpired() && errorOut)
+            *errorOut = QStringLiteral("This page takes too long to draw.");
         return QString();
+    }
     QFile::remove(out);
     if (!QFile::rename(got, out)) {
         QFile::remove(got);
@@ -148,11 +152,12 @@ inline QJsonObject parallelShelfDrawCover(const QString &rawCid, int width, cons
         probe.close();
     }
     if (head.startsWith("%PDF-")) {
-        const QString png = parallelShelfRenderCoverPng(cid, width);
+        if (errorOut) *errorOut = QStringLiteral("Could not draw this page.");
+        const QString png = parallelShelfRenderCoverPng(cid, width, errorOut);
         if (png.isEmpty()) {
-            if (errorOut) *errorOut = QStringLiteral("Could not draw this page.");
             return QJsonObject();
         }
+        if (errorOut) errorOut->clear();
         QFile f(png);
         if (f.open(QIODevice::ReadOnly))
             bytes = f.read(kParallelShelfMaxSandboxImageBytes + 1);

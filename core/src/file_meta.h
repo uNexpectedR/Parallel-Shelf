@@ -189,10 +189,10 @@ inline void parallelShelfEpubExtractOpfMeta(const QByteArray &opfBytes,
     if (authorOut)
         authorOut->clear();
 
-    QXmlStreamReader xml(opfBytes);
+    ParallelShelfXmlReader xml(opfBytes);
     bool inMetadata = false;
-    while (!xml.atEnd()) {
-        const auto tok = xml.readNext();
+    while (xml.more()) {
+        const auto tok = xml.tokenType();
         if (tok == QXmlStreamReader::StartElement) {
             const QString tag = xml.name().toString().toLower();
             if (tag == QLatin1String("metadata")) {
@@ -200,13 +200,13 @@ inline void parallelShelfEpubExtractOpfMeta(const QByteArray &opfBytes,
             } else if (inMetadata && tag == QLatin1String("title")) {
                 const QString t = parallelShelfEpubCollapseSpaces(
                     parallelShelfDecodeHtmlEntities(
-                        xml.readElementText(QXmlStreamReader::IncludeChildElements)));
+                        xml.textInside()));
                 if (titleOut && titleOut->isEmpty() && !t.isEmpty())
                     *titleOut = t;
             } else if (inMetadata && tag == QLatin1String("creator")) {
                 const QString a = parallelShelfEpubCollapseSpaces(
                     parallelShelfDecodeHtmlEntities(
-                        xml.readElementText(QXmlStreamReader::IncludeChildElements)));
+                        xml.textInside()));
                 if (authorOut && authorOut->isEmpty() && !a.isEmpty())
                     *authorOut = a;
             }

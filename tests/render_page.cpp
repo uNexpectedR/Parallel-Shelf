@@ -14,7 +14,7 @@
 #include <QThread>
 #include <cstdio>
 
-static QByteArray makeMinimalValidPdf()
+static QByteArray makeMinimalValidPdf(const QByteArray &pageSize = "612 792")
 {
     const QByteArray stream("0 0 0 rg 50 50 400 400 re f\n");
     QByteArray out("%PDF-1.4\n");
@@ -26,7 +26,7 @@ static QByteArray makeMinimalValidPdf()
     };
     addObj("<< /Type /Catalog /Pages 2 0 R >>");
     addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-    addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>");
+    addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + pageSize + "] /Contents 4 0 R >>");
     addObj("<< /Length " + QByteArray::number(stream.size()) + " >>\nstream\n" + stream + "endstream");
     const int xrefPos = out.size();
     out += "xref\n0 " + QByteArray::number(offsets.size()) + "\n";
@@ -100,6 +100,40 @@ static bool wakesWithoutWaiting(const QString &dir)
     return started && took < 1500 && in.open(QIODevice::ReadOnly) && in.readAll() == "-v\n";
 }
 
+// A PDF from a stranger: a page may claim any size, and may take for ever to draw. Neither may fill
+// the memory or keep the core busy for long.
+static bool harmfulPdfIsBounded(const QString &dir)
+{
+    const QStringList tools = parallelShelfPresentTools(parallelShelfPdftoppmCandidates());
+    const QString pdf = dir + QStringLiteral("/tall.pdf");
+    const QString prefix = dir + QStringLiteral("/tall");
+    QFile out(pdf);
+    if (tools.isEmpty() || !out.open(QIODevice::WriteOnly) || out.write(makeMinimalValidPdf("10 14400")) < 0)
+        return false;
+    out.close();
+    const QStringList wide = { QStringLiteral("-f"), QStringLiteral("1"), QStringLiteral("-l"), QStringLiteral("1"),
+                               QStringLiteral("-scale-to-x"), QStringLiteral("400"),
+                               QStringLiteral("-scale-to-y"), QStringLiteral("-1"), pdf };
+    const bool drawn = parallelShelfDrawPng(tools.first(), wide, prefix, QDeadlineTimer(10000));
+    const QImage picture(prefix + QStringLiteral(".png"));
+    if (!drawn || picture.width() != 400 || picture.height() > 8000) {
+        std::fprintf(stderr, "tall page: drawn=%d %dx%d\n", int(drawn), picture.width(), picture.height());
+        return false;
+    }
+    // A tool that never ends: every try together stays within the time.
+    const QString slow = dir + QStringLiteral("/endless-tool");
+    QFile tool(slow);
+    if (!tool.open(QIODevice::WriteOnly) || tool.write("#!/bin/sh\nexec sleep 30\n") < 0)
+        return false;
+    tool.close();
+    tool.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    QElapsedTimer timer;
+    timer.start();
+    const QDeadlineTimer until(1000);
+    const bool ended = parallelShelfDrawPng(slow, wide, prefix, until) || parallelShelfDrawPng(slow, wide, prefix, until);
+    return !ended && timer.elapsed() < 3500;
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -121,6 +155,11 @@ int main(int argc, char **argv)
         return 1;
     }
     std::printf("WAKE_OK the tool is started without waiting for it\n");
+    if (!harmfulPdfIsBounded(tmpHome.path())) {
+        std::fprintf(stderr, "HARM_FAIL a harmful PDF is not kept within limits\n");
+        return 1;
+    }
+    std::printf("HARM_OK a harmful PDF is kept within limits\n");
     qputenv("HOME", tmpHome.path().toLocal8Bit());
     qunsetenv("XDG_CACHE_HOME");
     qunsetenv("XDG_DATA_HOME");

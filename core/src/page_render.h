@@ -10,6 +10,7 @@
 #include <QFileDevice>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QDeadlineTimer>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QStandardPaths>
@@ -483,13 +484,22 @@ inline bool parallelShelfWakePdftoppm()
     return proc.startDetached();
 }
 
-// Runs a tool to the end; true when it said it went well.
-inline bool parallelShelfRunTool(const QString &bin, const QStringList &args)
+// The time one picture may take, with every try counted: the core does nothing else meanwhile, and a
+// PDF from a stranger can be made to take for ever.
+inline QDeadlineTimer parallelShelfDrawTime() { return QDeadlineTimer(10000); }
+
+// Runs a tool to the end; true when it said it went well. What it prints is thrown away: kept, the
+// complaints about a broken file filled the core's memory.
+inline bool parallelShelfRunTool(const QString &bin, const QStringList &args, const QDeadlineTimer &until)
 {
+    if (until.hasExpired())
+        return false;
     QProcess proc;
     parallelShelfUseToolFolder(&proc, bin);
+    proc.setStandardOutputFile(QProcess::nullDevice());
+    proc.setStandardErrorFile(QProcess::nullDevice());
     proc.start(bin, args);
-    if (!proc.waitForStarted(2000) || !proc.waitForFinished(8000)) {
+    if (!proc.waitForStarted(2000) || !proc.waitForFinished(int(until.remainingTime()))) {
         parallelShelfKillProc(&proc);
         return false;
     }
@@ -553,20 +563,30 @@ inline bool parallelShelfPpmToPng(const QString &ppm, const QString &png)
     return ok && chunk("IEND") && out.flush();
 }
 
+inline QStringList parallelShelfDrawLimit()
+{
+    return { QStringLiteral("-x"), QStringLiteral("0"), QStringLiteral("-y"), QStringLiteral("0"),
+             QStringLiteral("-W"), QStringLiteral("8000"), QStringLiteral("-H"), QStringLiteral("8000") };
+}
+
 // Draws one page into `prefix`.png. pdftoppm can write the PNG itself, but it
 // packs it as tightly as it can: that took ten times as long as the drawing,
 // over 5 seconds for some pages. It still does so for a picture that would
 // otherwise be too big for the view.
-inline bool parallelShelfDrawPng(const QString &bin, const QStringList &args, const QString &prefix)
+// It never draws more than 8000 by 8000 dots: a page can claim any size, and one of 300 bytes took
+// 1.7 GB. (An A0 poster at 150 dpi is 7022 high. More than that is cut off.)
+inline bool parallelShelfDrawPng(const QString &bin, const QStringList &args, const QString &prefix,
+                                 const QDeadlineTimer &until)
 {
     const QString ppm = prefix + QStringLiteral(".ppm");
     const QString png = prefix + QStringLiteral(".png");
-    const QStringList all = QStringList(QStringLiteral("-singlefile")) + args + QStringList(prefix);
-    const bool ran = parallelShelfRunTool(bin, all);
+    const QStringList all = QStringList(QStringLiteral("-singlefile")) + parallelShelfDrawLimit()
+        + args + QStringList(prefix);
+    const bool ran = parallelShelfRunTool(bin, all, until);
     const bool light = ran && parallelShelfPpmToPng(ppm, png)
         && QFileInfo(png).size() <= kParallelShelfMaxSandboxImageBytes;
     QFile::remove(ppm);
-    return light || (ran && parallelShelfRunTool(bin, QStringList(QStringLiteral("-png")) + all));
+    return light || (ran && parallelShelfRunTool(bin, QStringList(QStringLiteral("-png")) + all, until));
 }
 
 // Runs a tool and takes what it writes, at most maxBytes (*tooBig when it
@@ -576,6 +596,7 @@ inline bool parallelShelfReadTool(const QString &bin, const QStringList &args, q
 {
     QProcess proc;
     parallelShelfUseToolFolder(&proc, bin);
+    proc.setStandardErrorFile(QProcess::nullDevice());
     proc.start(bin, args, QIODevice::ReadOnly);
     if (!proc.waitForStarted(2000)) {
         parallelShelfKillProc(&proc);
@@ -690,6 +711,7 @@ inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, in
     const int have150 = parallelShelfPngPixelWidth(r150);
     if (have150 > 0 && wantWidth > have150)
         dpi = qMax(150, int(qRound(150.0 * double(wantWidth) / double(have150))));
+    const QDeadlineTimer until = parallelShelfDrawTime();
     auto run = [&](const QString &rawBin, bool single) -> bool {
         const QString bin = parallelShelfPreparePdftoppm(rawBin);
         if (bin.isEmpty())
@@ -701,8 +723,9 @@ inline QString parallelShelfRasterPng(const QString &cid, const QString &pdf, in
         if (dpi > 150)
             args << QStringLiteral("-scale-to-x") << QString::number(wantWidth);
         args << resolvedPdf;
-        return single ? parallelShelfDrawPng(bin, args, prefix)
-                      : parallelShelfRunTool(bin, QStringList(QStringLiteral("-png")) + args + QStringList(prefix));
+        return single ? parallelShelfDrawPng(bin, args, prefix, until)
+                      : parallelShelfRunTool(bin, QStringList(QStringLiteral("-png")) + parallelShelfDrawLimit()
+                                                      + args + QStringList(prefix), until);
     };
     bool ran = false;
     for (const QString &raw : present) {

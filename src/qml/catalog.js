@@ -640,12 +640,6 @@ function retractDocument(event) {
     return escapeAscii(JSON.stringify(ev))
 }
 
-function verifyRetract(event) {
-    var ev = readRetract(event)
-    if (!ev) return false
-    return cryptoVerify(ev.pub, retractSignText(ev.pub, ev.cid, ev.seq, ev.ts), ev.sig)
-}
-
 function readAuthored(raw) {
     if (!Array.isArray(raw)) return []
     var out = []
@@ -669,16 +663,14 @@ function readAuthored(raw) {
 }
 
 // Unverified "pub authored cid" claims in an announcement, as
-// { cid, pub, text, sig }. CIDs already in `knownRaw` are skipped: the first
-// verified publisher of a CID wins, so re-checking them is wasted work.
-function authoredClaims(ann, knownRaw) {
+// { cid, pub, seq, text, sig }.
+function authoredClaims(ann) {
     var out = []
     if (!ann || typeof ann !== "object") return out
     var pub = cleanText(ann.pub, 88)
     if (!pub) return out
     var authored = readAuthored(ann.authored)
     if (!authored.length) return out
-    var known = knownRaw ? readPublishers(knownRaw) : {}
     var byCid = {}
     var i
     var listed = ann.works || []
@@ -689,14 +681,13 @@ function authoredClaims(ann, knownRaw) {
     }
     for (i = 0; i < authored.length; i++) {
         var a = authored[i]
-        if (known[a.cid]) continue
         var work = byCid[a.cid]
         if (!work && a.id)
             work = { cid: a.cid, id: a.id, addedAt: a.addedAt }
         var wcid = cleanText(work && work.cid, 200)
         var id = safeId(work && work.id)
         if (!wcid || !id) continue
-        out.push({ cid: a.cid, pub: pub, sig: a.sig,
+        out.push({ cid: a.cid, pub: pub, seq: a.seq, sig: a.sig,
                    text: workSignText(pub, wcid, id, work.addedAt, a.seq) })
     }
     return out
@@ -744,57 +735,29 @@ function rememberPublisher(raw, cid, pub) {
     return JSON.stringify(lastKeys(map, Object.keys(map), PUBLISHERS_MAX))
 }
 
-function publisherOf(raw, cid) {
-    cid = cleanText(cid, 200)
-    if (!cid) return ""
-    var map = readPublishers(raw)
-    return map[cid] || ""
-}
-
+// Take-backs ("Stop sharing"), one per book and key, the newest last. `up`: the
+// book is on the shelf all the same, because somebody else shares it too.
 function readRetracted(raw) {
     var arr = Array.isArray(raw) ? raw : readJson(String(raw || ""))
-    if (!Array.isArray(arr)) return []
-    var out = []
-    var seen = {}
-    var i
-    for (i = 0; i < arr.length; i++) {
-        var ev = readRetract(arr[i])
-        if (!ev || seen[ev.cid]) continue
-        seen[ev.cid] = true
-        out.push(ev)
-    }
-    if (out.length > RETRACTED_MAX)
-        out = out.slice(out.length - RETRACTED_MAX)
-    return out
+    var last = new Map()
+    ;(Array.isArray(arr) ? arr : []).forEach(function (one) {
+        var ev = readRetract(one)
+        if (!ev) return
+        if (one.up) ev.up = true
+        last.delete(ev.cid + " " + ev.pub)
+        last.set(ev.cid + " " + ev.pub, ev)
+    })
+    return Array.from(last.values()).slice(-RETRACTED_MAX)
 }
 
-function addRetracted(raw, event) {
-    var ev = readRetract(event)
-    var list = readRetracted(raw)
-    if (!ev) return JSON.stringify(list)
-    var next = []
-    var i
-    for (i = 0; i < list.length; i++) {
-        if (list[i].cid !== ev.cid) next.push(list[i])
-    }
-    next.push(ev)
-    if (next.length > RETRACTED_MAX)
-        next = next.slice(next.length - RETRACTED_MAX)
-    return JSON.stringify(next)
+function addRetracted(raw, events) {
+    return JSON.stringify(readRetracted(readRetracted(raw).concat(events)))
 }
 
 function retractedCidSet(raw) {
-    var list = readRetracted(raw)
     var set = {}
-    var i
-    for (i = 0; i < list.length; i++) set[list[i].cid] = true
+    readRetracted(raw).forEach(function (ev) { if (!ev.up) set[ev.cid] = true })
     return set
-}
-
-function isRetractedCid(raw, cid) {
-    cid = cleanText(cid, 200)
-    if (!cid) return false
-    return !!retractedCidSet(raw)[cid]
 }
 
 function filterRetracted(works, raw, keepCids) {
@@ -814,13 +777,68 @@ function filterRetracted(works, raw, keepCids) {
     return out
 }
 
-function acceptRetract(event, publishersRaw) {
-    var ev = readRetract(event)
-    if (!ev) return { ok: false, pending: false, event: ev }
-    // Whose book it is first: that costs nothing, a signature a quarter of a second.
-    var pub = publisherOf(publishersRaw, ev.cid)
-    if (!pub) return { ok: false, pending: true, event: ev }
-    return { ok: pub === ev.pub && verifyRetract(ev), pending: false, event: ev }
+// The number of the take-back `pub` signed for `cid`; 0 without one. A share
+// counts when its number is higher.
+function takenBackAt(taken, cid, pub) {
+    var i
+    for (i = 0; i < taken.length; i++)
+        if (taken[i].cid === cid && taken[i].pub === pub) return taken[i].seq
+    return 0
+}
+
+// What a take-back does. It withdraws only what its own key shared: anybody
+// can sign for any book, so the book goes only when nobody else who signed for
+// it is left. `claims`: what was heard for this book; `knownPub`: whose it is
+// known to be; `good(signed)`: is that signature real (undefined: ask later).
+// "goes", "stays" (`other` shares it too), "old", "bad", "later", or "wait":
+// nothing heard yet says this key shared it.
+function settleRetract(ev, claims, taken, knownPub, good) {
+    function live(c) { return takenBackAt(taken, ev.cid, c.pub) < c.seq }
+    if (takenBackAt(taken, ev.cid, ev.pub) >= ev.seq) return { does: "old" }
+    var its = claims.filter(function (c) { return c.pub === ev.pub })
+    if (!its.length && knownPub !== ev.pub) return { does: "wait" }
+    var shared = knownPub === ev.pub
+    var other = knownPub && !shared && !takenBackAt(taken, ev.cid, knownPub) ? knownPub : ""
+    var i
+    for (i = 0; i < its.length; i++) {
+        if (shared && its[i].seq < ev.seq) continue
+        if (good(its[i]) === undefined) return { does: "later" }
+        if (!good(its[i])) continue
+        if (its[i].seq >= ev.seq) return { does: "old" }     // shared again since
+        shared = true
+    }
+    if (!shared) return { does: "wait" }
+    for (i = 0; i < claims.length && !other; i++) {
+        if (claims[i].pub === ev.pub || !live(claims[i])) continue
+        if (good(claims[i]) === undefined) return { does: "later" }
+        if (good(claims[i])) other = claims[i].pub
+    }
+    var signed = good({ pub: ev.pub, text: retractSignText(ev.pub, ev.cid, ev.seq, ev.ts), sig: ev.sig })
+    if (signed === undefined) return { does: "later" }
+    return { does: !signed ? "bad" : other ? "stays" : "goes", other: other }
+}
+
+// The key that brings a book back that was taken off the shelf: its own again,
+// with a higher number, or another. "" for none, undefined: ask later.
+function sharedAgainBy(cid, claims, taken, good) {
+    var i
+    for (i = 0; i < claims.length; i++) {
+        if (takenBackAt(taken, cid, claims[i].pub) >= claims[i].seq) continue
+        if (good(claims[i]) === undefined) return undefined
+        if (good(claims[i])) return claims[i].pub
+    }
+    return ""
+}
+
+// `cid` is shared by `pub`: its take-back is over, and others do not count.
+function bringBack(raw, cid, pub) {
+    var next = []
+    readRetracted(raw).forEach(function (ev) {
+        if (ev.cid === cid && ev.pub === pub) return
+        if (ev.cid === cid) ev.up = true
+        next.push(ev)
+    })
+    return JSON.stringify(next)
 }
 
 function signStateDocument(publishers, retracted, pending, signed) {

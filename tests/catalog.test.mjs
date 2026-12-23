@@ -38,9 +38,15 @@ const night = { id: "b2", title: "Night", author: "Cal", filename: "night.mp3", 
 const tide = { id: "c3", title: "Tide", author: "Bo", filename: "tide.txt", cid: "zDvTide", size: 20, addedAt: 3 }
 
 // Who signed which book in a message, by the app's own signature check.
-function verifiedPublishers(cat, ann, known) {
+const isReal = (signed) => c.cryptoVerify(signed.pub, signed.text, signed.sig)
+const retractIsReal = (ev) => isReal({ pub: ev.pub, sig: ev.sig,
+  text: c.retractSignText(ev.pub, ev.cid, ev.seq, ev.ts) })
+// What a take-back does when `pub` is known to have shared the book.
+const retractDoes = (ev, pub) => c.settleRetract(ev, [], [], pub, isReal).does
+
+function verifiedPublishers(cat, ann) {
   const map = {}
-  for (const claim of cat.authoredClaims(ann, known)) {
+  for (const claim of cat.authoredClaims(ann)) {
     if (!map[claim.cid] && cat.cryptoVerify(claim.pub, claim.text, claim.sig)) map[claim.cid] = claim.pub
   }
   return map
@@ -1870,12 +1876,12 @@ test("no message or book list can hold up the app", () => {
   assert.equal(ann.retracts.at(-1).cid, "zDvFlood", "the newest are the last ones")
   assert.equal(ann.authored.length, c.MESSAGE_ITEMS_MAX)
   assert.equal(c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvCat", pad: spaces })), null)
-  const known = c.rememberPublisher("{}", "zDvFlood", "somebody else")
+  const never = () => assert.fail("no signature is checked")
   for (let i = 0; i < 300; i++) {
-    assert.equal(c.acceptRetract(one, "{}").pending, true)
-    assert.equal(c.acceptRetract(one, known).ok, false)
+    assert.equal(c.settleRetract(one, [], [], "", never).does, "wait")
+    assert.equal(c.settleRetract(one, [], [], "somebody else", never).does, "wait")
   }
-  assert.equal(c.acceptRetract(one, c.rememberPublisher("{}", "zDvFlood", ident.pub)).ok, true)
+  assert.equal(retractDoes(one, ident.pub), "goes")
   assert.ok(Date.now() - t0 < 2000, "took " + (Date.now() - t0) + " ms")
 })
 
@@ -1917,23 +1923,19 @@ test("signed announce and retract: verify, forge ignored, 0.3.6 still parses", (
   assert.equal(pubs[tide.cid], undefined)
 
   const retract = c.retractEvent(owned, river.cid, 2, 1000)
-  assert.equal(c.verifyRetract(retract), true)
+  assert.equal(retractIsReal(retract), true)
   const other = c.identityFromSeed(seedFor("ben-seed-1"))
 
   const forged = Object.assign({}, retract, { pub: other.pub })
-  assert.equal(c.verifyRetract(forged), false)
+  assert.equal(retractIsReal(forged), false)
   const unsigned = { kind: "shelf-retract", cid: river.cid, pub: owned.pub, seq: 2, ts: 1000, sig: "" }
-  assert.equal(c.verifyRetract(unsigned), false)
+  assert.equal(retractIsReal(unsigned), false)
   assert.equal(oldReadAnnouncement(c.retractDocument(retract)), null)
 
-  let publishers = c.rememberPublisher("{}", river.cid, owned.pub)
-  assert.equal(c.acceptRetract(retract, publishers).ok, true)
-  assert.equal(c.acceptRetract(forged, publishers).ok, false)
-  assert.equal(c.acceptRetract(unsigned, publishers).ok, false)
-
-  const pending = c.acceptRetract(retract, "{}")
-  assert.equal(pending.ok, false)
-  assert.equal(pending.pending, true)
+  assert.equal(retractDoes(retract, owned.pub), "goes")
+  assert.equal(retractDoes(forged, owned.pub), "wait")
+  assert.equal(retractDoes(unsigned, owned.pub), "bad")
+  assert.equal(retractDoes(retract, ""), "wait")
 
   let retracted = c.addRetracted("[]", retract)
   const kept = c.filterRetracted([river, tide], retracted, { [river.cid]: true })
@@ -2008,6 +2010,47 @@ test("signed announce and retract: verify, forge ignored, 0.3.6 still parses", (
   assert.equal(oldBundled.works[0].cid, tide.cid)
 })
 
+test("a take-back withdraws only what its own key shared", () => {
+  const ana = c.identityFromSeed(seedFor("take-back-ana"))
+  const eve = c.identityFromSeed(seedFor("take-back-eve"))
+  const cid = river.cid
+  const claim = (who, seq) => c.authoredClaims(c.readAnnouncement(c.catalogPointer("zDvC", [river], {},
+    { identity: c.ownPublished(who, cid, seq), ownedCids: { [cid]: true }, retracts: [] })))[0]
+  const back = (who, seq) => c.readRetract(c.retractEvent(who, cid, seq, 1000))
+  const settle = (ev, claims, taken, known) => c.settleRetract(ev, claims, taken || [], known || "", isReal)
+  const ana1 = claim(ana, 1)
+  const eve1 = claim(eve, 1)
+
+  // A stranger signs for Ana's book first, then takes it back: it stays, whatever came first.
+  same(settle(back(eve, 2), [eve1, ana1]), { does: "stays", other: ana.pub })
+  same(settle(back(eve, 2), [ana1, eve1]), { does: "stays", other: ana.pub })
+  same(settle(back(eve, 2), [eve1], [], ana.pub), { does: "stays", other: ana.pub })
+  // With only made-up claims for others it goes.
+  const fake = Object.assign({}, ana1, { sig: eve1.sig })
+  assert.equal(settle(back(eve, 2), [eve1, fake]).does, "goes")
+
+  // When both took it back it goes, in either order.
+  for (const [first, second] of [[ana, eve], [eve, ana]]) {
+    const one = settle(back(first, 2), [ana1, eve1])
+    assert.equal(one.does, "stays")
+    let taken = c.addRetracted("[]", Object.assign({ up: true }, back(first, 2)))
+    assert.equal(c.filterRetracted([river], taken, {}).length, 1)
+    assert.equal(settle(back(second, 2), [ana1, eve1], c.readRetracted(taken), one.other).does, "goes")
+    taken = c.addRetracted(taken, back(second, 2))
+    assert.equal(c.filterRetracted([river], taken, {}).length, 0)
+    assert.equal(c.sharedAgainBy(cid, [ana1, eve1], c.readRetracted(taken), isReal), "")
+    // Shared again with a higher number: it is back, and the old take-back is old.
+    const ana3 = claim(ana, 3)
+    assert.equal(c.sharedAgainBy(cid, [ana1, ana3, eve1], c.readRetracted(taken), isReal), ana.pub)
+    taken = c.bringBack(taken, cid, ana.pub)
+    assert.equal(c.filterRetracted([river], taken, {}).length, 1)
+    assert.equal(settle(back(ana, 2), [ana3], c.readRetracted(taken), ana.pub).does, "old")
+    assert.equal(settle(back(ana, 4), [ana3, eve1], c.readRetracted(taken), ana.pub).does, "goes")
+  }
+  // A signature that cannot be checked now is asked for later.
+  assert.equal(c.settleRetract(back(eve, 2), [eve1, ana1], [], "", () => undefined).does, "later")
+})
+
 test("a later catalog list does not revive a retracted CID unless it is kept", () => {
   const ident = c.identityFromSeed(seedFor("ana-seed-relist"))
   const retract = c.retractEvent(ident, river.cid, 2, 1000)
@@ -2054,7 +2097,7 @@ test("retroactive owned merge and claimWorks prove publisher after drop", () => 
   assert.equal(ann.retracts[0].cid, river.cid)
   const pubs = verifiedPublishers(c, ann)
   assert.equal(pubs[river.cid], owned.pub)
-  assert.equal(c.acceptRetract(ann.retracts[0], JSON.stringify(pubs)).ok, true)
+  assert.equal(retractDoes(ann.retracts[0], pubs[river.cid]), "goes")
   const old = oldReadAnnouncement(msg)
   assert.equal(old.works.length, 1)
   assert.equal(old.works[0].cid, tide.cid)
@@ -2102,10 +2145,6 @@ test("Ed25519 work happens once: signatures and checks are remembered, known pub
   assert.equal(n.checks, 5)
   verifiedPublishers(s, ann)
   assert.equal(n.checks, 5)
-  const known = JSON.stringify(pubs)
-  assert.equal(s.authoredClaims(ann, "{}").length, 5)
-  assert.equal(s.authoredClaims(ann, known).length, 0)
-  same(verifiedPublishers(s, ann, known), {})
 
   const forged = JSON.parse(first)
   forged.authored[0].sig = forged.authored[1].sig
@@ -2487,7 +2526,7 @@ test("an old key is replaced: books are re-signed with the new key, Stop sharing
   const msg = c.catalogPointer("zDvRekeyCat", [river], { ownCids: { [river.cid]: true } },
     { identity: claimed, ownedCids: { [river.cid]: true }, retracts: [] })
   const ann = c.readAnnouncement(msg)
-  same(verifiedPublishers(c, ann, "{}"), { [river.cid]: claimed.pub })
+  same(verifiedPublishers(c, ann), { [river.cid]: claimed.pub })
 
   // Stop sharing: one retract per key. An app that learned the old key
   // accepts the old-key retract; one that learned the new key accepts the new.
@@ -2495,14 +2534,12 @@ test("an old key is replaced: books are re-signed with the new key, Stop sharing
   const oldEvents = c.retiredRetracts(claimed, river.cid, now)
   assert.equal(oldEvents.length, 1)
   assert.equal(oldEvents[0].pub, old.pub)
-  assert.equal(c.verifyRetract(oldEvents[0]), true)
+  assert.equal(retractIsReal(oldEvents[0]), true)
   const newEvent = c.retractEvent(claimed, river.cid, c.ownedSeq(claimed, river.cid) + 1, now)
-  const knowsOld = c.rememberPublisher("{}", river.cid, old.pub)
-  const knowsNew = c.rememberPublisher("{}", river.cid, claimed.pub)
-  assert.equal(c.acceptRetract(oldEvents[0], knowsOld).ok, true)
-  assert.equal(c.acceptRetract(newEvent, knowsOld).ok, false)
-  assert.equal(c.acceptRetract(newEvent, knowsNew).ok, true)
-  assert.equal(c.acceptRetract(oldEvents[0], knowsNew).ok, false)
+  assert.equal(retractDoes(oldEvents[0], old.pub), "goes")
+  assert.equal(retractDoes(newEvent, old.pub), "wait")
+  assert.equal(retractDoes(newEvent, claimed.pub), "goes")
+  assert.equal(retractDoes(oldEvents[0], claimed.pub), "wait")
   assert.equal(c.retiredRetracts(claimed, night.cid, now).length, 0, "no retract for a book the old key never shared")
 
   // Both ride the next announce, so apps that were offline still get them.

@@ -684,12 +684,11 @@ test("inbox hand-off wires core methods, 5s polling, and Sent from LNS Browser s
 
 test("GUI thread: Ed25519 checks and Store history are paced, signatures and small covers reused", () => {
   const library = readFileSync(new URL("../src/qml/Library.qml", import.meta.url), "utf8")
-  assert.match(library, /Catalog\.authoredClaims\(ann, publishersJson\)/)
   // Claims are stored unverified and checked only when a retract needs
-  // the publisher of that CID: no queue of signature checks.
-  assert.match(library, /function publisherFor\(cid\)/)
-  assert.doesNotMatch(library, /function pumpClaims/)
-  assert.doesNotMatch(library, /id: claimPump/)
+  // the publisher of that CID, a few at a time.
+  assert.match(library, /Catalog\.authoredClaims\(ann\)/)
+  assert.match(library, /function checkTakeBacks\(checks\)/)
+  assert.equal(library.match(/cryptoVerify\(/g).length, 1, "only signatureGood checks a signature")
   assert.match(library, /function pumpHistory/)
   assert.match(library, /historyBacklog = historyBacklog\.concat\(list\)/)
   assert.match(library, /Date\.now\(\) - t0 < 30/)

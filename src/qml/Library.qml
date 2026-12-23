@@ -409,6 +409,9 @@ Item {
     property string publishersJson: "{}"
     property string retractedJson: "[]"
     property string pendingRetractsJson: "[]"
+    property var publisherTable: Catalog.readPublishers(publishersJson)
+    property var retractedList: Catalog.readRetracted(retractedJson)
+    property var pendingRetracts: Catalog.readRetracted(pendingRetractsJson)
     property var myRetracts: []
     property var retractClaims: []
     property bool publisherLoadDone: false
@@ -422,10 +425,13 @@ Item {
     // Signature checks, for the scale bench: count, total and longest ms.
     property var benchCounters: ({ verifies: 0, verifyMs: 0, maxVerifyMs: 0 })
     // Unverified "pub published cid" claims heard in announcements, per CID
-    // in arrival order (at most a few per CID). Publishers are only needed
-    // to accept a retract, so a claim is checked (an Ed25519 verify, about
+    // in arrival order (at most a few per CID, the newest). Publishers are only
+    // needed to accept a retract, so a claim is checked (an Ed25519 verify, about
     // 270 ms on the screen thread) only when a retract for its CID needs it.
     property var claimsByCid: new Map()
+    // The cards of books that were taken back and are listed again, for when
+    // it turns out that they are shared again.
+    property var takenBackCards: new Map()
     property int claimsMaxCids: 20000
     property int claimsPerCid: 4
     property var historyBacklog: []
@@ -679,7 +685,6 @@ Item {
                 retractedJson = state.retracted
             if (state.pending && state.pending !== "[]")
                 pendingRetractsJson = state.pending
-            flushPendingRetracts()
             loadLastParallelShelf()
         })
     }
@@ -790,80 +795,78 @@ Item {
         }
     }
 
-    // Keeps an announcement's claims, unverified. A claim for a CID with a
-    // retract waiting settles that retract now.
-    function rememberVerifiedPublishers(ann) {
-        var claims = Catalog.authoredClaims(ann, publishersJson)
-        var waiting = false
-        var i
-        for (i = 0; i < claims.length; i++) {
-            var c = claims[i]
-            var list = claimsByCid.get(c.cid)
-            if (!list) {
-                if (claimsByCid.size >= claimsMaxCids) continue
-                list = []
-                claimsByCid.set(c.cid, list)
-            }
-            var j
-            var seen = false
-            for (j = 0; j < list.length && !seen; j++)
-                seen = list[j].pub === c.pub && list[j].sig === c.sig
-            if (seen || list.length >= claimsPerCid) continue
-            list.push({ pub: c.pub, text: c.text, sig: c.sig })
-            waiting = true
-        }
-        if (waiting)
-            flushPendingRetracts()
+    // Keeps an announcement's claims, unverified.
+    function rememberClaims(ann) {
+        Catalog.authoredClaims(ann).forEach(function (c) {
+            var list = claimsByCid.get(c.cid) || []
+            if (list.some(function (had) { return had.pub === c.pub && had.sig === c.sig })) return
+            list.push(c)
+            if (list.length > claimsPerCid) list.shift()
+            claimsByCid.set(c.cid, list)
+            if (claimsByCid.size > claimsMaxCids) claimsByCid.delete(claimsByCid.keys().next().value)
+        })
     }
 
-    // The publisher of `cid`: known, or the first stored claim (arrival
-    // order) whose signature checks out, as before. "" when none does yet.
-    function publisherFor(cid) {
-        var known = Catalog.publisherOf(publishersJson, cid)
-        if (known) return known
-        var list = claimsByCid.get(cid)
-        if (!list) return ""
-        var i
-        for (i = 0; i < list.length; i++) {
+    // Is this signature real? Asked once; undefined when it has to wait.
+    property int signatureChecks: 0
+    function signatureGood(signed) {
+        if (signed.good === undefined && signatureChecks > 0) {
+            signatureChecks--
             var v0 = Date.now()
-            var good = Catalog.cryptoVerify(list[i].pub, list[i].text, list[i].sig)
+            signed.good = Catalog.cryptoVerify(signed.pub, signed.text, signed.sig)
             var vms = Date.now() - v0
             benchCounters.verifies++
             benchCounters.verifyMs += vms
             if (vms > benchCounters.maxVerifyMs) benchCounters.maxVerifyMs = vms
-            if (!good) continue
-            publishersJson = Catalog.rememberPublisher(publishersJson, cid, list[i].pub)
-            claimsByCid.delete(cid)
-            persistSignState()
-            return list[i].pub
         }
-        claimsByCid.delete(cid)       // none checked out: forget them
-        return ""
+        return signed.good
     }
 
-    function flushPendingRetracts() {
-        if (!pendingRetractsJson || pendingRetractsJson === "[]") return
-        var pending = Catalog.readRetracted(pendingRetractsJson)
-        if (!pending.length) return
-        // Only a CID with a publisher (known, or from a stored claim that
-        // checks out now) can settle; the rest wait.
-        var keep = []
-        var settled = false
-        var i
-        for (i = 0; i < pending.length; i++) {
-            if (!publisherFor(pending[i].cid)) {
-                keep.push(pending[i])
-                continue
-            }
-            settled = true
-            var accepted = Catalog.acceptRetract(pending[i], publishersJson)
-            if (accepted.ok)
-                takeVerifiedRetract(accepted.event)
-            else if (accepted.pending)
-                keep.push(pending[i])
+    // Settles the take-backs of books that are on the shelf, and brings back
+    // books that are shared again. Anybody can send these, so no message can
+    // hold up the screen: three signature checks (enough for one take-back), then a
+    // pause three times as long, and what is left or came since one at a time.
+    Timer { id: takeBackPause; onTriggered: lib.checkTakeBacks(1) }
+    function checkTakeBacks(checks) {
+        if (takeBackPause.running) return
+        var t0 = Date.now()
+        signatureChecks = checks || 3
+        var later = false
+        var shelf = indexOfWorks().byCid
+        var left = pendingRetracts.filter(function (ev) {
+            if (later || !shelf.has(ev.cid)) return true
+            var it = Catalog.settleRetract(ev, claimsByCid.get(ev.cid) || [], retractedList,
+                                           publisherTable[ev.cid] || "", signatureGood)
+            if (it.does === "goes" || it.does === "stays")
+                takeBack(ev, it.other)
+            later = it.does === "later"
+            return later || it.does === "wait"
+        })
+        if (left.length !== pendingRetracts.length) {
+            pendingRetractsJson = JSON.stringify(left)
+            persistSignState()
         }
-        if (settled)
-            pendingRetractsJson = JSON.stringify(keep)
+        var cards = []
+        retractedList.forEach(function (ev) {
+            if (later || ev.up) return
+            var by = Catalog.sharedAgainBy(ev.cid, claimsByCid.get(ev.cid) || [], retractedList, signatureGood)
+            later = by === undefined
+            if (!by) return
+            bringBack(ev.cid, by)
+            if (takenBackCards.has(ev.cid)) cards.push(takenBackCards.get(ev.cid))
+            takenBackCards.delete(ev.cid)
+        })
+        if (later || signatureChecks < (checks || 3)) {
+            takeBackPause.interval = Math.max(50, 3 * (Date.now() - t0))
+            takeBackPause.start()
+        }
+        if (cards.length) applyCatalogList(cards, "")
+    }
+
+    function bringBack(cid, pub) {
+        retractedJson = Catalog.bringBack(retractedJson, cid, pub)
+        publishersJson = Catalog.rememberPublisher(publishersJson, cid, pub)
+        persistSignState()
     }
 
     function cidListKey(list) {
@@ -884,19 +887,17 @@ Item {
         return true
     }
 
-    function takeVerifiedRetract(event) {
-        var ev = Catalog.readRetract(event)
-        if (!ev) return
-        if (Catalog.isRetractedCid(retractedJson, ev.cid))
-            return
-        retractedJson = Catalog.addRetracted(retractedJson, ev)
-        var keep = keepCidSet()
-        var next = Catalog.filterRetracted(works, retractedJson, keep)
+    // `ev` is real. The book goes, unless `other` shares it too.
+    function takeBack(ev, other) {
+        retractedJson = Catalog.addRetracted(retractedJson, Object.assign({ up: !!other }, ev))
+        publishersJson = Catalog.rememberPublisher(publishersJson, ev.cid, other || ev.pub)
+        persistSignState()
+        if (other) return
+        var next = Catalog.filterRetracted(works, retractedJson, keepCidSet())
         // Do not remount every card when this CID is already gone
         // (Stop sharing already dropped it).
         if (cidListKey(works) !== cidListKey(next))
             works = next
-        persistSignState()
         // A Keep copy still seeds. Re-announce so other 0.3.7 apps can
         // find the card again; the original poster cannot wipe keepers.
         // Coalesce: Store history repeats the same retract dozens of times.
@@ -904,30 +905,15 @@ Item {
             scheduleReannounceOwn()
     }
 
-    function applyRetracts(events) {
-        // Every announce repeats its retracts. Skip ones already applied or
-        // already pending before paying for a signature check.
-        var done = Catalog.retractedCidSet(retractedJson)
-        var waiting = {}
-        var pendingNow = Catalog.readRetracted(pendingRetractsJson)
-        var i
-        for (i = 0; i < pendingNow.length; i++)
-            waiting[pendingNow[i].cid] = pendingNow[i].sig
-        for (i = 0; i < (events || []).length; i++) {
-            var ev = Catalog.readRetract(events[i])
-            if (!ev || done[ev.cid] || waiting[ev.cid] === ev.sig)
-                continue
-            publisherFor(ev.cid)          // checks a stored claim only now
-            var accepted = Catalog.acceptRetract(ev, publishersJson)
-            if (accepted.ok) {
-                takeVerifiedRetract(accepted.event)
-                done[ev.cid] = true
-            } else if (accepted.pending) {
-                pendingRetractsJson = Catalog.addRetracted(pendingRetractsJson, accepted.event)
-                waiting[ev.cid] = ev.sig
-                persistSignState()
-            }
-        }
+    // Every announce repeats its take-backs: only new ones are kept to check.
+    function rememberRetracts(events) {
+        var fresh = (events || []).filter(function (ev) {
+            return Catalog.takenBackAt(retractedList, ev.cid, ev.pub) < ev.seq
+                && Catalog.takenBackAt(pendingRetracts, ev.cid, ev.pub) < ev.seq
+        })
+        if (!fresh.length) return
+        pendingRetractsJson = Catalog.addRetracted(pendingRetractsJson, fresh)
+        persistSignState()
     }
 
     function sendSignedRetract(cid, work, done) {
@@ -988,9 +974,7 @@ Item {
             nextClaims.push({ cid: cid, id: claimId, addedAt: work.addedAt })
             retractClaims = nextClaims
         }
-        takeVerifiedRetract(event)
-        publishersJson = Catalog.rememberPublisher(publishersJson, cid, event.pub)
-        persistSignState()
+        events.forEach(function (one) { takeBack(one, "") })
         if (deliveryState !== "running") {
             if (typeof done === "function") done(false)
             return
@@ -3140,9 +3124,9 @@ Item {
         if (!ann) return
         if (source === "history" && Catalog.isStaleHistoryCatalog(ann.cid, saved.catalog))
             return
-        rememberVerifiedPublishers(ann)
-        if (ann.retracts && ann.retracts.length)
-            applyRetracts(ann.retracts)
+        rememberClaims(ann)
+        rememberRetracts(ann.retracts)
+        checkTakeBacks()
         if (ann.works && ann.works.length) {
             if (ann.cid) {
                 rememberFetchedCatalog(ann.cid)
@@ -3681,6 +3665,8 @@ Item {
         }
         var keep = keepCidSet()
         listed = Catalog.filterWithdrawn(listed, saved.withdrawn)
+        var hidden = Catalog.retractedCidSet(retractedJson)
+        listed.forEach(function (w) { if (w && hidden[w.cid]) takenBackCards.set(w.cid, w) })
         listed = Catalog.filterRetracted(listed, retractedJson, keep)
         // Empty listed is a no-op. Do not pin saved.catalog to an empty
         // launch CID or later Share catalogs are harder to become current.
@@ -3713,6 +3699,7 @@ Item {
         if (sameObjects(nextShelf, works))
             return
         works = nextShelf
+        checkTakeBacks()
         persistUniqueKept()
         // Dests were restored at start; only the books new in this catalog
         // can have a file on disk that is not known yet.
@@ -7664,7 +7651,12 @@ Item {
                 keptRev++
             }
             ownCid(cid)
-            markOwned(cid, 1)
+            // Shared again after a take-back: its number must be higher than that one's.
+            var lastSeq = Catalog.ownedSeq(publisher, cid)
+            markOwned(cid, lastSeq ? lastSeq + 2 : 1)
+            myRetracts = myRetracts.filter(function (ev) { return ev.cid !== cid })
+            retractClaims = retractClaims.filter(function (claim) { return claim.cid !== cid })
+            if (publisher) bringBack(cid, publisher.pub)
             var sharedWork = {
                 id: Catalog.newId(),
                 title: draft.title,

@@ -126,7 +126,7 @@ Item {
             // only when a retract needs to know who published the book.
             tryVerify(function () { return !!ben.shelf.library.claimsByCid.get(anaCid) }, 8000,
                       "Ben keeps Ana's signed claim")
-            compare(Catalog.publisherOf(ben.shelf.library.publishersJson, anaCid), "",
+            compare(ben.shelf.library.publisherTable[anaCid], undefined,
                     "no signature checked before a retract needs it")
 
             var signedAnn = null
@@ -166,11 +166,11 @@ Item {
             }
             verify(retractMsg !== null, "signed retract went out on Delivery")
             compare(retractMsg.retracts[0].cid, anaCid)
-            compare(Catalog.verifyRetract(retractMsg.retracts[0]), true)
+            compare(retractMsg.retracts[0].pub, ana.shelf.library.publisher.pub)
 
             tryVerify(function () { return ben.shelf.shownOthers.length === 0 }, 5000,
                       "Ben hides the listing after verified retract")
-            compare(Catalog.publisherOf(ben.shelf.library.publishersJson, anaCid),
+            compare(ben.shelf.library.publisherTable[anaCid],
                     ana.shelf.library.publisher.pub, "the retract settled Ana as the publisher")
             compare(ana.shelf.shownMine.length, 0)
 
@@ -241,6 +241,55 @@ Item {
             // everyone who did not keep it, even when a keeper still lists it.
             wait(2500)
             compare(carol.shelf.shownOthers.length, 0, "a signed Stop sharing hides it from others")
+        }
+
+        // Anybody can sign for any book, and then take it back: that must not
+        // take Ana's book from Ben's shelf. Ana's own take-back does, and when
+        // Ana shares it again it is back.
+        function test_only_the_sharer_can_take_a_book_back() {
+            var ana = install()
+            var ben = install()
+            running(ana)
+            running(ben)
+            var path = file("Documents/mine-alone.txt", "Only Ana can take this back.")
+            share(ana, "Mine Alone", "Ana", path)
+            var work = ana.shelf.library.works[0]
+            tryVerify(function () { return ben.shelf.shownOthers.length === 1 }, 5000)
+            tryVerify(function () { return !!ben.shelf.library.claimsByCid.get(work.cid) }, 8000)
+
+            var stranger = Catalog.ownPublished(
+                Catalog.identityFromSeed("c3RyYW5nZXItc2VlZC1mb3ItdGVzdHMtb25seS0zMmI="), work.cid, 1)
+            function strangerSays(retracts) {
+                var owned = {}
+                owned[work.cid] = true
+                network.send(null, Catalog.TOPIC, Catalog.catalogPointer("", [work], {},
+                    { identity: stranger, ownedCids: owned, retracts: retracts }))
+            }
+            // Heard before Ana's own claim, which is the worst case.
+            ben.shelf.library.claimsByCid = new Map()
+            strangerSays([])
+            ana.shelf.library.reannounceOwn()
+            tryVerify(function () { return (ben.shelf.library.claimsByCid.get(work.cid) || []).length === 2 }, 8000)
+            strangerSays([Catalog.retractEvent(stranger, work.cid, 2, Date.now())])
+            tryVerify(function () { return ben.shelf.library.retractedList.length === 1 }, 8000,
+                      "Ben hears the stranger's take-back")
+            wait(300)
+            compare(ben.shelf.shownOthers.length, 1, "Ana's book stays")
+
+            function stop() {
+                ana.shelf.openStopSharing(ana.shelf.shownMine[0])
+                var dialog = ana.shelf.stopDialog
+                tryVerify(function () { return dialog.visible }, 2000)
+                ana.shelf.library.stopSharing(dialog.work)
+                tryVerify(function () { return dialog.finished }, 8000, "Stop sharing finished")
+            }
+            stop()
+            tryVerify(function () { return ben.shelf.shownOthers.length === 0 }, 8000, "Ana takes it back")
+            share(ana, "Mine Alone", "Ana", path)
+            tryVerify(function () { return ben.shelf.shownOthers.length === 1 }, 8000, "shared again, it is back")
+            compare(ben.shelf.shownOthers[0].cid, work.cid)
+            stop()
+            tryVerify(function () { return ben.shelf.shownOthers.length === 0 }, 8000, "and it can be taken back again")
         }
 
         function test_retroactive_claim_signs_mine_not_keep() {

@@ -2051,6 +2051,45 @@ test("a take-back withdraws only what its own key shared", () => {
   assert.equal(c.settleRetract(back(eve, 2), [eve1, ana1], [], "", () => undefined).does, "later")
 })
 
+test("who shared a book is kept and passed on", () => {
+  const ana = c.identityFromSeed(seedFor("pass-on-ana"))
+  const ben = c.identityFromSeed(seedFor("pass-on-ben"))
+  const books = Array.from({ length: 40 }, (_, i) => ({ ...river, id: "p" + i, cid: "zDvPass" + i, addedAt: 100 + i }))
+  const heard = new Map()
+  for (const w of books) {
+    const said = c.readAnnouncement(c.catalogPointer("zDvC", [w], {},
+      { identity: ana, ownedCids: { [w.cid]: true }, retracts: [] }))
+    heard.set(w.cid, c.authoredClaims(said))
+  }
+  const known = (cid) => heard.get(cid) || []
+  const passed = new Set()
+  for (let turn = 0; turn < 3; turn++) {
+    const msg = c.catalogPointer("zDvBen", books, { coverTurn: turn },
+      { identity: ben, ownedCids: {}, retracts: [], heard: known })
+    assert.ok(msg.length <= c.DELIVERY_BYTES_MAX)
+    // An older app reads the same message and does not see these.
+    assert.equal(JSON.parse(msg).authored, undefined)
+    // The card may have changed on the way; what Ana signed has not.
+    const ann = c.readAnnouncement(msg)
+    ann.works.forEach((w) => { w.id = "other"; w.addedAt = 9 })
+    const claims = c.authoredClaims(ann)
+    assert.equal(claims.length, c.HEARD_SENT_MAX)
+    for (const claim of claims) {
+      assert.equal(claim.pub, ana.pub)
+      assert.equal(isReal(claim), true)
+      passed.add(claim.cid)
+    }
+  }
+  assert.equal(passed.size, books.length, "every book gets its turn")
+
+  // Kept on disk and read back; a made-up one is told by its signature.
+  const doc = c.readJson(c.catalogDocument(books, c.heardClaims(books, known, c.HEARD_KEPT_MAX)))
+  assert.equal(c.readCatalog(doc).length, books.length)
+  const back = c.authoredClaims({ authored: c.readAuthored(doc.heard, c.HEARD_KEPT_MAX) })
+  same(back.map((x) => x.text).sort(), books.map((w) => known(w.cid)[0].text).sort())
+  same(verifiedPublishers(c, { authored: [{ ...doc.heard[0], pub: ben.pub }] }), {})
+})
+
 test("a later catalog list does not revive a retracted CID unless it is kept", () => {
   const ident = c.identityFromSeed(seedFor("ana-seed-relist"))
   const retract = c.retractEvent(ident, river.cid, 2, 1000)

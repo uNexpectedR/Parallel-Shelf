@@ -670,6 +670,9 @@ Item {
             tryVerify(function () {
                 return later.shelf.shownOthers.some(function (w) { return w.title === "Last Time Book" })
             }, 8000, "last session's Parallel Shelf shows without Delivery")
+            var kept = later.shelf.shownOthers.filter(function (w) { return w.title === "Last Time Book" })[0]
+            compare((lib.claimsByCid.get(kept.cid) || []).map(function (c) { return c.pub }).join(),
+                    ana.shelf.library.publisher.pub, "and still knows who shared the book")
             verify(lib.deliveryState !== "running", "Delivery is not running")
 
             // The shelf says these are last time's books and what it waits for.

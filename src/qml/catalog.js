@@ -31,6 +31,9 @@ var DELIVERY_BYTES_MAX = 49152
 // come from Parallel Shelf.
 var MESSAGE_CHARS_MAX = 100000
 var MESSAGE_ITEMS_MAX = 200
+// Other people's signed claims: passed on in one message, and kept on disk.
+var HEARD_SENT_MAX = 15
+var HEARD_KEPT_MAX = 2000
 var COVER_INLINE_MAX = 16000
 var COVER_PNG_MAX = 12000
 var BOOK_EXT = ["pdf", "epub", "txt", "md"]
@@ -640,11 +643,13 @@ function retractDocument(event) {
     return escapeAscii(JSON.stringify(ev))
 }
 
-function readAuthored(raw) {
+// `max`: how many to read. `pub` is there when somebody passes on the claim
+// of another.
+function readAuthored(raw, max) {
     if (!Array.isArray(raw)) return []
     var out = []
     var i
-    for (i = 0; i < raw.length && i < MESSAGE_ITEMS_MAX; i++) {
+    for (i = 0; i < raw.length && i < (max || MESSAGE_ITEMS_MAX); i++) {
         var item = raw[i]
         if (!item || typeof item !== "object") continue
         var cid = cleanText(item.cid, 200)
@@ -652,6 +657,7 @@ function readAuthored(raw) {
         var seq = Math.max(1, Math.floor(Number(item.seq) || 1))
         if (!cid || !sig) continue
         var row = { cid: cid, seq: seq, sig: sig }
+        if (item.pub) row.pub = cleanText(item.pub, 88)
         var id = safeId(item.id)
         if (id) {
             row.id = id
@@ -663,14 +669,11 @@ function readAuthored(raw) {
 }
 
 // Unverified "pub authored cid" claims in an announcement, as
-// { cid, pub, seq, text, sig }.
+// { cid, pub, seq, id, addedAt, text, sig }.
 function authoredClaims(ann) {
     var out = []
     if (!ann || typeof ann !== "object") return out
-    var pub = cleanText(ann.pub, 88)
-    if (!pub) return out
-    var authored = readAuthored(ann.authored)
-    if (!authored.length) return out
+    var authored = ann.authored || []
     var byCid = {}
     var i
     var listed = ann.works || []
@@ -681,14 +684,27 @@ function authoredClaims(ann) {
     }
     for (i = 0; i < authored.length; i++) {
         var a = authored[i]
-        var work = byCid[a.cid]
-        if (!work && a.id)
-            work = { cid: a.cid, id: a.id, addedAt: a.addedAt }
-        var wcid = cleanText(work && work.cid, 200)
+        // What was signed comes with the claim; the card listed next to it
+        // may have changed since.
+        var work = a.id ? a : byCid[a.cid]
+        var pub = a.pub || cleanText(ann.pub, 88)
         var id = safeId(work && work.id)
-        if (!wcid || !id) continue
-        out.push({ cid: a.cid, pub: pub, seq: a.seq, sig: a.sig,
-                   text: workSignText(pub, wcid, id, work.addedAt, a.seq) })
+        if (!pub || !id) continue
+        out.push({ cid: a.cid, pub: pub, seq: a.seq, sig: a.sig, id: id, addedAt: stampAddedAt(work.addedAt),
+                   text: workSignText(pub, a.cid, id, work.addedAt, a.seq) })
+    }
+    return out
+}
+
+// The claims heard for these books, newest book first, to keep or to pass on:
+// a sharer who is offline is known all the same. `heard(cid)`: those that count.
+function heardClaims(works, heard, max) {
+    var out = []
+    var i
+    for (i = (works || []).length - 1; i >= 0 && out.length < max; i--) {
+        heard(cleanText(works[i] && works[i].cid, 200)).slice(0, 2).forEach(function (c) {
+            out.push({ cid: c.cid, pub: c.pub, seq: c.seq, sig: c.sig, id: c.id, addedAt: c.addedAt })
+        })
     }
     return out
 }
@@ -1857,8 +1873,9 @@ function matches(work, query) {
 }
 
 // The list everyone gets. It never carries dest, source, holdPath or mine.
-function catalogDocument(works) {
-    return bookListText(works, false)
+// `heard`: who shared these books, for the copy of the list kept here.
+function catalogDocument(works, heard) {
+    return bookListText(works, false, heard)
 }
 
 // The list saved here: with mine, and the file name as it is.
@@ -1868,7 +1885,7 @@ function shelfDocument(works) {
 
 // Plain ASCII, so one character is one byte and it can be cut into upload
 // pieces anywhere.
-function bookListText(works, own) {
+function bookListText(works, own, heard) {
     var list = []
     var i
     for (i = 0; i < (works || []).length; i++) {
@@ -1893,7 +1910,9 @@ function bookListText(works, own) {
         if (own && w.mine) item.mine = true
         list.push(item)
     }
-    var text = JSON.stringify({ kind: "parallel-shelf", version: 1, works: list })
+    var doc = { kind: "parallel-shelf", version: 1, works: list }
+    if (heard) doc.heard = heard
+    var text = JSON.stringify(doc)
     return text.replace(/[\u007f-\uffff]/g, function (ch) {
         return "\\u" + ("0000" + ch.charCodeAt(0).toString(16)).slice(-4)
     })
@@ -2284,14 +2303,24 @@ function catalogPointer(cid, works, priority, signOpts) {
         var signed = signedPointerText(pointer, signOpts.identity, signOpts.ownedCids, signOpts.retracts,
             DELIVERY_BYTES_MAX, signOpts.claimWorks)
         var obj = readJson(signed)
-        if (obj)
-            packInlineCovers(obj, byCid, DELIVERY_BYTES_MAX, coverTurn)
-        else
+        if (!obj)
             return signed
+        packHeardClaims(obj, signOpts.heard, DELIVERY_BYTES_MAX, coverTurn)
+        packInlineCovers(obj, byCid, DELIVERY_BYTES_MAX, coverTurn)
         return escapeAscii(JSON.stringify(obj))
     }
     packInlineCovers(pointer, byCid, DELIVERY_BYTES_MAX, coverTurn)
     return escapeAscii(JSON.stringify(pointer))
+}
+
+// Each claim carries its own signature, so these go in after ours. A few per
+// message; `turn` moves on, so every one gets its turn.
+function packHeardClaims(pointer, heard, cap, turn) {
+    var all = heard ? heardClaims(pointer.works, heard, 2 * DELIVERY_WORKS_MAX) : []
+    var start = all.length ? (turn * HEARD_SENT_MAX) % all.length : 0
+    pointer.heard = all.slice(start).concat(all.slice(0, start)).slice(0, HEARD_SENT_MAX)
+    if (!pointer.heard.length || escapeAscii(JSON.stringify(pointer)).length > cap)
+        delete pointer.heard
 }
 
 // Inline JPEG/PNG is not part of announceSignText (pub+cid+cids). Pack it
@@ -2382,13 +2411,14 @@ function readAnnouncement(body) {
         retracts: retracts,
         pub: cleanText(obj.pub, 88),
         sig: cleanText(obj.sig, 128),
-        authored: readAuthored(obj.authored)
+        authored: readAuthored(obj.authored).concat(
+            readAuthored(obj.heard).filter(function (c) { return c.pub && c.id }))
     }
 }
 
 // The works in a catalog document, cleaned, or null if it is not one.
 function readCatalog(text, keepSource) {
-    var obj = readJson(text)
+    var obj = typeof text === "string" ? readJson(text) : text
     if (!obj || obj.kind !== "parallel-shelf" || !obj.works || obj.works.length === undefined) return null
     return merge(obj.works, null, !!keepSource)
 }

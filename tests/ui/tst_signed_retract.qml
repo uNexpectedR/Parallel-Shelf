@@ -292,6 +292,39 @@ Item {
             tryVerify(function () { return ben.shelf.shownOthers.length === 0 }, 8000, "and it can be taken back again")
         }
 
+        // Carol hears a stranger before Ana, who is offline: Ben, who has the
+        // book, passes on that it is Ana's.
+        function test_others_pass_on_who_shared_a_book() {
+            var ana = install()
+            // Each with a key of their own.
+            var ben = install({ fakeSeedCount: 100 })
+            var carol = install({ fakeSeedCount: 200 })
+            running(ana)
+            running(ben)
+            running(carol)
+            share(ana, "Passed On", "Ana", file("Documents/passed-on.txt", "Ana shared this, then went offline."))
+            var work = ana.shelf.library.works[0]
+            tryVerify(function () { return ben.shelf.shownOthers.length === 1 && carol.shelf.shownOthers.length === 1 }, 8000)
+            tryVerify(function () { return !!ben.shelf.library.claimsByCid.get(work.cid) }, 8000)
+            ben.shelf.open(ben.shelf.shownOthers[0])
+            tryVerify(function () { return ben.shelf.shownMine.length === 1 }, 4000, "Ben keeps the book")
+            ben.shelf.closeReader()
+            ana.shelf.library.deliveryState = "down"
+            wait(2000)
+
+            carol.shelf.library.claimsByCid = new Map()
+            var stranger = Catalog.ownPublished(
+                Catalog.identityFromSeed("c3RyYW5nZXItc2VlZC1mb3ItdGVzdHMtb25seS0zMmI="), work.cid, 1)
+            var owned = {}
+            owned[work.cid] = true
+            network.send(null, Catalog.TOPIC, Catalog.catalogPointer("", [work], {},
+                { identity: stranger, ownedCids: owned,
+                  retracts: [Catalog.retractEvent(stranger, work.cid, 2, Date.now())] }))
+            tryVerify(function () { return carol.shelf.shownOthers.length === 0 }, 8000, "nobody else is known to share it")
+            ben.shelf.library.reannounceOwn()
+            tryVerify(function () { return carol.shelf.shownOthers.length === 1 }, 8000, "Ben's app says it is Ana's")
+        }
+
         function test_retroactive_claim_signs_mine_not_keep() {
             var ana = install()
             var ben = install()

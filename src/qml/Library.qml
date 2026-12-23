@@ -57,7 +57,7 @@ Item {
         saveShelf.restart()
         // Screen tests share one folder across test files: they save and
         // load it themselves (saveLastParallelShelf / loadLastParallelShelf).
-        if (historyAnswered && !isSettingsTestOrg()) lastShelfSave.restart()
+        saveShelfSoon()
     }
     property string storageState: "starting"   // starting, running or down
     property string deliveryState: "starting"  // starting, running or down
@@ -425,7 +425,9 @@ Item {
     // Signature checks, for the scale bench: count, total and longest ms.
     property var benchCounters: ({ verifies: 0, verifyMs: 0, maxVerifyMs: 0 })
     // Unverified "pub published cid" claims heard in announcements, per CID
-    // in arrival order (at most a few per CID, the newest). Publishers are only
+    // in arrival order (at most a few per CID: the first two, which nobody can
+    // push out, and the newest). They are kept with the last shelf and passed
+    // on, so a sharer who is offline is not forgotten. Publishers are only
     // needed to accept a retract, so a claim is checked (an Ed25519 verify, about
     // 270 ms on the screen thread) only when a retract for its CID needs it.
     property var claimsByCid: new Map()
@@ -791,7 +793,8 @@ Item {
             identity: publisher,
             ownedCids: owned,
             retracts: myRetracts,
-            claimWorks: retractClaims
+            claimWorks: retractClaims,
+            heard: claimsThatCount
         }
     }
 
@@ -801,9 +804,18 @@ Item {
             var list = claimsByCid.get(c.cid) || []
             if (list.some(function (had) { return had.pub === c.pub && had.sig === c.sig })) return
             list.push(c)
-            if (list.length > claimsPerCid) list.shift()
+            if (list.length > claimsPerCid) list.splice(2, 1)
             claimsByCid.set(c.cid, list)
             if (claimsByCid.size > claimsMaxCids) claimsByCid.delete(claimsByCid.keys().next().value)
+            saveShelfSoon()
+        })
+    }
+
+    // The claims of others for a book that still count.
+    function claimsThatCount(cid) {
+        return (claimsByCid.get(cid) || []).filter(function (c) {
+            return c.good !== false && !(publisher && c.pub === publisher.pub)
+                && Catalog.takenBackAt(retractedList, cid, c.pub) < c.seq
         })
     }
 
@@ -3933,6 +3945,10 @@ Item {
         return isForbiddenWritePath(path) ? "" : path
     }
 
+    function saveShelfSoon() {
+        if (historyAnswered && !isSettingsTestOrg()) lastShelfSave.restart()
+    }
+
     function saveLastParallelShelf() {
         var path = lastShelfPath()
         if (!historyAnswered || !path || !files || typeof files.writeAll !== "function")
@@ -3945,10 +3961,11 @@ Item {
             if (w && w.cid && heardCids.has(String(w.cid)) && !view.isMine(w) && !view.isKept(w))
                 list.push(w)
         }
-        var text = Catalog.catalogDocument(list)
+        var heard = Catalog.heardClaims(works, claimsThatCount, Catalog.HEARD_KEPT_MAX)
+        var text = Catalog.catalogDocument(list, heard)
         while (text.length > Catalog.CATALOG_BYTES_MAX && list.length > 1) {
             list = list.slice(Math.ceil(list.length / 4))      // oldest first out
-            text = Catalog.catalogDocument(list)
+            text = Catalog.catalogDocument(list, heard)
         }
         if (text === lastShelfWritten)
             return
@@ -3971,7 +3988,9 @@ Item {
         files.readAll(path, 0, function () {}, function (bytes) {
             if (!bytes || bytes.length > Catalog.CATALOG_BYTES_MAX)
                 return
-            var listed = Catalog.readCatalog(bytes)
+            var doc = Catalog.readJson(String(bytes))
+            rememberClaims({ authored: Catalog.readAuthored(doc && doc.heard, Catalog.HEARD_KEPT_MAX) })
+            var listed = Catalog.readCatalog(doc)
             if (!listed || !listed.length)
                 return
             lastShelfWritten = String(bytes)

@@ -325,6 +325,47 @@ Item {
             tryVerify(function () { return carol.shelf.shownOthers.length === 1 }, 8000, "Ben's app says it is Ana's")
         }
 
+        // A list can copy the name and the size of any book. Only two uploads
+        // of one sharer are shown as one book.
+        function test_a_copied_name_and_size_hides_nothing() {
+            var ben = install()
+            running(ben)
+            function list(seed, cids) {
+                var who = Catalog.identityFromSeed(seed)
+                var owned = {}
+                var works = cids.map(function (cid, i) {
+                    who = Catalog.ownPublished(who, cid, 1)
+                    owned[cid] = true
+                    return { id: cid.toLowerCase(), title: "Twice " + cid, author: "A", kind: "book", filename: "twice.pdf",
+                             cid: cid, size: 5000, addedAt: 1000 + i + seed.length }
+                })
+                network.send(null, Catalog.TOPIC, Catalog.catalogPointer("", works, {}, { identity: who, ownedCids: owned, retracts: [] }))
+            }
+            function shown() { return ben.shelf.shownOthers.map(function (w) { return w.cid }).sort().join() }
+            list("c3RyYW5nZXItc2VlZC1mb3ItdGVzdHMtb25seS0zMmI=", ["zDvOldUpload", "zDvNewUpload"])
+            tryVerify(function () { return shown() === "zDvNewUpload" }, 8000, "one sharer, one book: " + shown())
+            list("YW5vdGhlci1zZWVkLWZvci10ZXN0cy1vbmx5LS0zMmI=", ["zDvStranger"])
+            tryVerify(function () { return shown().indexOf("zDvStranger") >= 0 }, 8000)
+            wait(1500)
+            compare(shown(), "zDvNewUpload,zDvStranger", "the stranger's hides nothing")
+        }
+
+        // Same id, other book: each has a file of its own.
+        function test_a_copied_id_does_not_open_another_file() {
+            var ben = install()
+            running(ben)
+            var lib = ben.shelf.library
+            var real = { id: "genuine-1", cid: "zDvGenuine", filename: "g.epub", size: 10 }
+            var copy = Object.assign({}, real, { cid: "zDvCopy" })
+            var path = lib.liveDestPath(copy)
+            lib.rememberDest(copy, path)
+            compare(lib.destKnownPath(copy), path)
+            verify(lib.destKnownPath(real) !== path, "not the file of the other")
+            lib.rememberDest(real, lib.liveDestPath(real))
+            verify(lib.destKnownPath(real) !== path)
+            compare(lib.destKnownPath(copy), path)
+        }
+
         function test_retroactive_claim_signs_mine_not_keep() {
             var ana = install()
             var ben = install()

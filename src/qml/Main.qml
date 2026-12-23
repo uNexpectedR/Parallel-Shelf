@@ -1004,7 +1004,7 @@ Item {
         function heldHere(w) {
             return !!(w && w.cid && mineCids[String(w.cid)])
         }
-        var combined = Catalog.uniqueCards(Catalog.dropSameFile(mine.concat(others), heldHere), heldHere)
+        var combined = Catalog.uniqueCards(Catalog.dropSameFile(mine.concat(others), heldHere, library.sharerOf), heldHere)
         var nextMine = []
         var nextOthers = []
         for (i = 0; i < combined.length; i++) {

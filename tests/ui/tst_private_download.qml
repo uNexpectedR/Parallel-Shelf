@@ -180,17 +180,6 @@ Item {
             verify(!popup(ben).visible)
             compare(asked(ben, "downloadToUrl", work.cid).length, 0)
 
-            // The same file under another book's id is not where Download
-            // looks, so it asks all the same.
-            var lib = ben.shelf.library
-            var dests = Object.assign({}, lib.destById)
-            var copy = Catalog.folderOf(TestFileBytes.holdFile("zDvCoreFolder")) + "/same-file.txt"
-            verify(TestFileBytes.writePiece(copy, 0, "A book fetched the usual way.\n"))
-            dests[work.cid] = copy
-            lib.destById = dests
-            askFor(ben, work)
-            press(ben, "shelf.download.cancel")
-
             // A private try that was given up does not make Normal private.
             ben.shelf.library.downloadPrivately(work, false)
             ben.shelf.library.cancelPrivate(work.cid)

@@ -809,7 +809,7 @@ test("release QML is 0.3.6 cover/load plus signed retract, Keep-seeder, AMS Stor
   // A catalog is checked against the shelf index first and merged onto
   // the shelf that is here, not re-merged from the saved shelf.
   assert.match(library, /Catalog\.catalogChangesNothing\(indexOfWorks\(\), listed, /)
-  assert.match(library, /Catalog\.mergeCatalogOnto\(works \|\| \[\], listed, index\)/)
+  assert.match(library, /Catalog\.mergeCatalogOnto\(works \|\| \[\], listed, index, /)
   assert.doesNotMatch(library, /Catalog\.merge\(Catalog\.merge\(seed, works\), listed\)/)
 })
 

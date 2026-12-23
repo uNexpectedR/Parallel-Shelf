@@ -183,6 +183,37 @@ test("a stranger reusing a listed id cannot push the real book out, even arrivin
   assert.equal(c.destFileName(real), "bk-walden.epub")
 })
 
+test("no choice of ids keeps a real book off the shelf", () => {
+  const real = { id: "bk-walden", title: "Walden", author: "Thoreau", filename: "walden.epub", cid: "zDvRealWalden", addedAt: 1 }
+  const tagged = c.freeId(real.id, real.cid, (k) => k === real.id)
+  const fakes = [real.id, tagged].map((id, i) => ({ ...real, id, cid: "zDvEvil" + i, title: "Junk " + i, addedAt: 5 + i }))
+  const cids = (list) => list.map((w) => w.cid).sort()
+  const all = cids([...fakes, real])
+  same(cids(c.merge(fakes, [real])), all)
+  const shelf = c.merge([], fakes)
+  const index = c.shelfIndex(shelf)
+  assert.equal(c.catalogChangesNothing(index, [real]), false)
+  const got = c.mergeCatalogOnto(shelf, [real], index)
+  same(cids(got.list), all)
+  assert.equal(new Set(got.list.map((w) => w.id)).size, 3)
+  assert.equal(c.catalogChangesNothing(index, [real]), true)
+})
+
+test("a shelf full of junk still takes a new book, and yours stay", () => {
+  const junk = Array.from({ length: c.WORKS_MAX }, (_, i) => (
+    { id: "j" + i, title: "Junk " + i, author: "J", filename: "j" + i + ".pdf", cid: "zDvJunk" + i, size: 1, addedAt: 10 + i }))
+  const index = c.shelfIndex(junk)
+  const mine = new Set(junk.slice(0, 100).map((w) => w.cid))
+  const fresh = Array.from({ length: 500 }, (_, i) => (
+    { id: "n" + i, title: "New " + i, author: "N", filename: "n" + i + ".pdf", cid: "zDvNew" + i, size: 1, addedAt: 5 + i }))
+  const got = c.mergeCatalogOnto(junk, fresh, index, (w) => mine.has(w.cid))
+  assert.equal(got.list.length, c.WORKS_MAX)
+  assert.equal(got.list.filter((w) => mine.has(w.cid)).length, 100)
+  assert.ok(got.added.length > 400, "most new books are in: " + got.added.length)
+  assert.equal(index.byCid.size, c.WORKS_MAX)
+  assert.ok(got.list.every((w) => index.byCid.get(w.cid) === w))
+})
+
 test("re-uploads of the same CID collapse to the first card", () => {
   const farewell = {
     id: "id1",
@@ -2496,7 +2527,11 @@ test("the same file under two CIDs shows once: held copy first, else the newest 
   const old = { cid: "zOld", title: "Raymond Eric S The Cathedral", author: "x", filename: "Raymond_Bazaar.pdf", size: 976250, addedAt: 100 }
   const fresh = { cid: "zNew", title: "Eric S Raymond", author: "y", filename: "Raymond_Bazaar.pdf", size: 976250, addedAt: 200 }
   const other = { cid: "zOther", title: "Other", author: "z", filename: "other.pdf", size: 5, addedAt: 50 }
-  same(c.dropSameFile([old, fresh, other]).map((w) => w.cid).sort(), ["zNew", "zOther"])
+  const ana = () => "ana"
+  same(c.dropSameFile([old, fresh, other], null, ana).map((w) => w.cid).sort(), ["zNew", "zOther"])
+  // Of another sharer, or of nobody known: any list can copy a name and a size.
+  same(c.dropSameFile([old, fresh], null, (w) => w.cid).length, 2)
+  same(c.dropSameFile([old, fresh]).length, 2)
   // Held wins even when older.
   same(c.dropSameFile([old, fresh], (w) => w.cid === "zOld").map((w) => w.cid), ["zOld"])
   // Different size is a different file.

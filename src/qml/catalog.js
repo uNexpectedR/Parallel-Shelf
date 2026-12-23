@@ -19,6 +19,7 @@ var AUTHOR_MAX = 80
 // Books on one shelf (yours and everyone else's together). The shelf merges,
 // reuses and indexes books instead of rebuilding them (0.3.16), so 20,000 is cheap.
 var WORKS_MAX = 20000
+var LIST_WORKS_MAX = 5000    // the newest of one list from others
 var DAY_MS = 86400000
 var CATALOG_BYTES_MAX = 2000000
 var TEXT_BYTES_MAX = 4000000
@@ -1276,6 +1277,16 @@ function sameCleanWork(item, work) {
     return n === 0
 }
 
+// An id for a book whose own id another book has: with the end of its CID, and
+// a number when somebody took that one too.
+function freeId(id, cid, taken) {
+    var base = id.substring(0, 34) + "-" + cidTag(cid)
+    var n = 1
+    while (taken(id))
+        id = safeId(n++ === 1 ? base : base.substring(0, 41) + "-" + n)
+    return id
+}
+
 function takeWork(map, order, work, keepSource, shared) {
     if (!work || typeof work !== "object") return
     var title = cleanText(work.title, TITLE_MAX)
@@ -1289,9 +1300,7 @@ function takeWork(map, order, work, keepSource, shared) {
     // different work: give it its own id instead of folding it into (or,
     // when it arrives first, pushing out) the one that holds the id.
     var existing = map["cid:" + cid]
-    if (!existing && map[id] && map[id].cid !== cid)
-        id = safeId(id.substring(0, 34) + "-" + cidTag(cid))
-    if (!existing && map[id]) existing = map[id]
+    if (!existing) id = freeId(id, cid, function (k) { return !!map[k] })
     if (existing) {
         // Before the first change to an object reused from an input list,
         // swap in a copy of it.
@@ -1376,15 +1385,6 @@ function shelfIndex(list) {
     return { list: list, byCid: byCid, byId: byId }
 }
 
-// The shelf book a catalog entry would merge into (merge's rules), or null.
-function indexedBook(index, cid, id) {
-    var existing = index.byCid.get(cid) || null
-    if (!existing && index.byId.has(id) && index.byId.get(id).cid !== cid)
-        id = safeId(id.substring(0, 34) + "-" + cidTag(cid))
-    if (!existing && index.byId.has(id)) existing = index.byId.get(id)
-    return existing
-}
-
 // What merging `w` into `existing` would change (merge with keepSource
 // false): an older add time, a cover CID or cover picture it lacks.
 function catalogUpdate(existing, w, now, deliveredAt) {
@@ -1416,7 +1416,7 @@ function catalogChangesNothing(index, listed, deliveredAt) {
         var cid = cleanText(w.cid, 200)
         var id = safeId(w.id)
         if (!title || !cid || !kindOf(filename) || !id) continue   // merge drops it too
-        var existing = indexedBook(index, cid, id)
+        var existing = index.byCid.get(cid)
         if (!existing || catalogUpdate(existing, w, now, deliveredAt)) return false
     }
     return true
@@ -1426,13 +1426,14 @@ function catalogChangesNothing(index, listed, deliveredAt) {
 // objects: a book the catalog does not change is the same object, one it
 // changes is a copy, new books are appended; then the add-time order.
 // `index` is shelfIndex(shelf) and is kept up to date. Returns
-// { list, changed, added } (added: the new books).
-function mergeCatalogOnto(shelf, listed, index) {
+// { list, changed, added } (added: the new books). When the shelf is full, books
+// picked at random make room, so nobody can fill it up for good; never one
+// that `stays(work)`.
+function mergeCatalogOnto(shelf, listed, index, stays) {
     var now = Date.now()
     var replaced = new Map()    // shelf object -> its updated copy
     var copyOf = new Map()      // updated copy -> shelf object
     var added = []
-    var count = (shelf || []).length
     var i
     for (i = 0; i < (listed || []).length; i++) {
         var w = listed[i]
@@ -1443,7 +1444,7 @@ function mergeCatalogOnto(shelf, listed, index) {
         var kind = kindOf(filename)
         var id = safeId(w.id)
         if (!title || !cid || !kind || !id) continue
-        var existing = indexedBook(index, cid, id)
+        var existing = index.byCid.get(cid)
         if (existing) {
             var up = catalogUpdate(existing, w, now)
             if (!up) continue
@@ -1456,9 +1457,7 @@ function mergeCatalogOnto(shelf, listed, index) {
             if (safeId(copy.id)) index.byId.set(safeId(copy.id), copy)
             continue
         }
-        if (count + added.length >= WORKS_MAX) continue
-        if (index.byId.has(id) && index.byId.get(id).cid !== cid)
-            id = safeId(id.substring(0, 34) + "-" + cidTag(cid))
+        id = freeId(id, cid, function (k) { return index.byId.has(k) })
         var made = {}
         takeWork(made, [], { id: id, title: title, author: w.author, filename: filename, cid: cid,
                              size: w.size, addedAt: w.addedAt, chain: w.chain, name: w.name,
@@ -1476,7 +1475,23 @@ function mergeCatalogOnto(shelf, listed, index) {
         var s = shelf[i]
         next.push(replaced.has(s) ? replaced.get(s) : s)
     }
-    next = byAddTime(next.concat(added))
+    next = next.concat(added)
+    if (next.length > WORKS_MAX) {
+        var loose = next.filter(function (w) { return !(stays && stays(w)) })
+        var gone = new Set()
+        while (loose.length && next.length - gone.size > WORKS_MAX) {
+            var at = Math.floor(Math.random() * loose.length)
+            var w0 = loose[at]
+            loose[at] = loose[loose.length - 1]
+            loose.pop()
+            gone.add(w0)
+            index.byCid.delete(cleanText(w0.cid, 200))
+            index.byId.delete(safeId(w0.id))
+        }
+        next = next.filter(function (x) { return !gone.has(x) })
+        added = added.filter(function (x) { return !gone.has(x) })
+    }
+    next = byAddTime(next)
     index.list = next
     return { list: next, changed: true, added: added }
 }
@@ -1562,37 +1577,39 @@ function uniqueCid(list) {
 // is folded under it. A kept card does not fold stranger titles. A
 // stranger's card never hides another card, whatever addedAt it claims.
 // Same file uploaded twice has two CIDs. Same name and same byte size is
-// the same book: keep the copy this install holds, else the newest upload
-// (an old upload nobody seeds any more is the usual leftover).
+// the same book: keep the copy this install holds, else the newest upload of
+// one sharer (an old upload nobody seeds any more is the usual leftover).
 function fileKey(w) {
     var name = cleanText(w && w.filename, 300).toLowerCase()
     var size = Math.floor(Number(w && w.size) || 0)
     return name && size > 0 ? name + "|" + size : ""
 }
 
-function dropSameFile(list, isHeld) {
+// Name and size are only what a list says, so two strangers' books are the
+// same only when `sharerOf(work)`, their proven sharer, is.
+function dropSameFile(list, isHeld, sharerOf) {
     var held = typeof isHeld === "function" ? isHeld : isHeldCard
-    var best = {}
-    var i
-    for (i = 0; i < (list || []).length; i++) {
-        var w = list[i]
+    var here = new Set()
+    var times = new Map()
+    var best = new Map()
+    var works = list || []
+    works.forEach(function (w) {
         var key = fileKey(w)
-        if (!key) continue
-        var cur = best[key]
-        if (!cur) { best[key] = w; continue }
-        var wh = held(w)
-        var ch = held(cur)
-        if (wh !== ch) { if (wh) best[key] = w; continue }
-        if (stampAddedAt(w.addedAt) > stampAddedAt(cur.addedAt)) best[key] = w
+        if (!key) return
+        times.set(key, (times.get(key) || 0) + 1)
+        if (held(w)) here.add(key)
+    })
+    function newestOf(w) {
+        var key = fileKey(w)
+        if (!key || times.get(key) < 2) return w
+        var group = here.has(key) ? (held(w) ? key : "") : key + "|" + ((sharerOf && sharerOf(w)) || w.cid)
+        if (!group) return null
+        var cur = best.get(group)
+        if (!cur || stampAddedAt(w.addedAt) > stampAddedAt(cur.addedAt)) best.set(group, w)
+        return best.get(group)
     }
-    var out = []
-    for (i = 0; i < (list || []).length; i++) {
-        var x = list[i]
-        var k = fileKey(x)
-        if (k && best[k] !== x) continue
-        out.push(x)
-    }
-    return out
+    works.forEach(newestOf)
+    return works.filter(function (w) { return newestOf(w) === w })
 }
 
 function uniqueCards(list, isHeld) {

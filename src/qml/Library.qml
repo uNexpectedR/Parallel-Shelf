@@ -834,6 +834,24 @@ Item {
         return signed.good
     }
 
+    // Who shares this book, when that is proven: "" until its signature is
+    // checked (checkTakeBacks). Asked only for books that look like one file.
+    property var sharersToProve: new Set()
+    function sharerOf(work) {
+        var cid = Catalog.cleanText(work && work.cid, 200)
+        var open = false
+        var who = claimsThatCount(cid).filter(function (c) {
+            open = open || c.good === undefined
+            return c.good === true
+        })[0]
+        if (who) return who.pub
+        if (open && !sharersToProve.has(cid)) {
+            sharersToProve.add(cid)
+            afterMs(0, checkTakeBacks)
+        }
+        return ""
+    }
+
     // Settles the take-backs of books that are on the shelf, and brings back
     // books that are shared again. Anybody can send these, so no message can
     // hold up the screen: three signature checks (enough for one take-back), then a
@@ -868,11 +886,21 @@ Item {
             if (takenBackCards.has(ev.cid)) cards.push(takenBackCards.get(ev.cid))
             takenBackCards.delete(ev.cid)
         })
+        var proven = false
+        sharersToProve.forEach(function (cid) {
+            claimsThatCount(cid).forEach(function (c) {
+                if (c.good === undefined && signatureGood(c) === undefined) later = true
+                else if (c.good) proven = true
+            })
+            if (!later) sharersToProve.delete(cid)
+        })
         if (later || signatureChecks < (checks || 3)) {
             takeBackPause.interval = Math.max(50, 3 * (Date.now() - t0))
             takeBackPause.start()
         }
         if (cards.length) applyCatalogList(cards, "")
+        // Two books may turn out to be one.
+        if (proven) works = works.slice()
     }
 
     function bringBack(cid, pub) {
@@ -1736,9 +1764,28 @@ Item {
         return 24
     }
 
-    function liveDestPath(work) {
-        var root = destRoot()
+    // Which book each saved file is. (Old records also go by a book's id.)
+    readonly property var destOwners: {
+        var out = {}
+        for (var k in destById)
+            if (k !== Catalog.safeId(k)) out[destById[k]] = k
+        return out
+    }
+
+    // The id in a book's file name: its own, unless the file of that name is another book.
+    function destId(work) {
         var id = Catalog.safeId(work && work.id)
+        var cid = Catalog.cleanText(work && work.cid, 200)
+        return !id || !cid ? id : Catalog.freeId(id, cid, function (k) {
+            var owner = destOwners[destPathOf(k, work)]
+            return !!owner && owner !== cid
+        })
+    }
+
+    function liveDestPath(work) { return destPathOf(destId(work), work) }
+
+    function destPathOf(id, work) {
+        var root = destRoot()
         var ext = Catalog.extensionOf(work && work.filename) || "pdf"
         if (!root || !id)
             return ""
@@ -3671,6 +3718,7 @@ Item {
         if (!listed) return
         if (Catalog.cleanText(cid, 200) === Catalog.CLEAN_CATALOG_CID)
             return
+        if (!fromLastTime) listed = listed.slice(-Catalog.LIST_WORKS_MAX)
         var h
         if (!fromLastTime) {
             for (h = 0; h < listed.length; h++) {
@@ -3715,7 +3763,7 @@ Item {
         var before = works.length
         // Merged onto the shelf that is already here (your own and kept books
         // are in it since restoreShelf), not re-merged from the saved shelf.
-        var merged = Catalog.mergeCatalogOnto(works || [], listed, index)
+        var merged = Catalog.mergeCatalogOnto(works || [], listed, index, function (w) { return !!keep[w.cid] })
         if (!merged.changed)
             return
         var nextShelf = stampLocals(Catalog.uniqueCards(Catalog.filterRetracted(
@@ -3928,7 +3976,8 @@ Item {
 
     function destKey(work) {
         if (!work) return ""
-        return Catalog.safeId(work.id) || Catalog.cleanText(work.cid, 200) || ""
+        // Not by its id: another book can carry the same one.
+        return Catalog.cleanText(work.cid, 200) || Catalog.safeId(work.id)
     }
 
     function destFolder() {
@@ -4925,7 +4974,7 @@ Item {
         // Ask parallel_shelf_core for a path inside its own app folder instead
         // of building a view-local StandardPaths path under ~/Library.
         if (files && typeof files.fetchDest === "function" && typeof files.caller === "function") {
-            var id = Catalog.safeId(work && work.id) || "book"
+            var id = destId(work) || "book"
             var ext = Catalog.extensionOf(work && work.filename) || "pdf"
             files.fetchDest(id, ext, function (dest) {
                 log("destFor cid=" + (work && work.cid) + " dest=" + dest)

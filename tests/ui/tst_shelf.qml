@@ -73,6 +73,7 @@ Item {
             memory.setValue("overrides", "")
             memory.setValue("withdrawn", "")
             memory.setValue("kept", "")
+            memory.setValue("dests", "")
             memory.sync()
         }
 

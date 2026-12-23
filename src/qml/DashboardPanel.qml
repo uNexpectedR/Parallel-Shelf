@@ -8,6 +8,8 @@ Item {
     property var pal
     property var yours: []
     property var others: []
+    property var drop: null             // DropFolder.qml
+    property int dropCount: -1          // books in the drop folder, counted before it is turned on; -1: not asked
     property string logText: ""
     // Rows { id, text, details }; a row with details opens on click.
     property var logRows: []
@@ -64,6 +66,25 @@ Item {
         f.contentY = Math.max(top, Math.min(top + maxY, f.contentY + dir * 48))
         return true
     }
+
+    function dropText() {
+        var d = panel.drop
+        if (!d) return ""
+        function books(n) { return n === 1 ? "1 book" : n + " books" }
+        if (panel.dropCount >= 0)
+            return "Everyone will be able to get every book you put in this folder. "
+                + (panel.dropCount ? books(panel.dropCount) + (panel.dropCount === 1 ? " is" : " are") + " in it now."
+                                   : "No books are in it now. If the folder is not there yet, make it: " + d.folder)
+        if (!d.on)
+            return "Put books in the folder “" + d.folderName + "” in your home folder, also over SSH, and they are shared by themselves while Parallel Shelf is open. "
+                + "Made for a computer that is always on."
+        var parts = ["On", books(d.added) + " added"]
+        if (d.skipped) parts.push(d.skipped + " skipped")
+        if (d.queue.length || d.job) parts.push((d.queue.length + (d.job ? 1 : 0)) + " waiting" + (d.library.addFormOpen ? " until you close the Add window" : ""))
+        return [parts.join("  ·  ")].concat(d.problems.map(function (p) { return p.name + ": " + p.why })).join("\n")
+    }
+
+    onVisibleChanged: dropCount = -1
 
     function setTab(name) {
         panel.tab = name === "logs" ? "logs" : "dashboard"
@@ -211,6 +232,54 @@ Item {
                 id: lists
                 width: parent.width
                 spacing: 22
+
+                Column {
+                    objectName: "shelf.dashboard.drop"
+                    visible: !!panel.drop && !panel.query
+                    width: parent.width
+                    spacing: 8
+
+                    Text {
+                        text: "Drop folder"
+                        color: panel.pal.ink
+                        font.pixelSize: 16
+                        font.family: panel.titleFont
+                    }
+                    Text {
+                        objectName: "shelf.dashboard.dropText"
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        color: panel.pal.mute
+                        font.pixelSize: 13
+                        font.family: panel.uiFont
+                        text: panel.dropText()
+                    }
+                    Row {
+                        spacing: 8
+                        ShelfButton {
+                            objectName: "shelf.dashboard.dropSwitch"
+                            pal: panel.pal
+                            compact: true
+                            primary: panel.dropCount >= 0
+                            text: panel.drop && panel.drop.on ? "Turn off" : panel.dropCount >= 0 ? "Share everything in it" : "Turn on"
+                            onClicked: {
+                                if (panel.drop.on || panel.dropCount >= 0) {
+                                    panel.dropCount = -1
+                                    panel.drop.setOn(!panel.drop.on)
+                                } else panel.drop.count(function (n) { panel.dropCount = n })
+                            }
+                        }
+                        ShelfButton {
+                            objectName: "shelf.dashboard.dropCancel"
+                            visible: panel.dropCount >= 0
+                            pal: panel.pal
+                            compact: true
+                            text: "Cancel"
+                            onClicked: panel.dropCount = -1
+                        }
+                    }
+                }
 
                 Column {
                     width: parent.width

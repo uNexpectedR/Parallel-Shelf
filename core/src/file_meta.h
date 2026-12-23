@@ -959,5 +959,6 @@ inline QJsonObject parallelShelfFileMetaJson(const QString &rawPath, QString *er
     obj.insert(QStringLiteral("title"), meta.title);
     obj.insert(QStringLiteral("author"), meta.author);
     obj.insert(QStringLiteral("source"), meta.source);
+    obj.insert(QStringLiteral("link"), QFileInfo(parallelShelfPath(rawPath)).isSymLink());
     return obj;
 }

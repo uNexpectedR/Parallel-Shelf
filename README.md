@@ -60,6 +60,16 @@ The book goes on Your Shelf, and other people see it on Parallel Shelf. Only add
 
 **More ways to add** takes a file path, a Logos name (LNS), or a content ID.
 
+#### Drop folder
+
+For a computer that is always on, for example one you reach over SSH. Books you put in one folder are added and shared by themselves while Parallel Shelf is open.
+
+1. Make the folder `Parallel Shelf Drop` in your home folder.
+2. In Parallel Shelf, open the **Dashboard** and click **Turn on** under **Drop folder**. It says how many books are in the folder. Click **Share everything in it**.
+3. Copy books into the folder, for example with `scp book.epub "mini:Parallel Shelf Drop/"`.
+
+A book is added about a minute after its file stops changing. Everyone can get what you put there. The Dashboard shows how many were added and which were skipped. Taking a file out of the folder does not stop sharing it; use **Stop sharing** for that.
+
 ### Find a free book
 
 **Gutenberg Shelf** searches Project Gutenberg's public-domain books by title or author, and finds open-access papers by DOI. What you pick fills in the **Add to the shelf** window, so you can check it before you share it.

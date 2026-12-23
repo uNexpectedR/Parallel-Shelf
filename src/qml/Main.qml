@@ -751,7 +751,7 @@ Item {
             saving = null
         } else if (adding && upload.picking) {
             if (upload.picker) upload.picker.close()
-        } else if (adding && !library.sharing && !library.fetchingChain) adding = false
+        } else if (adding && !library.formSharing && !library.fetchingChain) adding = false
     }
 
     // Basecamp PluginLoader used to call this. ui_qml Mac 0.3.2 delivers
@@ -1212,7 +1212,7 @@ Item {
     }
 
     function openGutenberg() {
-        if (root.adding && (library.sharing || library.fetchingChain)) return
+        if (root.adding && (library.formSharing || library.fetchingChain)) return
         root.openAdd()
         root.addingFromSearch = true
         upload.openFreeBooks()
@@ -2646,7 +2646,7 @@ Item {
                 else if (saveBrowse.picking) {
                     saveBrowse.close()
                     root.saving = null
-                } else if (!library.sharing && !library.fetchingChain) root.adding = false
+                } else if (!library.formSharing && !library.fetchingChain) root.adding = false
             }
         }
     }
@@ -2656,7 +2656,7 @@ Item {
         onPickingChanged: {
             if (picking || !root.addingFromSearch) return
             root.addingFromSearch = false
-            if (!chosen && !library.sharing && !library.fetchingChain) {
+            if (!chosen && !library.formSharing && !library.fetchingChain) {
                 library.discardFetchedForAdd()
                 root.adding = false
                 reset()
@@ -2668,7 +2668,7 @@ Item {
         listFolder: function (path, done) { library.listFolder(path, done) }
         files: disk
         library: library
-        busy: library.sharing
+        busy: library.formSharing
         progress: library.shareProgress
         fetchingChain: library.fetchingChain
         chainStatus: library.chainFetchStatus
@@ -2685,7 +2685,7 @@ Item {
             library.share(title, author, source, meta)
         }
         onCancel: {
-            if (library.sharing) library.cancelShare()
+            if (library.formSharing) library.cancelShare()
             if (library.fetchingChain) library.cancelChainFetch()
             library.discardFetchedForAdd()
             root.addingFromSearch = false
@@ -2930,6 +2930,7 @@ Item {
             pal: root.pal
             yours: root.dashYours
             others: root.dashOthers
+            drop: library.dropFolder
             logText: library.syncLogText
             logRows: library.syncLogRows
             logCopyText: library.syncLogRows.length ? library.syncLogCopyText() : ""

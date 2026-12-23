@@ -731,6 +731,11 @@ static void testFileMeta()
     });
     const QString epubPath = docs + QStringLiteral("/the-dispossessed.epub");
     check(writeBinaryFile(epubPath, epubBytes), "wrote synthetic EPUB for fileMeta");
+    const QString linkPath = docs + QStringLiteral("/link.epub");
+    QFile::remove(linkPath);
+    check(QFile::link(epubPath, linkPath), "made a link to the EPUB");
+    check(parallelShelfFileMetaJson(linkPath).value(QStringLiteral("link")).toBool(false), "a link is named as one");
+    check(!parallelShelfFileMetaJson(epubPath).value(QStringLiteral("link")).toBool(true), "a file is not a link");
 
     ParallelShelfFileMeta meta;
     QString err;

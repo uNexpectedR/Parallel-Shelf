@@ -62,6 +62,15 @@ Item {
     property string storageState: "starting"   // starting, running or down
     property string deliveryState: "starting"  // starting, running or down
     property bool sharing: false
+    // A book the drop folder is adding: it answers folderDone(why) and not the
+    // Add window. What you add meanwhile waits for it, and goes next.
+    property var folderDone: null
+    property var waitingShare: null
+    readonly property bool formSharing: (sharing && !folderDone) || !!waitingShare
+    // Books added from the drop folder that the published list does not have yet.
+    property int listHeld: 0
+    property int catalogHeld: 0         // how many of them the list on its way has
+    property alias dropFolder: dropFolder
     property real shareProgress: 0
     property real fetchProgress: 0
     property real saveProgress: 0
@@ -400,6 +409,16 @@ Item {
         property string drawnCovers: ""
         // Test runs set this to a /parallel-shelf-test/... topic (Catalog.topicFor).
         property string topicOverride: ""
+        // The drop folder: on or off, and the files it has dealt with. JSON array.
+        property bool dropFolderOn: false
+        property string dropFolderSeen: ""
+    }
+
+    DropFolder {
+        id: dropFolder
+        library: lib
+        onSeenSaved: function (text) { saved.dropFolderSeen = text }
+        onOnChanged: saved.dropFolderOn = on
     }
 
     property var publisher: null
@@ -7431,8 +7450,42 @@ Item {
         finishSharePull("")
     }
 
+    function shareFromFolder(title, author, path, done) {
+        if (sharing) { done("Another book is being added."); return }
+        folderDone = done
+        share(title, author, path)
+    }
+
+    function cancelFolderShare() {
+        if (!folderDone || fileDone) return
+        cancelUploads()
+        endShare()
+        shareEnded("", false, "Stopped.")
+    }
+
+    function sendHeldList() {
+        if (listHeld && !sharing && storageState === "running") publishCatalog()
+    }
+
+    // The add under way is over: why says what went wrong, "" when it is on the shelf.
+    function shareEnded(title, announced, why) {
+        var done = folderDone
+        folderDone = null
+        if (done) done(why)
+        else if (why) shareFailed(why)
+        else shared(title, announced)
+        if (waitingShare) {
+            var next = waitingShare
+            waitingShare = null
+            share(next[0], next[1], next[2], next[3])
+        }
+    }
+
     function share(title, author, source, chainInfo) {
-        if (sharing) return
+        if (sharing) {
+            if (folderDone) waitingShare = [title, author, source, chainInfo]
+            return
+        }
         // Apple Books keeps an EPUB as a folder; a picked or pasted folder
         // path may end in "/". The core packs such a folder into one .epub.
         var path = Catalog.pathOf(source).replace(/\/+$/, "")
@@ -7449,7 +7502,7 @@ Item {
         else if (storageState === "starting") problem = "Logos Storage is still starting. Try again in a moment."
         else if (storageState !== "running") problem = "Logos Storage is not running, so nothing can be added."
         if (problem) {
-            shareFailed(problem)
+            shareEnded("", false, problem)
             return
         }
 
@@ -7621,6 +7674,12 @@ Item {
             failShare(Catalog.ALREADY_ON_SHELF)
             return
         }
+        // Your no stays a no, also for a copy under another name.
+        if (folderDone && isWithdrawnCid(cid)) {
+            if (!Catalog.cidOnShelf(works, cid)) call("storage_module", "remove", [cid], function () {})
+            failShare(Catalog.TAKEN_OFF)
+            return
+        }
         ownCid(cid)
         var staged = fileDisk
         var source = fileSource || staged
@@ -7656,6 +7715,12 @@ Item {
             if (draft.cover) sharedWork.cover = draft.cover
             works = stampLocals(Catalog.keepShare(works, sharedWork))
             persistShelf()
+            if (folderDone) {           // the list goes out once for many (sendHeldList)
+                listHeld++
+                endShare()
+                shareEnded("", false, "")
+                return
+            }
             sharePublishGen = gen
             publishCatalog()
         }
@@ -7768,6 +7833,7 @@ Item {
     }
 
     function cancelShare() {
+        if (waitingShare) { waitingShare = null; return }
         cancelUploads()
         shareProgress = 0
         endShare()
@@ -7777,7 +7843,7 @@ Item {
         if (!sharing) return
         shareProgress = 0
         endShare()
-        shareFailed(plainShareError(why))
+        shareEnded("", false, plainShareError(why))
     }
 
     function endShare() {
@@ -8137,6 +8203,8 @@ Item {
             return
         }
         catalogBusy = true
+        catalogHeld = listHeld
+        listHeld = 0
         catalogStale = false
         catalogStaleAllowEmpty = false
         catalogShareGen = forThisShare ? shareGen : 0
@@ -8257,7 +8325,7 @@ Item {
             var title = draft ? draft.title : ""
             endShare()
             fetchedForAdd = ""
-            shared(title, deliveryState === "running")
+            shareEnded(title, deliveryState === "running", "")
         }
         if (catalogStale) {
             var allow = catalogStaleAllowEmpty
@@ -8293,7 +8361,7 @@ Item {
                 var title = draft ? draft.title : ""
                 endShare()
                 fetchedForAdd = ""
-                shared(title, false)
+                shareEnded(title, false, "")
             }
         } else if (retryForShare) {
             publishCatalog(retryAllow)
@@ -8302,6 +8370,7 @@ Item {
         var stopCb = _stopPublishDone
         _stopPublishDone = null
         if (typeof stopCb === "function") stopCb(false)
+        if (catalogHeld) shelfSettled()     // tried again in a few seconds
         next()
     }
 
@@ -8666,6 +8735,8 @@ Item {
         pinSettingsToDataFolder()
         loadPublisherFromDisk()
         restoreShelf()
+        dropFolder.load(saved.dropFolderSeen)
+        dropFolder.setOn(saved.dropFolderOn)
         if (lib.parent)
             coverShrink.parent = lib.parent
     }

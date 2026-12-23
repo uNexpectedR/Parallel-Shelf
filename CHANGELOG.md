@@ -2,6 +2,10 @@
 
 What changed in each version of Parallel Shelf, newest first.
 
+## Next
+
+- **Drop folder.** For a computer that is always on: turn it on in the Dashboard, and every book you put in the folder "Parallel Shelf Drop" in your home folder is added and shared by itself, also when you copy it there over SSH. It is off until you turn it on, and it says first how many books are in the folder and that everyone will be able to get them. A file is added once it has not changed for a minute. Books already on your shelf, books you took off and shortcuts are skipped, and the Dashboard says which. Your files are never moved or changed.
+
 ## 0.3.17
 
 - **Private downloads.** **Download** now asks how when the book is not on your computer yet, and says what each way does. **Normal** works as before. **Private** goes through the Logos mixnet, a chain of other computers, so nobody can easily tell who asked for the book. It takes minutes instead of seconds; the app says how long, how far it is and why it waits, with short facts about how the mixnet works, and you can use it meanwhile. Point at a book on Parallel Shelf to find **Private download** before you open it, because opening a book fetches it the normal way.

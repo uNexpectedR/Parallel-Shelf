@@ -265,12 +265,15 @@ Item {
         })
     }
 
-    // A file name loses its last number (often a catalogue number). Nobody
-    // looks at the title here, so a volume number stays: "Dune 2" is not "Dune".
+    // A title made from a file name loses its numbers at the end (often a
+    // catalogue number). Here they stay: "IMG_0002" is not "IMG_0001", and a
+    // book is skipped when its title is on the shelf. Every file gets a title.
     function titleOf(name, meta) {
-        var title = meta.title || Catalog.titleFromFilename(name)
-        var volume = meta.source === "filename" ? /[ _-](\d{1,3})\.[^.]+$/.exec(name) : null
-        return volume && !/\d$/.test(title) ? title + " " + volume[1] : title
+        if (meta.source !== "filename" && meta.title) return meta.title
+        var base = name.replace(/\.[^.]+$/, ""), title = Catalog.titleFromFilename(name)
+        var numbers = /[^ _-]((?:[ _-]+\d+)+)$/.exec(base)
+        if (title && numbers) title += numbers[1].replace(/[ _-]+/g, " ")
+        return title || Catalog.cleanText(base, Catalog.TITLE_MAX) || "Book"
     }
 
     function report(row, why) {

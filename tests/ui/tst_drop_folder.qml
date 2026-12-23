@@ -402,6 +402,23 @@ Item {
             tryVerify(function () { return drop.added === 2 }, 8000)
         }
 
+        // No title or author inside, and awkward names: added all the same.
+        function test_a_file_without_details_is_added() {
+            var files = ["IMG_0001.txt", "IMG_0002.txt", "pg1342.txt", "___.txt", "1984.txt", "2024-01-02.txt", "2024-01-03.txt", "Dune 2.txt", "broken.pdf", "broken.epub"]
+            files.forEach(function (name) { put(name) })
+            var ana = install(), drop = ana.shelf.library.dropFolder
+            drop.startReview()
+            listed(drop, files.length)
+            compare(drop.picked, files.length)
+            var expected = ["1984", "2024 01 02", "2024 01 03", "Broken", "Dune 2", "IMG 0001", "IMG 0002", "___", "pg1342"]
+            compare(names(drop).filter(function (n, i, all) { return all.indexOf(n) === i }), expected)
+            drop.approve()
+            tryVerify(function () { return drop.added + drop.skipped === files.length }, 30000)
+            // The two called "broken" have one title: the second is skipped, and it says so.
+            compare(titles(ana), expected)
+            compare(drop.problems.length, 1)
+        }
+
         function test_a_book_you_have_is_not_ticked() {
             var ana = install(), drop = ana.shelf.library.dropFolder
             share(ana, 1)

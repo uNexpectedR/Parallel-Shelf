@@ -45,7 +45,7 @@ import "catalog.js" as Catalog
 // The card CID is storageUploadDone's; manifests() never replaces it.
 // Two CIDs stay two cards. Dest write is optional. A fetch that
 // finishes with 0 bytes is a failure, not an empty reader. Empty dest
-// still opens from the held bytes. Open never calls downloadCancel. No /tmp
+// still opens from the held bytes. Only a file over the size limit is cancelled. No /tmp
 // or /var/tmp. Do not call exists.
 // Treat "Context already initialized" as success on every Storage method.
 Item {
@@ -257,6 +257,9 @@ Item {
     property var activeDestFetches: ({})
     property var coverFetches: ({})
     property int coverTimeoutMs: 12000
+    // The biggest picture the core shows. A cover is fetched without asking, so a bigger one is stopped:
+    // the CID in a stranger's list may be a film.
+    property int coverMaxBytes: 6 * 1024 * 1024
     // How long a cover download waits for Logos Storage to start before it
     // falls back to fail-and-retry.
     property int storageWaitMs: 60000
@@ -2272,10 +2275,9 @@ Item {
                 return
             }
             var sid = Catalog.cleanText(p.sessionId, 200)
-            if (sid && coverFetches[sid]) {
-                if (p.total > 0) storedSizes[sid] = Number(p.total)
-                return
-            }
+            if (sid && (coverFetches[sid] || epubPrefetchCid === sid) && p.total > 0)
+                storedSizes[sid] = Number(p.total)
+            if (sid && coverFetches[sid]) return
             if (privateFetches[sid]) {
                 // The size a sharer announced may be wrong.
                 if (p.total > 0) privateFetches[sid].size = Number(p.total)
@@ -4268,6 +4270,7 @@ Item {
     property int epubPrefetchMaxBytes: 12 * 1024 * 1024
     property var epubPrefetchTried: ({})
     property bool epubPrefetchBusy: false
+    property string epubPrefetchCid: ""
     property var epubPrefetchQueue: []
 
     // Why a book's cover is not fetched from its file ("" when it is).
@@ -4315,6 +4318,12 @@ Item {
         pumpEpubPrefetch()
     }
 
+    // Stops a download nobody asked for, unless you want that same book by now.
+    function stopDownload(cid) {
+        if (findInFlightJob(cid) || privateFetches[cid]) return
+        call("storage_module", "downloadCancel", [cid], function () {})
+    }
+
     function pumpEpubPrefetch() {
         if (epubPrefetchBusy || !epubPrefetchQueue.length) return
         if (storageState !== "running") {
@@ -4329,6 +4338,7 @@ Item {
         var dest = destKnownPath(work)
         function finish(ok) {
             epubPrefetchBusy = false
+            epubPrefetchCid = ""
             if (ok) {
                 rememberDest(work, dest)
                 rememberDownloaded(work.cid)
@@ -4347,12 +4357,20 @@ Item {
             var t0 = Date.now()
             function poll() {
                 files.probe(dest, function (n) {
-                    if (n >= want) { files.remember(dest, n); finish(true); return }
-                    if (Date.now() - t0 > 60000) { finish(false); return }
+                    // The size in a stranger's list may be a lie; Storage tells the real one.
+                    var size = storedSizes[work.cid] || want
+                    var tooBig = Math.max(n, size) > epubPrefetchMaxBytes
+                    if (n >= size && !tooBig) { files.remember(dest, n); finish(true); return }
+                    if (tooBig || Date.now() - t0 > 60000) {
+                        stopDownload(work.cid)
+                        finish(false)
+                        return
+                    }
                     afterMs(1000, poll)
                 })
             }
             var go = function () {
+                epubPrefetchCid = work.cid
                 call("storage_module", "downloadToUrl",
                      [work.cid, dest, false, Catalog.BLOCK, false, true], function (r) {
                     if (r && r.ok) poll()
@@ -5873,6 +5891,10 @@ Item {
         if (!entry.dest) return
         liveSizeOf(entry.dest, function (n) {
             if (privateFetches[cid] !== entry) return
+            if (Math.max(n, entry.size) > Catalog.FILE_BYTES_MAX) {
+                cancelPrivate(cid, "It is larger than Parallel Shelf will open.")
+                return
+            }
             if (n > entry.got) {
                 entry.got = n
                 entry.tries = 0
@@ -5900,9 +5922,9 @@ Item {
         privateDone(entry.work, why)
     }
 
-    function cancelPrivate(cid) {
+    function cancelPrivate(cid, why) {
         call("storage_module", "downloadCancel", [cid], function () {})
-        finishPrivate(cid, "Private download stopped.")
+        finishPrivate(cid, why || "Private download stopped.")
     }
 
     // Said in the book view while a book waits for Storage to come up.
@@ -6439,8 +6461,10 @@ Item {
         }
         noteJobProgress()
         if (!job) return
-        if (size > job.limit)
+        if (Math.max(size, jobProgressBytes) > job.limit) {
+            call("storage_module", "downloadCancel", [job.cid], function () {})
             finishJob(false, "It is larger than Parallel Shelf will open.")
+        }
     }
 
     // Reverse of Share's sendFilePart: size from manifests(), pieces into
@@ -7959,7 +7983,7 @@ Item {
             return
         }
         var dest = coverDestPath(coverCid)
-        if (!dest || !files) {
+        if (!dest || !files || storedSizes[coverCid] > coverMaxBytes) {
             done("")
             return
         }
@@ -8027,6 +8051,13 @@ Item {
                 return
             files.coreFileSize(dest, function (r) {
                 var n = Number(r && r.ok ? r.value : -1)
+                if (n > coverMaxBytes || storedSizes[coverCid] > coverMaxBytes) {
+                    storedSizes[coverCid] = Math.max(n, storedSizes[coverCid] || 0)
+                    log("cover " + coverCid + " is too big: stopped")
+                    stopDownload(coverCid)
+                    settle("")
+                    return
+                }
                 if ((storedSizes[coverCid] || n === before) && coverWhole(coverCid, n)) {
                     files.remember(dest, n)
                     ready(n, true)
@@ -8035,6 +8066,7 @@ Item {
                 if (n > before)
                     t0 = Date.now()
                 if (Date.now() - t0 >= lib.coverTimeoutMs) {
+                    stopDownload(coverCid)
                     failCover()
                     return
                 }

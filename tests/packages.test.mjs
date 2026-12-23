@@ -236,9 +236,10 @@ test("Open retrieves with downloadToUrl, Share uses uploadUrl like muster", () =
   assert.match(catalog, /ALREADY_ON_SHELF/)
   assert.match(catalog, /function destsDocument/)
   assert.doesNotMatch(library, /This install cannot save a fetched file/)
-  // Only Stop in the popup of a private download cancels one.
-  assert.equal(library.match(/"storage_module", "downloadCancel"/g).length, 1)
-  assert.match(library, /function cancelPrivate\(cid\) \{\n\s+call\("storage_module", "downloadCancel"/)
+  // Cancelled only: a private download (Stop in its popup), a download nobody
+  // asked for (stopDownload), and one over the size limit.
+  assert.equal(library.match(/"storage_module", "downloadCancel"/g).length, 3)
+  assert.match(library, /function cancelPrivate\(cid, why\) \{\n\s+call\("storage_module", "downloadCancel"/)
   const main = readFileSync(new URL("../src/qml/Main.qml", import.meta.url), "utf8")
   const bookcase = readFileSync(new URL("../src/qml/Bookcase.qml", import.meta.url), "utf8")
   assert.match(main, /onModuleEventReceived/)

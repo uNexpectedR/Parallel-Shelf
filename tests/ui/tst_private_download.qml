@@ -146,6 +146,32 @@ Item {
             verify(later.shelf.library.wantedReadvertiseCids().indexOf(work.cid) < 0)
         }
 
+        // What others could learn from this computer without a book being shared.
+        function test_nothing_tells_what_you_read() {
+            var ben = install()
+            var lib = ben.shelf.library
+            var work = publish(ben, "Quiet Reading", "quiet-reading.txt", "Only for me.\n")
+            var plain = publish(ben, "Plain Reading", "plain-reading.epub", "PK plain")
+            function sent(cid) { return lib.worksToSend().some(function (w) { return w.cid === cid }) }
+            function lists() { return ben.basecamp.calls.filter(function (c) { return c.method === "uploadInit" || c.method === "send" }).length }
+
+            // Two lists heard make the longest one known here, and it is still nobody's business.
+            lib.largestCatalog = 1
+            lib.shelfSettled()
+            wait(200)
+            verify(!lib.hasAnnounceWorks)
+            compare(lists(), 0, "a reader who shares nothing sends nothing")
+
+            compare(lib.epubPrefetchBlock(plain), "", "a cover may be drawn from the book")
+            lib.downloadPrivately(work, false)
+            verify(lib.epubPrefetchBlock(plain) !== "", "not once you download privately")
+            tryVerify(function () { return lib.isKept(work) }, 8000)
+            verify(sent(work.cid), "others list it too")
+            lib.heardCids = new Map()
+            verify(!sent(work.cid), "nobody else lists it: it would say you have it")
+            verify(sent(plain.cid))
+        }
+
         function test_normal_and_cancel() {
             var ben = install()
             var work = publish(ben, "Open Book", "open.txt", "A book fetched the usual way.\n")

@@ -1638,7 +1638,11 @@ Item {
         var mine = onlyMine(works)
         var i
         for (i = 0; i < mine.length; i++) add(mine[i].cid)
-        readKeptList().map(function (w) { return w.cid }).concat(readDownloaded()).forEach(function (cid) {
+        // A book only here for its cover is not on your shelf: you never chose to share it.
+        var shelf = indexOfWorks().byCid
+        readKeptList().map(function (w) { return w.cid }).concat(readDownloaded().filter(function (cid) {
+            return !shelf.has(cid)
+        })).forEach(function (cid) {
             if (!isPrivate(cid)) add(cid)
         })
         if (saved.catalog) add(saved.catalog)
@@ -1826,6 +1830,8 @@ Item {
         var cid = Catalog.cleanText(work.cid, 200)
         if (!cid || isWithdrawnCid(cid)) return
         var resolvedPath = Catalog.safeSource(localPath)
+        if (!isKept(work) && !isPrivate(cid) && storageState === "running")
+            call("storage_module", "setAdvertise", [cid, true], function () {})
         saved.kept = Catalog.addKept(saved.kept, work)
         works = stampLocals(Catalog.uniqueCards(works || []))
         persistUniqueKept()
@@ -3296,6 +3302,14 @@ Item {
         return { ownCids: ownMap, keptCids: keptMap, coverTurn: announceCoverTurn++ }
     }
 
+    // The list others get. A private book is in it only while others list it
+    // too: on its own it would say that you have it.
+    function worksToSend() {
+        var hidden = {}
+        privateCids().forEach(function (cid) { hidden[cid] = !heardCids.has(cid) })
+        return works.filter(function (w) { return !(w && hidden[w.cid] && !isMine(w)) })
+    }
+
     function scheduleAnnounceRetry() {
         if (deliveryState !== "running") return
         var steps = (announceBackoffMs && announceBackoffMs.length)
@@ -3402,7 +3416,7 @@ Item {
     }
 
     function sendAnnounce(gen, cid, steps) {
-        var payload = Catalog.catalogPointer(cid, works, announcePriority(), signOpts())
+        var payload = Catalog.catalogPointer(cid, worksToSend(), announcePriority(), signOpts())
         if (Catalog.cryptoTakeSignedDirty())
             persistSignState()
         var inlineN = 0
@@ -4286,7 +4300,8 @@ Item {
         if (work.kind === "audiobook") return "audiobook"
         if (ext !== "epub" && ext !== "pdf") return "file type ." + (ext || "none")
         if (isMine(work)) return "your own book"
-        if (isPrivate(work.cid)) return "private"
+        // Whoever holds the book sees who asks for it.
+        if (privateCids().length) return "you download privately"
         if (hasDrawnCover(work.cid)) return "cover already saved"
         if (epubPrefetchTried[work.cid]) return "already tried"
         if (destLooksReady(work)) return "file already here"
@@ -4347,7 +4362,6 @@ Item {
             epubPrefetchCid = ""
             if (ok) {
                 rememberDest(work, dest)
-                rememberDownloaded(work.cid)
                 coverSourceFetched(work.cid)
             }
             try { job.done(ok, dest) } catch (e) {}
@@ -4378,7 +4392,7 @@ Item {
             var go = function () {
                 epubPrefetchCid = work.cid
                 call("storage_module", "downloadToUrl",
-                     [work.cid, dest, false, Catalog.BLOCK, false, true], function (r) {
+                     [work.cid, dest, false, Catalog.BLOCK, false, false], function (r) {
                     if (r && r.ok) poll()
                     else finish(false)
                 }, 90000)
@@ -5775,6 +5789,7 @@ Item {
         if (isPrivate(cid) === on) return
         saved.privates = JSON.stringify(privateCids().filter(function (c) { return c !== cid }).concat(on ? [cid] : []))
         try { saved.sync() } catch (e) {}
+        if (on && epubPrefetchCid === cid) stopDownload(cid)
     }
 
     // The book view waits for a private download.
@@ -6814,7 +6829,8 @@ Item {
     }
 
     function shelfSettled() {
-        if (!sharing && !stoppingShare && works.length > largestCatalog && !catalogBusy && !republish.running && catalogFailures < 5) {
+        // With nothing of your own to share, nothing is sent at all.
+        if (hasAnnounceWorks && !sharing && !stoppingShare && works.length > largestCatalog && !catalogBusy && !republish.running && catalogFailures < 5) {
             republish.interval = 2000 + Math.floor(Math.random() * 4000)
             republish.start()
         }
@@ -8184,7 +8200,7 @@ Item {
         catalogStaleAllowEmpty = false
         catalogShareGen = forThisShare ? shareGen : 0
         catalogCount = works.length
-        catalogParts = Catalog.split(Catalog.catalogDocument(works), 60000)
+        catalogParts = Catalog.split(Catalog.catalogDocument(worksToSend()), 60000)
         catalogPart = 0
         var initGen = ++catalogGen
         var stepMs = Math.max(200, forThisShare ? lib.shareTimeoutMs : lib.catalogTimeoutMs)

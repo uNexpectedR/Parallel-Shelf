@@ -2222,11 +2222,11 @@ test("a shrunk announce is signed once, over the CIDs it really lists", () => {
     id: "s" + i, title: "Shrink " + i, author: "A", filename: "s" + i + ".pdf",
     cid: "zDvShrink" + i, size: 10, addedAt: 100 + i,
   }))
-  const text = s.signedPointerText({ kind: "shelf", cid: "zDvShrinkCat", works }, ident, {}, [], 1200)
-  assert.ok(text.length <= 1200)
+  const text = s.signedPointerText({ kind: "shelf", cid: "zDvShrinkCat", works }, ident, { zDvShrink0: true }, [], 1500)
+  assert.ok(text.length <= 1500)
   const obj = JSON.parse(text)
   assert.ok(obj.works.length > 0 && obj.works.length < 12)
-  assert.equal(n.signs, 1)
+  assert.equal(n.signs, 2, "the book of its own, and the list")
   assert.notEqual(obj.sig, s.ANNOUNCE_SIG_PLACEHOLDER)
   assert.equal(obj.sig.length, s.ANNOUNCE_SIG_PLACEHOLDER.length)
   const cids = obj.works.map((w) => w.cid)
@@ -2246,6 +2246,17 @@ test("many books of your own with long titles still make a message that fits", (
   assert.ok(got.works.length > 20)
   same(got.authored.map((a) => a.cid), got.works.map((w) => w.cid), "each with its claim")
   assert.ok(got.works.some((w) => w.cid === "zDvLong49"), "the newest stays")
+})
+
+test("a list with nothing of your own in it does not carry your key", () => {
+  const ident = c.identityFromSeed(seedFor("no-key-seed"))
+  const opts = (owned, retracts) => ({ identity: ident, ownedCids: owned, retracts })
+  const plain = JSON.parse(c.catalogPointer("zDvC", [river], {}, opts({}, [])))
+  assert.equal(plain.works.length, 1)
+  assert.equal(plain.pub, undefined)
+  assert.equal(plain.sig, undefined)
+  assert.equal(JSON.parse(c.catalogPointer("zDvC", [river], {}, opts({ [river.cid]: true }, []))).pub, ident.pub)
+  assert.equal(JSON.parse(c.catalogPointer("zDvC", [river], {}, opts({}, [c.retractEvent(ident, "zDvGone", 2, 5)]))).pub, ident.pub)
 })
 
 test("b64encode matches standard base64 for every tail length and large input", () => {

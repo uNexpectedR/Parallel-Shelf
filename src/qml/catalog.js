@@ -2199,7 +2199,6 @@ function attachSignatures(obj, identity, ownedExtra, retracts, claimWorks, place
             seen[claimCid] = true
         }
     }
-    obj.pub = ident.pub
     if (authored.length) obj.authored = authored
     var events = []
     var list = retracts || []
@@ -2208,6 +2207,11 @@ function attachSignatures(obj, identity, ownedExtra, retracts, claimWorks, place
         if (ev) events.push(ev)
     }
     if (events.length) obj.retracts = events
+    // Your key goes out with what you share yourself. On a list of other
+    // people's books it would only tell which lists come from you.
+    delete obj.pub
+    if (!authored.length && !events.length) return obj
+    obj.pub = ident.pub
     if (placeholderSig) {
         obj.sig = ANNOUNCE_SIG_PLACEHOLDER
         return obj

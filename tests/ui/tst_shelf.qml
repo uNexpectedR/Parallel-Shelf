@@ -903,6 +903,13 @@ Item {
             lib.prefetchEpubCover(small, function (ok) { fetched = ok })
             tryVerify(function () { return fetched !== null }, 8000)
             compare(fetched, true, "a small book still is")
+            var asks = ana.basecamp.calls.filter(function (c) { return c.method === "downloadToUrl" && c.args[0] === small.cid })
+            compare(asks[0].args[5], false, "and is not offered to others")
+            lib.works = lib.works.concat([small])
+            lib.rememberDownloaded(small.cid)
+            verify(lib.wantedReadvertiseCids().indexOf(small.cid) < 0, "not after a restart either")
+            lib.keepWork(small, "", "")
+            compare(calls("setAdvertise", small.cid), 1, "only once you keep it")
         }
 
         // The same for a book: a download that lost pieces is not "saved".

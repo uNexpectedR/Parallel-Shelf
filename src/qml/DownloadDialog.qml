@@ -70,7 +70,7 @@ Rectangle {
             visible: !panel.status
             color: panel.pal.mute
             font.pixelSize: 12
-            text: "Only this download goes dark. Everyone can still see the books you share yourself."
+            text: "Only this download goes dark. Covers and book lists still come the direct way, and everyone can see the books you share yourself."
         }
 
         Words {

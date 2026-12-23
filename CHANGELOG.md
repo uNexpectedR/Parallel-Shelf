@@ -4,7 +4,9 @@ What changed in each version of Parallel Shelf, newest first.
 
 ## Next
 
-- **Drop folder.** For a computer that is always on: turn it on in the Dashboard, and every book you put in the folder "Parallel Shelf Drop" in your home folder is added and shared by itself, also when you copy it there over SSH. It is off until you turn it on, and it says first how many books are in the folder and that everyone will be able to get them. A file is added once it has not changed for a minute. Books already on your shelf, books you took off and shortcuts are skipped, and the Dashboard says which. Your files are never moved or changed.
+- **Drop folder.** For a computer that is always on: turn it on in the Dashboard, and the books you put in the folder "Parallel Shelf Drop" in your home folder are added and shared, also when you copy them there over SSH. First you see a list of what is in it, with the title and author of each book, to correct or leave out; nothing is shared before you say so. Later books are shared by themselves, or wait in the list if you tick **Ask me before sharing books I put in later**. A file is added once it has not changed for a minute. Books already on your shelf, books you took off and shortcuts are skipped, and the Dashboard says which. Your files are never moved or changed.
+- **Stop sharing many books together.** Click **Select** in the Dashboard, tick the books or **Select all**, and stop them in one go. It takes about a second per book, and you can keep the rest while it runs.
+- **Books you stopped sharing are remembered longer.** The app remembers the last 5,000 instead of 500.
 
 ## 0.3.17
 

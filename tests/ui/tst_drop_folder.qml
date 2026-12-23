@@ -33,8 +33,9 @@ Item {
 
         function forget() {
             ["catalog", "shelf", "locals", "holds", "epoch", "downloaded", "readingPositions", "overrides", "withdrawn",
-             "hiddenCards", "kept", "privates", "dests", "drawnCovers", "dropFolderSeen"].forEach(function (k) { memory.setValue(k, "") })
+             "hiddenCards", "kept", "privates", "dests", "drawnCovers", "dropFolderSeen", "dropFolderPlan"].forEach(function (k) { memory.setValue(k, "") })
             memory.setValue("dropFolderOn", false)
+            memory.setValue("dropFolderAsk", false)
             memory.sync()
         }
 
@@ -104,10 +105,9 @@ Item {
         function test_a_folder_that_is_not_there_shares_nothing() {
             var ana = install(), drop = ana.shelf.library.dropFolder
             drop.folder = dir + "/no such folder"
-            var n = -1
-            drop.count(function (k) { n = k })
-            tryVerify(function () { return n >= 0 }, 3000)
-            compare(n, 0)
+            drop.startReview()
+            tryVerify(function () { return drop.looked }, 3000)
+            compare(drop.review.count, 0)
             drop.setOn(true)
             wait(700)
             compare(titles(ana), [])
@@ -229,26 +229,233 @@ Item {
             tryVerify(function () { return drop.added === 1 }, 8000)
         }
 
-        function test_turning_it_on_asks_first() {
+        function named(person, name) {
+            return person.shelf.findNamed(person.shelf, name)
+        }
+
+        function press(person, name) {
+            var button = named(person, name)
+            verify(button && button.visible && button.enabled, name)
+            button.clicked()
+        }
+
+        function names(drop) {
+            var out = []
+            for (var i = 0; i < drop.review.count; i++) out.push(drop.review.get(i).title)
+            return out.sort()
+        }
+
+        function indexOf(drop, name) {
+            for (var i = 0; i < drop.review.count; i++) if (drop.review.get(i).name === name) return i
+            return -1
+        }
+
+        // The list, with the title and author of every file, is ready.
+        function listed(drop, n) {
+            tryVerify(function () { return drop.looked && drop.review.count === n && !drop.unread.length }, 8000)
+        }
+
+        function share(person, n) {
+            var lib = person.shelf.library, drop = lib.dropFolder
+            for (var i = 0; i < n; i++) put("Book " + String.fromCharCode(65 + i) + ".txt")
+            drop.setOn(true)
+            tryVerify(function () { return drop.added === n && lib.listHeld === 0 && !lib.catalogBusy && !lib.sharing }, 30000)
+        }
+
+        function test_turning_it_on_shows_the_books_first() {
             put("One.txt")
+            put("Two.txt")
             var ana = install(), drop = ana.shelf.library.dropFolder
             ana.shelf.setDashboardOpen(true)
-            var button = ana.shelf.findNamed(ana.shelf, "shelf.dashboard.dropSwitch")
-            var text = ana.shelf.findNamed(ana.shelf, "shelf.dashboard.dropText")
-            button.clicked()
-            tryVerify(function () { return button.text === "Share everything in it" }, 3000)
-            verify(!drop.on)
-            verify(text.text.indexOf("Everyone") === 0 && text.text.indexOf("1 book is in it") > 0, text.text)
-            ana.shelf.findNamed(ana.shelf, "shelf.dashboard.dropCancel").clicked()
+            var button = named(ana, "shelf.dashboard.dropSwitch"), text = named(ana, "shelf.dashboard.dropText")
             compare(button.text, "Turn on")
+            press(ana, "shelf.dashboard.dropSwitch")
+            tryVerify(function () { return button.text === "Share 2 books" }, 3000)
             verify(!drop.on)
-            button.clicked()
-            tryVerify(function () { return button.text === "Share everything in it" }, 3000)
-            button.clicked()
+            verify(text.text.indexOf("Everyone") === 0, text.text)
+            tryVerify(function () { return named(ana, "shelf.drop.list").contentHeight > 100 }, 3000)
+            press(ana, "shelf.dashboard.dropCancel")
+            compare(button.text, "Turn on")
+            wait(500)
+            verify(!drop.on)
+            compare(titles(ana), [])
+            press(ana, "shelf.dashboard.dropSwitch")
+            tryVerify(function () { return button.text === "Share 2 books" }, 3000)
+            press(ana, "shelf.dashboard.dropSwitch")
             verify(drop.on)
-            tryVerify(function () { return text.text.indexOf("1 book added") > 0 }, 8000, text.text)
-            button.clicked()
+            tryVerify(function () { return text.text.indexOf("2 books added") > 0 }, 8000, text.text)
+            press(ana, "shelf.dashboard.dropSwitch")
             verify(!drop.on)
+        }
+
+        function test_titles_and_authors_can_be_changed() {
+            put("wrong name.txt")
+            put("Right Name.txt")
+            var ana = install(), drop = ana.shelf.library.dropFolder, map = {}
+            map[folder + "/Right Name.txt"] = { title: "The Right Name", author: "Ann Author", source: "epub", link: false }
+            map[folder + "/wrong name.txt"] = { title: "wrong name", author: "nobody", source: "epub", link: false }
+            ana.basecamp.fileMetaMap = map
+            ana.shelf.setDashboardOpen(true)
+            press(ana, "shelf.dashboard.dropSwitch")
+            listed(drop, 2)
+            compare(names(drop), ["The Right Name", "wrong name"])
+            // Typed in the row on the screen.
+            var i = indexOf(drop, "wrong name.txt"), list = named(ana, "shelf.drop.list")
+            tryVerify(function () { return !!list.itemAtIndex(i) }, 3000)
+            var field = ana.shelf.findNamed(list.itemAtIndex(i), "shelf.drop.title")
+            field.focusInput()
+            field.input.selectAll()
+            "Good".split("").forEach(function (key) { keyClick(key) })
+            compare(drop.review.get(i).title, "Good")
+            drop.change(i, "author", "Me")
+            press(ana, "shelf.dashboard.dropSwitch")
+            tryVerify(function () { return drop.added === 2 }, 10000)
+            compare(ana.shelf.library.ownWorks().map(function (w) { return w.title + "/" + w.author }).sort(), ["Good/Me", "The Right Name/Ann Author"])
+        }
+
+        // Share pressed before the files were read: they still get their own titles.
+        function test_sharing_before_the_titles_are_read() {
+            put("file one.txt")
+            var ana = install(), drop = ana.shelf.library.dropFolder, map = {}
+            map[folder + "/file one.txt"] = { title: "Real Title", author: "Real Author", source: "epub", link: false }
+            ana.basecamp.fileMetaMap = map
+            drop.startReview()
+            tryVerify(function () { return drop.review.count === 1 }, 3000)
+            drop.unread = [drop.marks[0]]
+            drop.review.setProperty(0, "title", Catalog.titleFromFilename("file one.txt"))
+            drop.review.setProperty(0, "author", "")
+            drop.approve()
+            tryVerify(function () { return drop.added === 1 }, 8000)
+            compare(ana.shelf.library.ownWorks()[0].title, "Real Title")
+            compare(ana.shelf.library.ownWorks()[0].author, "Real Author")
+        }
+
+        function test_a_book_left_out_is_never_shared() {
+            put("Public.txt")
+            put("Private.txt")
+            var ana = install(), drop = ana.shelf.library.dropFolder
+            drop.startReview()
+            listed(drop, 2)
+            drop.pick(indexOf(drop, "Private.txt"), false)
+            compare(drop.picked, 1)
+            drop.approve()
+            tryVerify(function () { return drop.added === 1 }, 8000)
+            wait(900)
+            compare(titles(ana), ["Public"])
+            ana.destroy()
+            wait(50)
+            var again = install(), later = again.shelf.library.dropFolder
+            verify(later.on)
+            wait(900)
+            compare(later.added, 0)
+            compare(titles(again), ["Public"])
+            // Off and on again: not in the list any more.
+            later.setOn(false)
+            later.startReview()
+            tryVerify(function () { return later.looked }, 3000)
+            compare(later.review.count, 0)
+        }
+
+        // A changed title is kept if the app closes before its turn came.
+        function test_changed_titles_outlive_a_restart() {
+            put("draft.txt")
+            var ana = install(), lib = ana.shelf.library, drop = lib.dropFolder
+            drop.startReview()
+            listed(drop, 1)
+            drop.change(0, "title", "Final Title")
+            lib.storageState = "down"
+            drop.approve()
+            wait(800)
+            compare(drop.added, 0)
+            ana.destroy()
+            wait(50)
+            var again = install(), later = again.shelf.library.dropFolder
+            tryVerify(function () { return later.added === 1 }, 8000)
+            compare(titles(again), ["Final Title"])
+            tryVerify(function () { return Object.keys(later.plan).length === 0 }, 3000)
+        }
+
+        function test_ask_me_first_lists_later_books() {
+            var ana = install(), drop = ana.shelf.library.dropFolder
+            ana.shelf.setDashboardOpen(true)
+            press(ana, "shelf.dashboard.dropSwitch")
+            tryVerify(function () { return drop.looked }, 3000)
+            named(ana, "shelf.drop.ask").toggled()
+            verify(drop.askFirst)
+            press(ana, "shelf.dashboard.dropSwitch")
+            verify(drop.on)
+            put("Later One.txt")
+            put("Later Two.txt")
+            listed(drop, 2)
+            wait(700)
+            compare(titles(ana), [])
+            drop.pick(indexOf(drop, "Later Two.txt"), false)
+            compare(named(ana, "shelf.dashboard.dropSwitch").text, "Share 1 book")
+            press(ana, "shelf.dashboard.dropSwitch")
+            tryVerify(function () { return drop.added === 1 }, 8000)
+            wait(700)
+            compare(titles(ana), ["Later One"])
+            compare(drop.review.count, 0)
+            // Switched off: the next one is shared by itself.
+            named(ana, "shelf.drop.ask").toggled()
+            put("Later Three.txt")
+            tryVerify(function () { return drop.added === 2 }, 8000)
+        }
+
+        function test_a_book_you_have_is_not_ticked() {
+            var ana = install(), drop = ana.shelf.library.dropFolder
+            share(ana, 1)
+            drop.setOn(false)
+            drop.seen = new Set()
+            drop.startReview()
+            listed(drop, 1)
+            compare(drop.review.get(indexOf(drop, "Book A.txt")).note, Catalog.ALREADY_ON_SHELF)
+            verify(!drop.review.get(indexOf(drop, "Book A.txt")).picked)
+        }
+
+        function test_select_and_stop_sends_one_list() {
+            var ana = install(), ben = install(), lib = ana.shelf.library
+            share(ana, 6)
+            tryVerify(function () { return ben.shelf.shownOthers.length === 6 }, 15000)
+            lib.stopStepMs = 20
+            ana.shelf.setDashboardOpen(true)
+            verify(!named(ana, "shelf.dashboard.selectAll").visible)
+            press(ana, "shelf.dashboard.select")
+            verify(!named(ana, "shelf.dashboard.stopSelected").enabled)
+            press(ana, "shelf.dashboard.selectAll")
+            var panel = named(ana, "shelf.dashboard.panel")
+            compare(panel.tickedRows.length, 6)
+            panel.tick(panel.yours.filter(function (r) { return r.title === "Book C" }), false)
+            compare(panel.tickedRows.length, 5)
+            var before = calls(ana, "uploadFinalize")
+            press(ana, "shelf.dashboard.stopSelected")
+            compare(lib.stopTotal, 0, "it asks first")
+            press(ana, "shelf.dashboard.stopSelected")
+            compare(lib.stopTotal, 5)
+            tryVerify(function () { return lib.stopTotal === 0 }, 20000)
+            compare(titles(ana), ["Book C"])
+            compare(ana.shelf.notice, "Stopped sharing 5 books.")
+            compare(calls(ana, "uploadFinalize") - before, 1)
+            tryVerify(function () { return ben.shelf.shownOthers.length === 1 }, 15000, "others see them go")
+            // The files are still in the folder.
+            wait(900)
+            compare(titles(ana), ["Book C"])
+            verify(!ana.shelf.stopFinished)
+        }
+
+        function test_stopping_many_can_be_cut_short() {
+            var ana = install(), ben = install(), lib = ana.shelf.library
+            share(ana, 5)
+            tryVerify(function () { return ben.shelf.shownOthers.length === 5 }, 15000)
+            lib.stopStepMs = 300
+            lib.stopMany(lib.ownWorks())
+            tryVerify(function () { return lib.stopped === 2 && !lib.stoppingShare }, 10000)
+            lib.cancelStops()
+            tryVerify(function () { return lib.stopTotal === 0 }, 5000)
+            wait(700)
+            compare(lib.ownWorks().length, 3)
+            compare(ana.shelf.notice, "Stopped sharing 2 of 5 books.")
+            tryVerify(function () { return ben.shelf.shownOthers.length === 3 }, 15000)
         }
     }
 }

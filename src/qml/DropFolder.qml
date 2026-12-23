@@ -9,6 +9,10 @@ import "catalog.js" as Catalog
 // It is one fixed folder, so that no folder with other files in it can be
 // chosen by mistake. Files in it are only read. The folder is looked at every
 // lookMs; between looks nothing is held and nothing runs.
+//
+// Before it is turned on, the books in it are listed (review) with the title
+// and author of each, to change or leave out. Later books are shared by
+// themselves, or listed too with askFirst.
 Item {
     id: drop
 
@@ -30,12 +34,141 @@ Item {
     property int added: 0
     property int skipped: 0
     property var problems: []           // the last few: { name, why }
-    property var counted: null          // asked for the number of books only
+
+    property bool askFirst: false
+    property bool reviewing: false      // listed, not turned on yet
+    property alias review: review       // rows { mark, name, path, title, author, picked, note }
+    property int picked: 0
+    property bool looked: false         // the first look for the list is done
+    property var marks: []              // the marks of the rows, in their order
+    property bool reading: false
+    property var unread: []             // marks of rows whose title was not read yet
+    property var plan: ({})             // approved: mark -> [title, author]; saved
+    property var said: ({})             // the same by name, false for left out: a file that was still arriving
+    property double saidUntil: 0
 
     signal seenSaved(string text)
+    signal planSaved(string text)
 
-    function load(text) {
-        try { seen = new Set(JSON.parse(text || "[]")) } catch (e) { seen = new Set() }
+    function load(seenText, planText) {
+        try { seen = new Set(JSON.parse(seenText || "[]")) } catch (e) { seen = new Set() }
+        try { plan = JSON.parse(planText || "{}") || {} } catch (e) { plan = {} }
+    }
+
+    ListModel { id: review }
+
+    function startReview() {
+        clearReview()
+        looked = false
+        reviewing = true
+        look()
+    }
+
+    function cancelReview() {
+        reviewing = false
+        clearReview()
+    }
+
+    function clearReview() {
+        review.clear()
+        marks = []
+        unread = []
+        picked = 0
+    }
+
+    function pick(i, value) {
+        if (i < 0 || i >= review.count || review.get(i).picked === value) return
+        review.setProperty(i, "picked", value)
+        picked += value ? 1 : -1
+    }
+
+    function pickAll(value) {
+        for (var i = 0; i < review.count; i++) pick(i, value)
+    }
+
+    // field: "title" or "author"
+    function change(i, field, text) {
+        if (i < 0 || i >= review.count || review.get(i)[field] === text) return
+        review.setProperty(i, field, text)
+    }
+
+    // The ticked books are shared; the others are not asked about again.
+    function approve() {
+        var next = {}, words = Object.assign({}, said), waits = new Set(unread)
+        for (var i = 0; i < review.count; i++) {
+            var row = review.get(i)
+            var title = Catalog.cleanText(row.title, Catalog.TITLE_MAX)
+            var author = Catalog.cleanText(row.author, Catalog.AUTHOR_MAX)
+            // null: as the file says (not read yet, or the field was emptied)
+            var names = waits.has(row.mark) ? [title === Catalog.titleFromFilename(row.name) ? null : title || null, author || null]
+                                            : [title || null, author]
+            words[row.name] = row.picked ? names : false
+            if (row.picked) next[row.mark] = names
+            else remember(row.mark)
+        }
+        for (var mark in plan)
+            if (!seen.has(mark) && !next[mark]) next[mark] = plan[mark]
+        plan = next
+        said = words
+        saidUntil = Date.now() + 600000
+        save.start()
+        cancelReview()
+        if (on) look()
+        else setOn(true)
+    }
+
+    // Titles and authors, one file after the other: the core reads each file.
+    function readNext() {
+        while (unread.length && marks.indexOf(unread[0]) < 0) unread = unread.slice(1)
+        if (!unread.length || reading) return
+        var mark = unread[0], row = review.get(marks.indexOf(mark))
+        reading = true
+        library.files.fileMeta(row.path, function (meta, why) {
+            reading = false
+            var i = marks.indexOf(mark)
+            unread = unread.filter(function (m) { return m !== mark })
+            if (i >= 0) {
+                var name = review.get(i).name
+                // What was typed meanwhile stays.
+                if (meta && review.get(i).title === Catalog.titleFromFilename(name)) review.setProperty(i, "title", titleOf(name, meta))
+                if (meta && !review.get(i).author) review.setProperty(i, "author", meta.author || "")
+                var note = !meta ? why : meta.link ? Catalog.LINK_FILE
+                         : library.titleAlreadyListed(review.get(i).title, review.get(i).author) ? Catalog.ALREADY_ON_SHELF : ""
+                if (note) {
+                    review.setProperty(i, "note", note)
+                    if (meta) pick(i, false)
+                }
+            }
+            Qt.callLater(readNext)
+        })
+    }
+
+    function listForReview(rows) {
+        var here = {}, i
+        rows.forEach(function (row) { here[row.mark] = true })
+        for (i = review.count - 1; i >= 0; i--) {
+            if (here[marks[i]]) continue
+            pick(i, false)
+            review.remove(i)
+            marks.splice(i, 1)
+        }
+        var known = new Set(marks), fresh = []
+        rows.forEach(function (row) {
+            if (known.has(row.mark) || seen.has(row.mark) || planned(row) !== undefined) return
+            fresh.push({ mark: row.mark, name: row.name, path: row.path, title: Catalog.titleFromFilename(row.name),
+                         author: "", picked: true, note: "" })
+        })
+        if (!fresh.length) return
+        review.append(fresh)
+        marks = marks.concat(fresh.map(function (r) { return r.mark }))
+        unread = unread.concat(fresh.map(function (r) { return r.mark }))
+        picked += fresh.length
+        readNext()
+    }
+
+    // [title, author] when approved, false when left out, undefined when not asked.
+    function planned(row) {
+        return plan[row.mark] || (Date.now() < saidUntil ? said[row.name] : undefined)
     }
 
     function setOn(value) {
@@ -52,13 +185,8 @@ Item {
             job = null
             library.cancelFolderShare()
             library.sendHeldList()
+            cancelReview()
         }
-    }
-
-    // How many books are in the folder now, before it is turned on.
-    function count(done) {
-        counted = done
-        look()
     }
 
     // A new listing each time: a kept one does not hear of a file that grows.
@@ -85,24 +213,31 @@ Item {
             rows.push(row)
         }
         listing.active = false
-        if (counted) {
-            var done = counted
-            counted = null
-            done(rows.length)
+        if (reviewing) {
+            listForReview(rows)
+            looked = true
         }
         if (!on) return
         var now = Date.now(), waiting = {}
-        queue = rows.filter(function (row) {
-            if (seen.has(row.mark) || tries[row.mark] >= triesMax || (job && job.mark === row.mark)) return false
+        var still = rows.filter(function (row) {
+            if (seen.has(row.mark)) return false
+            if (planned(row) === false) {       // left out, and changed since
+                remember(row.mark)
+                return false
+            }
+            if (tries[row.mark] >= triesMax || (job && job.mark === row.mark)) return false
             waiting[row.mark] = firstSeen[row.mark] || now
             return row.size > 0 && now - waiting[row.mark] >= stillMs
         })
         firstSeen = waiting
+        if (askFirst || review.count) listForReview(askFirst ? still : still.filter(function (row) { return marks.indexOf(row.mark) >= 0 }))
+        queue = still.filter(function (row) { return marks.indexOf(row.mark) < 0 })
     }
 
     // What you do yourself goes first.
     function blocked() {
-        return library.storageState !== "running" || library.sharing || library.addFormOpen || library.stoppingShare
+        return library.storageState !== "running" || library.sharing || library.addFormOpen
+            || library.stoppingShare || library.stopTotal > 0
     }
 
     function step() {
@@ -122,7 +257,9 @@ Item {
             } else if (blocked()) {
                 job = null              // it comes back at the next look
             } else {
-                library.shareFromFolder(titleOf(row.name, meta), meta.author, row.path,
+                var own = planned(row) || [null, null]
+                library.shareFromFolder(own[0] === null ? titleOf(row.name, meta) : own[0],
+                                        own[1] === null ? meta.author : own[1], row.path,
                                         function (failed) { if (job === row) settle(row, failed) })
             }
         })
@@ -151,14 +288,31 @@ Item {
             if (tries[row.mark] >= triesMax) report(row, why)
             return
         }
-        seen.add(row.mark)
+        remember(row.mark)
+    }
+
+    function remember(mark) {
+        seen.add(mark)
         // The oldest go first; far more files than one shelf holds.
         if (seen.size > Catalog.WORKS_MAX) seen.delete(seen.values().next().value)
         save.start()
     }
 
-    Timer { id: save; interval: 500; onTriggered: drop.seenSaved(JSON.stringify(Array.from(drop.seen))) }
-    Timer { interval: drop.lookMs; repeat: true; running: drop.on; onTriggered: drop.look() }
+    function saveAll() {
+        var left = {}
+        for (var mark in plan) if (!seen.has(mark)) left[mark] = plan[mark]
+        plan = left
+        planSaved(JSON.stringify(left))
+        seenSaved(JSON.stringify(Array.from(seen)))
+    }
+
+    onAskFirstChanged: {
+        queue = []
+        if (on) look()
+    }
+
+    Timer { id: save; interval: 500; onTriggered: drop.saveAll() }
+    Timer { interval: drop.lookMs; repeat: true; running: drop.on || drop.reviewing; onTriggered: drop.look() }
     Timer {
         interval: drop.stepMs; repeat: true
         running: drop.on && !drop.job && (drop.queue.length > 0 || drop.library.listHeld > 0)

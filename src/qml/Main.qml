@@ -1080,13 +1080,15 @@ Item {
         if (mineChanged || othersChanged || !root.sameWorkList(shown, nextShown))
             shown = nextShown
         // The dashboard lists the two shelves and the hidden cards: rebuild
-        // it only when one of them (or an edited title) changed.
+        // it only when one of them (or an edited title) changed, and once at
+        // the end when many books are stopped.
         var dashInputs = [shownMine, shownOthers,
                           typeof library.hiddenCardsText === "function" ? library.hiddenCardsText() : "",
                           library.overridesRev]
         var lastInputs = root._dashInputs
-        if (!lastInputs || lastInputs[0] !== dashInputs[0] || lastInputs[1] !== dashInputs[1]
-                || lastInputs[2] !== dashInputs[2] || lastInputs[3] !== dashInputs[3]) {
+        if (!library.stopTotal
+                && (!lastInputs || lastInputs[0] !== dashInputs[0] || lastInputs[1] !== dashInputs[1]
+                    || lastInputs[2] !== dashInputs[2] || lastInputs[3] !== dashInputs[3])) {
             root._dashInputs = dashInputs
             root.rebuildDashboard()
         }
@@ -1827,6 +1829,10 @@ Item {
 
     function openStopSharing(work) {
         if (!work) return
+        if (library.stopTotal) {
+            root.notice = "Wait until the books you selected are stopped."
+            return
+        }
         var target = (library && typeof library.filledWork === "function")
             ? (library.filledWork(work) || work)
             : work
@@ -2017,11 +2023,21 @@ Item {
             root.refresh()
         }
 
+        onStopManyDone: function (count, asked) {
+            root.notice = "Stopped sharing " + (count === asked ? count : count + " of " + asked)
+                + (asked === 1 ? " book." : " books.")
+            root.refresh()
+        }
+
         onStopShareDone: function (cid, title, ok, message) {
             if (root.reading && root.reading.cid && String(root.reading.cid) === String(cid))
                 root.closeReader()
             if (root.listening && root.listening.cid && String(root.listening.cid) === String(cid))
                 root.closePlayer()
+            if (library.stopTotal) {        // one of many: the Dashboard shows how far it is
+                root.refresh()
+                return
+            }
             root.stopFinished = true
             root.stopResultOk = ok
             root.stopResultText = message
@@ -2931,6 +2947,7 @@ Item {
             yours: root.dashYours
             others: root.dashOthers
             drop: library.dropFolder
+            lib: library
             logText: library.syncLogText
             logRows: library.syncLogRows
             logCopyText: library.syncLogRows.length ? library.syncLogCopyText() : ""

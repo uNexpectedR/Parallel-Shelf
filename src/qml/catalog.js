@@ -1282,12 +1282,13 @@ function sameCleanWork(item, work) {
 }
 
 // An id for a book whose own id another book has: with the end of its CID, and
-// a number when somebody took that one too.
+// a number when somebody took that one too. After 20 of those any will do:
+// a list can hold thousands of books that all claim the same one.
 function freeId(id, cid, taken) {
     var base = id.substring(0, 34) + "-" + cidTag(cid)
-    var n = 1
-    while (taken(id))
-        id = safeId(n++ === 1 ? base : base.substring(0, 41) + "-" + n)
+    for (var n = 1; taken(id); n++)
+        id = safeId(n === 1 ? base : base.substring(0, 37) + "-"
+            + (n < 20 ? n : Math.random().toString(36).substring(2, 12)))
     return id
 }
 

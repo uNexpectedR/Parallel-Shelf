@@ -204,6 +204,20 @@ test("no choice of ids keeps a real book off the shelf", () => {
   assert.equal(c.catalogChangesNothing(index, [real]), true)
 })
 
+test("thousands of books that claim one id are told apart quickly", () => {
+  const same1 = Array.from({ length: 3000 }, (_, i) => (
+    { id: "x", title: "T " + i, author: "A", filename: i + ".pdf", cid: "zDv" + i + "SameEndSameEndSameEnd", size: 1, addedAt: 1 + i }))
+  const real = c.freeId, asked = { n: 0 }
+  c.freeId = (id, cid, taken) => real(id, cid, (k) => { asked.n++; return taken(k) })
+  try {
+    for (const list of [c.merge([], same1), c.mergeCatalogOnto([], same1, c.shelfIndex([])).list]) {
+      assert.equal(list.length, 3000)
+      assert.equal(new Set(list.map((w) => w.id)).size, 3000)
+    }
+  } finally { c.freeId = real }
+  assert.ok(asked.n < 2 * 3000 * 25, "asked " + asked.n + " times")
+})
+
 test("a shelf full of junk still takes a new book, and yours stay", () => {
   const junk = Array.from({ length: c.WORKS_MAX }, (_, i) => (
     { id: "j" + i, title: "Junk " + i, author: "J", filename: "j" + i + ".pdf", cid: "zDvJunk" + i, size: 1, addedAt: 10 + i }))

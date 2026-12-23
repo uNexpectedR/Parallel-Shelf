@@ -835,8 +835,10 @@ Item {
     }
 
     // Who shares this book, when that is proven: "" until its signature is
-    // checked (checkTakeBacks). Asked only for books that look like one file.
+    // checked (checkTakeBacks). Asked only for books that look like one file, and
+    // for 40 at most: a check stops the screen for a quarter of a second.
     property var sharersToProve: new Set()
+    property int sharersAsked: 0
     function sharerOf(work) {
         var cid = Catalog.cleanText(work && work.cid, 200)
         var open = false
@@ -845,7 +847,8 @@ Item {
             return c.good === true
         })[0]
         if (who) return who.pub
-        if (open && !sharersToProve.has(cid)) {
+        if (open && !sharersToProve.has(cid) && sharersAsked < 40) {
+            sharersAsked++
             sharersToProve.add(cid)
             afterMs(0, checkTakeBacks)
         }
@@ -888,11 +891,13 @@ Item {
         })
         var proven = false
         sharersToProve.forEach(function (cid) {
-            claimsThatCount(cid).forEach(function (c) {
-                if (c.good === undefined && signatureGood(c) === undefined) later = true
-                else if (c.good) proven = true
-            })
-            if (!later) sharersToProve.delete(cid)
+            var good = claimsThatCount(cid).map(signatureGood)
+            if (good.indexOf(true) >= 0) proven = true
+            else if (good.indexOf(undefined) >= 0) {
+                later = true
+                return
+            }
+            sharersToProve.delete(cid)
         })
         if (later || signatureChecks < (checks || 3)) {
             takeBackPause.interval = Math.max(50, 3 * (Date.now() - t0))

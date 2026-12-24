@@ -2,15 +2,17 @@
 
 What changed in each version of Parallel Shelf, newest first.
 
-## Next
+## 0.3.18
 
-- **Drop folder.** For a computer that is always on: turn it on in the Dashboard, and the books you put in the folder "Parallel Shelf Drop" in your home folder are added and shared, also when you copy them there over SSH. First you see a list of what is in it, with the title and author of each book, to correct or leave out; nothing is shared before you say so. Later books are shared by themselves, or wait in the list if you tick **Ask me before sharing books I put in later**. A file is added once it has not changed for a minute. Books already on your shelf, books you took off and shortcuts are skipped, and the Dashboard says which. Your files are never moved or changed.
-- **Stop sharing many books together.** Click **Select** in the Dashboard, tick the books or **Select all**, and stop them in one go. It takes about a second per book, and you can keep the rest while it runs.
-- **You see all books of somebody who shares many.** A message carries 50 books, and the rest was never fetched.
-- **Books you stopped sharing are remembered longer.** The app remembers the last 5,000 instead of 500.
-- **Shared books stay available.** Logos Storage deletes every file 30 days after it came in, also one you still share. Now the books you share or keep, their covers and your book list are put in again after 20 days, under the same address, while Parallel Shelf is open. Books that are already gone come back the same way.
-- **The name of your file stays with you.** A shared book went out under the name its file has on your computer. Now that name is made from the book's contents, and downloads are named after the title. The same file has the same address, whoever shares it. Books you already share keep their old name and address.
-- **Many books of your own open quickly.** 2,000 of them stopped the window for more than 20 seconds at the start; now it is under 2.
+- **Drop folder.** Turn it on in the Dashboard, and books you put in the folder "Parallel Shelf Drop" in your home folder are added and shared, also over SSH. The first time you see a list with each title and author, to correct or leave out; nothing is shared before you confirm. Tick **Ask me before sharing books I put in later** to confirm later ones too. Your files are never moved or changed.
+- **Stop sharing many books together.** Click **Select** in the Dashboard, tick the books or **Select all**.
+- **Shared books stay available.** Logos Storage deletes a file 30 days after it came in. The books you share or keep, their covers and your book list are put in again after 20 days, under the same address, while Parallel Shelf is open.
+- **File names stay private.** A shared book goes out under a neutral name instead of the name of your file. Downloads are named after the title. Books you already share keep their name and address.
+- **Limits on what others send.** Files, covers, messages and book lists from others are limited in size and in the work they can cause. Only the people who shared a book can take it back, and a list cannot hide or replace somebody else's book.
+- **More privacy.** If you share nothing, nothing is sent. Books you got privately are not in the list you send. Books fetched only for their cover are not offered to others. Only you can read the file with your signing key.
+- **All books of people who share more than 50** are shown.
+- **Quick start with many books of your own**, tested with 2,000.
+- The app remembers the last 5,000 books you stopped sharing instead of 500.
 
 ## 0.3.17
 

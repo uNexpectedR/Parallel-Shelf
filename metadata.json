@@ -1,7 +1,7 @@
 {
   "name": "parallel_shelf",
   "display_name": "Parallel Shelf",
-  "version": "0.3.17",
+  "version": "0.3.18",
   "type": "ui_qml",
   "category": "books",
   "description": "A public library in Logos Basecamp. Your Shelf is books you add; Parallel Shelf is books other people share.",

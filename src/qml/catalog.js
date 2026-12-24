@@ -536,14 +536,13 @@ function identityOwns(identity, cid) {
     return !!ident.owned[cid]
 }
 
+// cid: one, or a list of them.
 function ownPublished(identity, cid, seq) {
     var ident = readIdentity(identity)
-    cid = cleanText(cid, 200)
-    if (!ident || !cid) return ident
-    var nextOwned = {}
-    var k
-    for (k in ident.owned) nextOwned[k] = ident.owned[k]
-    nextOwned[cid] = { seq: Math.max(1, Math.floor(Number(seq) || 1)) }
+    var cids = [].concat(cid).map(function (c) { return cleanText(c, 200) }).filter(Boolean)
+    if (!ident || !cids.length) return ident
+    var nextOwned = Object.assign({}, ident.owned)
+    cids.forEach(function (c) { nextOwned[c] = { seq: Math.max(1, Math.floor(Number(seq) || 1)) } })
     return makeIdentity(ident.pub, ident.seed, ident.createdAt, nextOwned, ident.secure, ident.retired)
 }
 
@@ -749,13 +748,13 @@ function lastKeys(table, keys, max) {
     return next
 }
 
+// cid: one, or a list of them.
 function rememberPublisher(raw, cid, pub) {
-    cid = cleanText(cid, 200)
     pub = cleanText(pub, 88)
     var map = readPublishers(raw)
-    if (!cid || !pub) return JSON.stringify(map)
-    if (map[cid]) return JSON.stringify(map)
-    map[cid] = pub
+    var fresh = [].concat(cid).map(function (c) { return cleanText(c, 200) }).filter(function (c) { return c && !map[c] })
+    if (!fresh.length || !pub) return JSON.stringify(map)
+    fresh.forEach(function (c) { map[c] = pub })
     return JSON.stringify(lastKeys(map, Object.keys(map), PUBLISHERS_MAX))
 }
 

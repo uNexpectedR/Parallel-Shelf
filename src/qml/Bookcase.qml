@@ -424,7 +424,7 @@ Item {
         cid = String(cid || "")
         if (!cid || bay.warmReady[cid] || bay.revealed[cid]) return
         bay.warmFailed[cid] = true
-        bay.pumpWarm()
+        Qt.callLater(bay.pumpWarm)      // not from in here: the next one may fail at once too
         Qt.callLater(bay.revealNow)
     }
 

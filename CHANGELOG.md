@@ -8,6 +8,7 @@ What changed in each version of Parallel Shelf, newest first.
 - **Stop sharing many books together.** Click **Select** in the Dashboard, tick the books or **Select all**, and stop them in one go. It takes about a second per book, and you can keep the rest while it runs.
 - **You see all books of somebody who shares many.** A message carries 50 books, and the rest was never fetched.
 - **Books you stopped sharing are remembered longer.** The app remembers the last 5,000 instead of 500.
+- **Many books of your own open quickly.** 2,000 of them stopped the window for more than 20 seconds at the start; now it is under 2.
 
 ## 0.3.17
 

@@ -45,7 +45,7 @@ import "catalog.js" as Catalog
 // The card CID is storageUploadDone's; manifests() never replaces it.
 // Two CIDs stay two cards. Dest write is optional. A fetch that
 // finishes with 0 bytes is a failure, not an empty reader. Empty dest
-// still opens from the held bytes. Open never calls downloadCancel. No /tmp
+// still opens from the held bytes. Only a file over the size limit is cancelled. No /tmp
 // or /var/tmp. Do not call exists.
 // Treat "Context already initialized" as success on every Storage method.
 Item {
@@ -57,7 +57,7 @@ Item {
         saveShelf.restart()
         // Screen tests share one folder across test files: they save and
         // load it themselves (saveLastParallelShelf / loadLastParallelShelf).
-        if (historyAnswered && !isSettingsTestOrg()) lastShelfSave.restart()
+        saveShelfSoon()
     }
     property string storageState: "starting"   // starting, running or down
     property string deliveryState: "starting"  // starting, running or down
@@ -269,8 +269,8 @@ Item {
         return false
     }
     readonly property bool hasKeptWorks: {
-        var _ = lib.keptRev
-        return Catalog.readKept(saved.kept).length > 0
+        var _ = lib.keptRev, hidden = privateCids()
+        return Catalog.readKept(saved.kept).some(function (w) { return hidden.indexOf(w.cid) < 0 })
     }
     readonly property bool hasAnnounceWorks: hasOwnWorks || hasKeptWorks
 
@@ -287,6 +287,9 @@ Item {
     property var activeDestFetches: ({})
     property var coverFetches: ({})
     property int coverTimeoutMs: 12000
+    // The biggest picture the core shows. A cover is fetched without asking, so a bigger one is stopped:
+    // the CID in a stranger's list may be a film.
+    property int coverMaxBytes: 6 * 1024 * 1024
     // How long a cover download waits for Logos Storage to start before it
     // falls back to fail-and-retry.
     property int storageWaitMs: 60000
@@ -463,6 +466,7 @@ Item {
         property string dropFolderSeen: ""
         property bool dropFolderAsk: false
         property string dropFolderPlan: ""      // approved, not shared yet: { mark: [title, author] }
+        property string stored: ""              // what Storage got and when: { cid: [ms, name] } (renewNext)
     }
 
     DropFolder {
@@ -478,6 +482,9 @@ Item {
     property string publishersJson: "{}"
     property string retractedJson: "[]"
     property string pendingRetractsJson: "[]"
+    property var publisherTable: Catalog.readPublishers(publishersJson)
+    property var retractedList: Catalog.readRetracted(retractedJson)
+    property var pendingRetracts: Catalog.readRetracted(pendingRetractsJson)
     property var myRetracts: []
     property var retractClaims: []
     property bool publisherLoadDone: false
@@ -495,10 +502,15 @@ Item {
     // Signature checks, for the scale bench: count, total and longest ms.
     property var benchCounters: ({ verifies: 0, verifyMs: 0, maxVerifyMs: 0 })
     // Unverified "pub published cid" claims heard in announcements, per CID
-    // in arrival order (at most a few per CID). Publishers are only needed
-    // to accept a retract, so a claim is checked (an Ed25519 verify, about
+    // in arrival order (at most a few per CID: the first two, which nobody can
+    // push out, and the newest). They are kept with the last shelf and passed
+    // on, so a sharer who is offline is not forgotten. Publishers are only
+    // needed to accept a retract, so a claim is checked (an Ed25519 verify, about
     // 270 ms on the screen thread) only when a retract for its CID needs it.
     property var claimsByCid: new Map()
+    // The cards of books that were taken back and are listed again, for when
+    // it turns out that they are shared again.
+    property var takenBackCards: new Map()
     property int claimsMaxCids: 20000
     property int claimsPerCid: 4
     property var historyBacklog: []
@@ -798,7 +810,6 @@ Item {
                 retractedJson = state.retracted
             if (state.pending && state.pending !== "[]")
                 pendingRetractsJson = state.pending
-            flushPendingRetracts()
             loadLastParallelShelf()
         })
     }
@@ -896,31 +907,18 @@ Item {
     function claimOwnedFromShelf() {
         if (!(publisher && publisher.pub && publisher.seed))
             return 0
-        var claimed = 0
-        var seen = {}
-        function consider(work) {
-            if (!originallyPublishedHere(work)) return
-            var cid = Catalog.cleanText(work.cid, 200)
-            if (!cid || seen[cid]) return
-            seen[cid] = true
-            if (!Catalog.identityOwns(publisher, cid)) {
-                publisher = Catalog.ownPublished(publisher, cid, 1)
-                claimed++
-            }
-            publishersJson = Catalog.rememberPublisher(publishersJson, cid, publisher.pub)
-        }
-        var i
-        var list = works || []
-        for (i = 0; i < list.length; i++)
-            consider(list[i])
-        var listed = Catalog.readCatalog(saved.shelf, true) || []
-        for (i = 0; i < listed.length; i++)
-            consider(listed[i])
-        if (claimed) {
+        // For all of them in one go: once per book, 1,000 of them stopped the window for 11 seconds.
+        var own = Array.from(new Set((works || []).concat(Catalog.readCatalog(saved.shelf, true) || [])
+            .filter(originallyPublishedHere).map(function (w) { return Catalog.cleanText(w.cid, 200) })))
+        var had = Catalog.readIdentity(publisher).owned
+        var fresh = own.filter(function (cid) { return !had[cid] })
+        publishersJson = Catalog.rememberPublisher(publishersJson, own, publisher.pub)
+        if (fresh.length) {
+            publisher = Catalog.ownPublished(publisher, fresh, 1)
             persistPublisher()
             persistSignState()
         }
-        return claimed
+        return fresh.length
     }
 
     function afterIdentityReady() {
@@ -967,7 +965,8 @@ Item {
         }
         if (!ident) return null
         var owned = {}
-        var added = false
+        var had = Catalog.readIdentity(ident).owned
+        var fresh = []
         var list = works || []
         var i
         for (i = 0; i < list.length; i++) {
@@ -975,95 +974,136 @@ Item {
             var cid = Catalog.cleanText(w && w.cid, 200)
             if (cid && originallyPublishedHere(w)) {
                 owned[cid] = true
-                if (!Catalog.identityOwns(publisher, cid)) {
-                    publisher = Catalog.ownPublished(publisher, cid, 1)
-                    added = true
-                }
+                if (!had[cid]) fresh.push(cid)
             }
         }
-        if (added) persistPublisher()
+        if (fresh.length) {
+            publisher = Catalog.ownPublished(publisher, fresh, 1)
+            persistPublisher()
+        }
         return {
             identity: publisher,
             ownedCids: owned,
             retracts: myRetracts,
-            claimWorks: retractClaims
+            claimWorks: retractClaims,
+            heard: claimsThatCount
         }
     }
 
-    // Keeps an announcement's claims, unverified. A claim for a CID with a
-    // retract waiting settles that retract now.
-    function rememberVerifiedPublishers(ann) {
-        var claims = Catalog.authoredClaims(ann, publishersJson)
-        var waiting = false
-        var i
-        for (i = 0; i < claims.length; i++) {
-            var c = claims[i]
-            var list = claimsByCid.get(c.cid)
-            if (!list) {
-                if (claimsByCid.size >= claimsMaxCids) continue
-                list = []
-                claimsByCid.set(c.cid, list)
-            }
-            var j
-            var seen = false
-            for (j = 0; j < list.length && !seen; j++)
-                seen = list[j].pub === c.pub && list[j].sig === c.sig
-            if (seen || list.length >= claimsPerCid) continue
-            list.push({ pub: c.pub, text: c.text, sig: c.sig })
-            waiting = true
-        }
-        if (waiting)
-            flushPendingRetracts()
+    // Keeps an announcement's claims, unverified.
+    function rememberClaims(ann) {
+        Catalog.authoredClaims(ann).forEach(function (c) {
+            var list = claimsByCid.get(c.cid) || []
+            if (list.some(function (had) { return had.pub === c.pub && had.sig === c.sig })) return
+            list.push(c)
+            if (list.length > claimsPerCid) list.splice(2, 1)
+            claimsByCid.set(c.cid, list)
+            if (claimsByCid.size > claimsMaxCids) claimsByCid.delete(claimsByCid.keys().next().value)
+            saveShelfSoon()
+        })
     }
 
-    // The publisher of `cid`: known, or the first stored claim (arrival
-    // order) whose signature checks out, as before. "" when none does yet.
-    function publisherFor(cid) {
-        var known = Catalog.publisherOf(publishersJson, cid)
-        if (known) return known
-        var list = claimsByCid.get(cid)
-        if (!list) return ""
-        var i
-        for (i = 0; i < list.length; i++) {
+    // The claims of others for a book that still count.
+    function claimsThatCount(cid) {
+        return (claimsByCid.get(cid) || []).filter(function (c) {
+            return c.good !== false && !(publisher && c.pub === publisher.pub)
+                && Catalog.takenBackAt(retractedList, cid, c.pub) < c.seq
+        })
+    }
+
+    // Is this signature real? Asked once; undefined when it has to wait.
+    property int signatureChecks: 0
+    function signatureGood(signed) {
+        if (signed.good === undefined && signatureChecks > 0) {
+            signatureChecks--
             var v0 = Date.now()
-            var good = Catalog.cryptoVerify(list[i].pub, list[i].text, list[i].sig)
+            signed.good = Catalog.cryptoVerify(signed.pub, signed.text, signed.sig)
             var vms = Date.now() - v0
             benchCounters.verifies++
             benchCounters.verifyMs += vms
             if (vms > benchCounters.maxVerifyMs) benchCounters.maxVerifyMs = vms
-            if (!good) continue
-            publishersJson = Catalog.rememberPublisher(publishersJson, cid, list[i].pub)
-            claimsByCid.delete(cid)
-            persistSignState()
-            return list[i].pub
         }
-        claimsByCid.delete(cid)       // none checked out: forget them
+        return signed.good
+    }
+
+    // Who shares this book, when that is proven: "" until its signature is
+    // checked (checkTakeBacks). Asked only for books that look like one file, and
+    // for 40 at most: a check stops the screen for a quarter of a second.
+    property var sharersToProve: new Set()
+    property int sharersAsked: 0
+    function sharerOf(work) {
+        var cid = Catalog.cleanText(work && work.cid, 200)
+        var open = false
+        var who = claimsThatCount(cid).filter(function (c) {
+            open = open || c.good === undefined
+            return c.good === true
+        })[0]
+        if (who) return who.pub
+        if (open && !sharersToProve.has(cid) && sharersAsked < 40) {
+            sharersAsked++
+            sharersToProve.add(cid)
+            afterMs(0, checkTakeBacks)
+        }
         return ""
     }
 
-    function flushPendingRetracts() {
-        if (!pendingRetractsJson || pendingRetractsJson === "[]") return
-        var pending = Catalog.readRetracted(pendingRetractsJson)
-        if (!pending.length) return
-        // Only a CID with a publisher (known, or from a stored claim that
-        // checks out now) can settle; the rest wait.
-        var keep = []
-        var settled = false
-        var i
-        for (i = 0; i < pending.length; i++) {
-            if (!publisherFor(pending[i].cid)) {
-                keep.push(pending[i])
-                continue
-            }
-            settled = true
-            var accepted = Catalog.acceptRetract(pending[i], publishersJson)
-            if (accepted.ok)
-                takeVerifiedRetract(accepted.event)
-            else if (accepted.pending)
-                keep.push(pending[i])
+    // Settles the take-backs of books that are on the shelf, and brings back
+    // books that are shared again. Anybody can send these, so no message can
+    // hold up the screen: three signature checks (enough for one take-back), then a
+    // pause three times as long, and what is left or came since one at a time.
+    Timer { id: takeBackPause; onTriggered: lib.checkTakeBacks(1) }
+    function checkTakeBacks(checks) {
+        if (takeBackPause.running) return
+        var t0 = Date.now()
+        signatureChecks = checks || 3
+        var later = false
+        var shelf = indexOfWorks().byCid
+        var left = pendingRetracts.filter(function (ev) {
+            if (later || !shelf.has(ev.cid)) return true
+            var it = Catalog.settleRetract(ev, claimsByCid.get(ev.cid) || [], retractedList,
+                                           publisherTable[ev.cid] || "", signatureGood)
+            if (it.does === "goes" || it.does === "stays")
+                takeBack(ev, it.other)
+            later = it.does === "later"
+            return later || it.does === "wait"
+        })
+        if (left.length !== pendingRetracts.length) {
+            pendingRetractsJson = JSON.stringify(left)
+            persistSignState()
         }
-        if (settled)
-            pendingRetractsJson = JSON.stringify(keep)
+        var cards = []
+        retractedList.forEach(function (ev) {
+            if (later || ev.up) return
+            var by = Catalog.sharedAgainBy(ev.cid, claimsByCid.get(ev.cid) || [], retractedList, signatureGood)
+            later = by === undefined
+            if (!by) return
+            bringBack(ev.cid, by)
+            if (takenBackCards.has(ev.cid)) cards.push(takenBackCards.get(ev.cid))
+            takenBackCards.delete(ev.cid)
+        })
+        var proven = false
+        sharersToProve.forEach(function (cid) {
+            var good = claimsThatCount(cid).map(signatureGood)
+            if (good.indexOf(true) >= 0) proven = true
+            else if (good.indexOf(undefined) >= 0) {
+                later = true
+                return
+            }
+            sharersToProve.delete(cid)
+        })
+        if (later || signatureChecks < (checks || 3)) {
+            takeBackPause.interval = Math.max(50, 3 * (Date.now() - t0))
+            takeBackPause.start()
+        }
+        if (cards.length) applyCatalogList(cards, "")
+        // Two books may turn out to be one.
+        if (proven) works = works.slice()
+    }
+
+    function bringBack(cid, pub) {
+        retractedJson = Catalog.bringBack(retractedJson, cid, pub)
+        publishersJson = Catalog.rememberPublisher(publishersJson, cid, pub)
+        persistSignState()
     }
 
     function cidListKey(list) {
@@ -1084,19 +1124,17 @@ Item {
         return true
     }
 
-    function takeVerifiedRetract(event) {
-        var ev = Catalog.readRetract(event)
-        if (!ev) return
-        if (Catalog.isRetractedCid(retractedJson, ev.cid))
-            return
-        retractedJson = Catalog.addRetracted(retractedJson, ev)
-        var keep = keepCidSet()
-        var next = Catalog.filterRetracted(works, retractedJson, keep)
+    // `ev` is real. The book goes, unless `other` shares it too.
+    function takeBack(ev, other) {
+        retractedJson = Catalog.addRetracted(retractedJson, Object.assign({ up: !!other }, ev))
+        publishersJson = Catalog.rememberPublisher(publishersJson, ev.cid, other || ev.pub)
+        persistSignState()
+        if (other) return
+        var next = Catalog.filterRetracted(works, retractedJson, keepCidSet())
         // Do not remount every card when this CID is already gone
         // (Stop sharing already dropped it).
         if (cidListKey(works) !== cidListKey(next))
             works = next
-        persistSignState()
         // A Keep copy still seeds. Re-announce so other 0.3.7 apps can
         // find the card again; the original poster cannot wipe keepers.
         // Coalesce: Store history repeats the same retract dozens of times.
@@ -1104,30 +1142,15 @@ Item {
             scheduleReannounceOwn()
     }
 
-    function applyRetracts(events) {
-        // Every announce repeats its retracts. Skip ones already applied or
-        // already pending before paying for a signature check.
-        var done = Catalog.retractedCidSet(retractedJson)
-        var waiting = {}
-        var pendingNow = Catalog.readRetracted(pendingRetractsJson)
-        var i
-        for (i = 0; i < pendingNow.length; i++)
-            waiting[pendingNow[i].cid] = pendingNow[i].sig
-        for (i = 0; i < (events || []).length; i++) {
-            var ev = Catalog.readRetract(events[i])
-            if (!ev || done[ev.cid] || waiting[ev.cid] === ev.sig)
-                continue
-            publisherFor(ev.cid)          // checks a stored claim only now
-            var accepted = Catalog.acceptRetract(ev, publishersJson)
-            if (accepted.ok) {
-                takeVerifiedRetract(accepted.event)
-                done[ev.cid] = true
-            } else if (accepted.pending) {
-                pendingRetractsJson = Catalog.addRetracted(pendingRetractsJson, accepted.event)
-                waiting[ev.cid] = ev.sig
-                persistSignState()
-            }
-        }
+    // Every announce repeats its take-backs: only new ones are kept to check.
+    function rememberRetracts(events) {
+        var fresh = (events || []).filter(function (ev) {
+            return Catalog.takenBackAt(retractedList, ev.cid, ev.pub) < ev.seq
+                && Catalog.takenBackAt(pendingRetracts, ev.cid, ev.pub) < ev.seq
+        })
+        if (!fresh.length) return
+        pendingRetractsJson = Catalog.addRetracted(pendingRetractsJson, fresh)
+        persistSignState()
     }
 
     function sendSignedRetract(cid, work, done) {
@@ -1188,9 +1211,7 @@ Item {
             nextClaims.push({ cid: cid, id: claimId, addedAt: work.addedAt })
             retractClaims = nextClaims
         }
-        takeVerifiedRetract(event)
-        publishersJson = Catalog.rememberPublisher(publishersJson, cid, event.pub)
-        persistSignState()
+        events.forEach(function (one) { takeBack(one, "") })
         if (deliveryState !== "running") {
             if (typeof done === "function") done(false)
             return
@@ -1844,7 +1865,11 @@ Item {
         var mine = onlyMine(works)
         var i
         for (i = 0; i < mine.length; i++) add(mine[i].cid)
-        readKeptList().map(function (w) { return w.cid }).concat(readDownloaded()).forEach(function (cid) {
+        // A book only here for its cover is not on your shelf: you never chose to share it.
+        var shelf = indexOfWorks().byCid
+        readKeptList().map(function (w) { return w.cid }).concat(readDownloaded().filter(function (cid) {
+            return !shelf.has(cid)
+        })).forEach(function (cid) {
             if (!isPrivate(cid)) add(cid)
         })
         if (saved.catalog) add(saved.catalog)
@@ -1876,6 +1901,148 @@ Item {
         })
     }
 
+    // ---- Books stay available ------------------------------------------------
+    // Logos Storage deletes every file 30 days after it came in, also one that is shared. Put in
+    // again from the disk, under the name Storage has for it, a file keeps its address and gets 30
+    // new days. One at a time, for the books you share or keep, their covers and your list.
+    property double renewAfterMs: 20 * 86400000
+    property int renewStepMs: 2000             // and at least twice as long as the last one took
+    property int renewRoundMs: 6 * 3600000     // nothing to do: looked at again after this
+    property var renewQueue: []
+    property var renewing: null                // { book, cid, name, size, paths(), staged, session, early, from }
+    property var renewOther: ({})              // the file here is another one: not tried again until the next start
+
+    readonly property alias renewWaitMs: renewTimer.interval
+
+    Timer { id: renewTimer; onTriggered: lib.renewNext() }
+    Timer { id: renewWatch; interval: 600000; onTriggered: lib.renewed(lib.renewing, "") }
+
+    function renewIn(ms) {
+        renewTimer.interval = ms
+        renewTimer.restart()
+    }
+
+    function storedAt() { return parsedSaved("stored", saved.stored || "{}", {}) }
+
+    function noteStored(cid, name) {
+        saved.stored = JSON.stringify(Object.assign({}, storedAt(), { [cid]: [Date.now(), name] }))
+    }
+
+    function renewables() {
+        var out = [], seen = {}
+        function add(w, cid, size, paths) {
+            cid = Catalog.cleanText(cid, 200)
+            if (!cid || seen[cid] || renewOther[cid] || Catalog.validChainCid(cid)) return
+            seen[cid] = true
+            out.push({ book: w, cid: cid, name: "", size: size, paths: paths, staged: "", session: "", early: null })
+        }
+        works.filter(function (w) { return isMine(w) }).concat(readKeptList()).forEach(function (w) {
+            if (isWithdrawnCid(w.cid) || (isPrivate(w.cid) && !isMine(w))) return
+            add(w, w.cid, Number(w.size) || 0, function () { return [cardHold(w), destById[destKey(w)], cardSource(w)] })
+            if (w.cover) add(w, w.cover, 0, function () {
+                var made = String(destRoot() || "").replace(/\/+$/, "") + "/parallel-shelf-cover-stage-" + Catalog.holdName(w.cid)
+                return [coverDestPath(w.cover), made + ".png", made + ".jpg"]      // (attachShareCover)
+            })
+        })
+        return out
+    }
+
+    function renewNext() {
+        if (storageState !== "running" || renewing) return
+        if (shareActive || stoppingShare || catalogBusy || job) {
+            renewIn(renewStepMs)
+            return
+        }
+        if (renewQueue.length) {
+            renew(renewQueue.shift())
+            return
+        }
+        call("storage_module", "manifests", [], function (listed) {
+            renewIn(renewRoundMs)
+            if (!listed.ok) return
+            var here = {}, had = storedAt(), now = Date.now(), notes = {}
+            Catalog.listedCids(listed.value).forEach(function (m) { here[Catalog.cleanText(m.cid, 200)] = m })
+            function due(cid) {
+                var at = had[cid] ? had[cid][0] : 0
+                return !here[cid] || at > now || now - at >= renewAfterMs
+            }
+            renewQueue = renewables().filter(function (item) {
+                var m = here[item.cid], note = had[item.cid]
+                item.name = (m && m.name) || (note && note[1]) || ""
+                if (m && m.size > 0) item.size = Number(m.size)
+                if (item.name) notes[item.cid] = [note ? note[0] : 0, item.name]
+                return due(item.cid)
+            })
+            if (had[saved.catalog]) notes[saved.catalog] = had[saved.catalog]
+            var text = JSON.stringify(notes)
+            if (text !== saved.stored) saved.stored = text
+            if (renewQueue.length) renewIn(renewStepMs)
+            if (saved.catalog && hasAnnounceWorks && due(saved.catalog)) publishCatalog(false)
+        })
+    }
+
+    function renew(item) {
+        renewing = item
+        item.from = Date.now()
+        var paths = item.paths().filter(function (p) { return p && p.charAt(0) === "/" })
+        renewWatch.restart()
+        function next() {
+            if (renewing !== item) return
+            var path = paths.shift()
+            if (!path) {
+                renewed(item, "")
+                return
+            }
+            files.coreFileSize(path, function (r) {
+                var n = Number(r && r.ok ? r.value : 0)
+                if (!(n > 0) || (item.size > 0 && n !== item.size)) {
+                    next()
+                    return
+                }
+                call("parallel_shelf_core", "stageAs", [path, item.name || Catalog.fileNameOf(path)], function (s) {
+                    if (renewing !== item) return
+                    item.staged = s.ok ? Catalog.pathOf(s.value) : ""
+                    if (!item.staged) {
+                        next()
+                        return
+                    }
+                    call("storage_module", "uploadUrl", [item.staged, Catalog.BLOCK, true], function (opened) {
+                        if (renewing !== item) return
+                        item.session = opened.ok ? String(opened.value || "") : ""
+                        if (!item.session) renewed(item, "")
+                        else if (item.early && item.early.sessionId === item.session) renewed(item, item.early.cid)
+                    }, 60000)
+                }, 60000)
+            }, 8000)
+        }
+        next()
+    }
+
+    // cid: the address it got now, "" when it did not work (tried again in the next round).
+    function renewed(item, cid) {
+        if (!item || renewing !== item) return
+        renewing = null
+        renewWatch.stop()
+        renewIn(Math.max(renewStepMs, 2 * (Date.now() - item.from)))
+        if (item.staged) call("parallel_shelf_core", "discardStaged", [item.staged], function () {})
+        cid = Catalog.cleanText(cid, 200)
+        if (cid === item.cid) {
+            log("renewed in Storage cid=" + cid)
+            noteStored(cid, item.name || Catalog.fileNameOf(item.staged))
+            var now = workByCid(item.book.cid)
+            if (!isWithdrawnCid(item.book.cid) && ((now && isMine(now)) || Catalog.isKeptCid(saved.kept, item.book.cid))) return
+            // You stopped sharing it meanwhile.
+            call("storage_module", "setAdvertise", [cid, false], function () {})
+            if (!isWithdrawnCid(cid)) return
+        } else {
+            log("not renewed in Storage cid=" + item.cid + (cid ? ": the file here is another one" : ""))
+            if (!cid) return
+            renewOther[item.cid] = true
+            if (Catalog.cidOnShelf(works, cid)) return
+        }
+        call("storage_module", "remove", [cid], function () {})
+    }
+
     function storageReady() {
         storageStartPoll.stop()
         if (storageState === "running") return
@@ -1885,6 +2052,7 @@ Item {
         restoreShelf()
         flushStorageWaiters()
         readvertiseLocalCids()
+        renewIn(60 * renewStepMs)       // the start comes first
         if (saved.catalog && readDownloaded().indexOf(saved.catalog) >= 0
                 && Catalog.cleanText(saved.catalog, 200) !== Catalog.CLEAN_CATALOG_CID)
             wantCatalog(saved.catalog)
@@ -1942,9 +2110,28 @@ Item {
         return 24
     }
 
-    function liveDestPath(work) {
-        var root = destRoot()
+    // Which book each saved file is. (Old records also go by a book's id.)
+    readonly property var destOwners: {
+        var out = {}
+        for (var k in destById)
+            if (k !== Catalog.safeId(k)) out[destById[k]] = k
+        return out
+    }
+
+    // The id in a book's file name: its own, unless the file of that name is another book.
+    function destId(work) {
         var id = Catalog.safeId(work && work.id)
+        var cid = Catalog.cleanText(work && work.cid, 200)
+        return !id || !cid ? id : Catalog.freeId(id, cid, function (k) {
+            var owner = destOwners[destPathOf(k, work)]
+            return !!owner && owner !== cid
+        })
+    }
+
+    function liveDestPath(work) { return destPathOf(destId(work), work) }
+
+    function destPathOf(id, work) {
+        var root = destRoot()
         var ext = Catalog.extensionOf(work && work.filename) || "pdf"
         if (!root || !id)
             return ""
@@ -2036,6 +2223,8 @@ Item {
         var cid = Catalog.cleanText(work.cid, 200)
         if (!cid || isWithdrawnCid(cid)) return
         var resolvedPath = Catalog.safeSource(localPath)
+        if (!isKept(work) && !isPrivate(cid) && storageState === "running")
+            call("storage_module", "setAdvertise", [cid, true], function () {})
         saved.kept = Catalog.addKept(saved.kept, work)
         works = stampLocals(Catalog.uniqueCards(works || []))
         persistUniqueKept()
@@ -2229,11 +2418,14 @@ Item {
         return false
     }
 
-    function ownCid(cid) {
-        cid = Catalog.cleanText(cid, 200)
-        if (!cid) return
+    function ownCid(cid) { ownCids([cid]) }
+
+    // All at once: each change makes the whole shelf ask again which books are yours.
+    function ownCids(cids) {
+        var fresh = cids.map(function (c) { return Catalog.cleanText(c, 200) }).filter(function (c) { return c && !shelfOwned[c] })
+        if (!fresh.length) return
         var next = Object.assign({}, shelfOwned)
-        next[cid] = true
+        fresh.forEach(function (c) { next[c] = true })
         shelfOwned = next
     }
 
@@ -2241,6 +2433,7 @@ Item {
     // object may still be in the shelf on screen (merge reuses objects).
     function stampLocals(list) {
         var locals = readLocals()
+        var own = []
         var i
         for (i = 0; i < (list || []).length; i++) {
             var w = list[i]
@@ -2254,9 +2447,10 @@ Item {
                     delete copy.kept
                     list[i] = copy
                 }
-                if (!shelfOwned[cid]) ownCid(cid)
+                own.push(cid)
             }
         }
+        ownCids(own)
         return list
     }
 
@@ -2269,12 +2463,12 @@ Item {
             if (!(w.mine || shelfOwned[w.cid] || localPath(w.cid)))
                 continue
             w.mine = true
-            ownCid(w.cid)
             var src = localPath(w.cid)
             if (src && !Catalog.safeSource(w.source))
                 w.source = src
             next.push(w)
         }
+        ownCids(next.map(function (w) { return w.cid }))
         return next
     }
 
@@ -2467,7 +2661,10 @@ Item {
             if (catalogSession && p.sessionId === catalogSession) catalogProgress(p)
             else if (fileSession && p.sessionId === fileSession) fileProgress(p)
         } else if (event === "storageUploadDone") {
-            if (coverSession && p.sessionId === coverSession)
+            if (renewing && !renewing.session) renewing.early = p      // its answer may come after this
+            if (renewing && renewing.session && p.sessionId === renewing.session)
+                renewed(renewing, p.success === false ? "" : p.cid)
+            else if (coverSession && p.sessionId === coverSession)
                 onCoverUploadDone(p)
             else if (fileSession && p.sessionId === fileSession)
                 onFileUploadDone(p)
@@ -2481,10 +2678,9 @@ Item {
                 return
             }
             var sid = Catalog.cleanText(p.sessionId, 200)
-            if (sid && coverFetches[sid]) {
-                if (p.total > 0) storedSizes[sid] = Number(p.total)
-                return
-            }
+            if (sid && (coverFetches[sid] || epubPrefetchCid === sid) && p.total > 0)
+                storedSizes[sid] = Number(p.total)
+            if (sid && coverFetches[sid]) return
             if (privateFetches[sid]) {
                 // The size a sharer announced may be wrong.
                 if (p.total > 0) privateFetches[sid].size = Number(p.total)
@@ -3353,9 +3549,9 @@ Item {
         if (!ann) return
         if (source === "history" && Catalog.isStaleHistoryCatalog(ann.cid, saved.catalog))
             return
-        rememberVerifiedPublishers(ann)
-        if (ann.retracts && ann.retracts.length)
-            applyRetracts(ann.retracts)
+        rememberClaims(ann)
+        rememberRetracts(ann.retracts)
+        checkTakeBacks()
         if (ann.works && ann.works.length) {
             if (ann.cid && !ann.more) {
                 rememberFetchedCatalog(ann.cid)
@@ -3513,6 +3709,14 @@ Item {
         return { ownCids: ownMap, keptCids: keptMap, coverTurn: announceCoverTurn++ }
     }
 
+    // The list others get. A private book is in it only while others list it
+    // too: on its own it would say that you have it.
+    function worksToSend() {
+        var hidden = {}
+        privateCids().forEach(function (cid) { hidden[cid] = !heardCids.has(cid) })
+        return works.filter(function (w) { return !(w && hidden[w.cid] && !isMine(w)) })
+    }
+
     function scheduleAnnounceRetry() {
         if (deliveryState !== "running") return
         var steps = (announceBackoffMs && announceBackoffMs.length)
@@ -3624,7 +3828,7 @@ Item {
     }
 
     function sendAnnounce(gen, cid, steps) {
-        var payload = Catalog.catalogPointer(cid, works, announcePriority(), signOpts())
+        var payload = Catalog.catalogPointer(cid, worksToSend(), announcePriority(), signOpts())
         if (Catalog.cryptoTakeSignedDirty())
             persistSignState()
         var inlineN = 0
@@ -3958,6 +4162,7 @@ Item {
         if (!listed) return
         if (Catalog.cleanText(cid, 200) === Catalog.CLEAN_CATALOG_CID)
             return
+        if (!fromLastTime) listed = listed.slice(-Catalog.LIST_WORKS_MAX)
         var h
         if (!fromLastTime) {
             for (h = 0; h < listed.length; h++) {
@@ -3978,6 +4183,8 @@ Item {
         }
         var keep = keepCidSet()
         listed = Catalog.filterWithdrawn(listed, saved.withdrawn)
+        var hidden = Catalog.retractedCidSet(retractedJson)
+        listed.forEach(function (w) { if (w && hidden[w.cid]) takenBackCards.set(w.cid, w) })
         listed = Catalog.filterRetracted(listed, retractedJson, keep)
         // Empty listed is a no-op. Do not pin saved.catalog to an empty
         // launch CID or later Share catalogs are harder to become current.
@@ -4000,7 +4207,7 @@ Item {
         var before = works.length
         // Merged onto the shelf that is already here (your own and kept books
         // are in it since restoreShelf), not re-merged from the saved shelf.
-        var merged = Catalog.mergeCatalogOnto(works || [], listed, index)
+        var merged = Catalog.mergeCatalogOnto(works || [], listed, index, function (w) { return !!keep[w.cid] })
         if (!merged.changed)
             return
         var nextShelf = stampLocals(Catalog.uniqueCards(Catalog.filterRetracted(
@@ -4010,6 +4217,7 @@ Item {
         if (sameObjects(nextShelf, works))
             return
         works = nextShelf
+        checkTakeBacks()
         persistUniqueKept()
         // Dests were restored at start; only the books new in this catalog
         // can have a file on disk that is not known yet.
@@ -4214,7 +4422,8 @@ Item {
 
     function destKey(work) {
         if (!work) return ""
-        return Catalog.safeId(work.id) || Catalog.cleanText(work.cid, 200) || ""
+        // Not by its id: another book can carry the same one.
+        return Catalog.cleanText(work.cid, 200) || Catalog.safeId(work.id)
     }
 
     function destFolder() {
@@ -4245,6 +4454,10 @@ Item {
         return isForbiddenWritePath(path) ? "" : path
     }
 
+    function saveShelfSoon() {
+        if (historyAnswered && !isSettingsTestOrg()) lastShelfSave.restart()
+    }
+
     function saveLastParallelShelf() {
         var path = lastShelfPath()
         if (!historyAnswered || !path || !files || typeof files.writeAll !== "function")
@@ -4257,10 +4470,11 @@ Item {
             if (w && w.cid && heardCids.has(String(w.cid)) && !view.isMine(w) && !view.isKept(w))
                 list.push(w)
         }
-        var text = Catalog.catalogDocument(list)
+        var heard = Catalog.heardClaims(works, claimsThatCount, Catalog.HEARD_KEPT_MAX)
+        var text = Catalog.catalogDocument(list, heard)
         while (text.length > Catalog.CATALOG_BYTES_MAX && list.length > 1) {
             list = list.slice(Math.ceil(list.length / 4))      // oldest first out
-            text = Catalog.catalogDocument(list)
+            text = Catalog.catalogDocument(list, heard)
         }
         if (text === lastShelfWritten)
             return
@@ -4283,7 +4497,9 @@ Item {
         files.readAll(path, 0, function () {}, function (bytes) {
             if (!bytes || bytes.length > Catalog.CATALOG_BYTES_MAX)
                 return
-            var listed = Catalog.readCatalog(bytes)
+            var doc = Catalog.readJson(String(bytes))
+            rememberClaims({ authored: Catalog.readAuthored(doc && doc.heard, Catalog.HEARD_KEPT_MAX) })
+            var listed = Catalog.readCatalog(doc)
             if (!listed || !listed.length)
                 return
             lastShelfWritten = String(bytes)
@@ -4569,6 +4785,7 @@ Item {
     property int epubPrefetchMaxBytes: 12 * 1024 * 1024
     property var epubPrefetchTried: ({})
     property bool epubPrefetchBusy: false
+    property string epubPrefetchCid: ""
     property var epubPrefetchQueue: []
 
     // Why a book's cover is not fetched from its file ("" when it is).
@@ -4578,7 +4795,8 @@ Item {
         if (work.kind === "audiobook") return "audiobook"
         if (ext !== "epub" && ext !== "pdf") return "file type ." + (ext || "none")
         if (isMine(work)) return "your own book"
-        if (isPrivate(work.cid)) return "private"
+        // Whoever holds the book sees who asks for it.
+        if (privateCids().length) return "you download privately"
         if (hasDrawnCover(work.cid)) return "cover already saved"
         if (epubPrefetchTried[work.cid]) return "already tried"
         if (destLooksReady(work)) return "file already here"
@@ -4616,6 +4834,12 @@ Item {
         pumpEpubPrefetch()
     }
 
+    // Stops a download nobody asked for, unless you want that same book by now.
+    function stopDownload(cid) {
+        if (findInFlightJob(cid) || privateFetches[cid]) return
+        call("storage_module", "downloadCancel", [cid], function () {})
+    }
+
     function pumpEpubPrefetch() {
         if (epubPrefetchBusy || !epubPrefetchQueue.length) return
         // A share is running: no book downloads for covers until it ends.
@@ -4632,9 +4856,9 @@ Item {
         var dest = destKnownPath(work)
         function finish(ok) {
             epubPrefetchBusy = false
+            epubPrefetchCid = ""
             if (ok) {
                 rememberDest(work, dest)
-                rememberDownloaded(work.cid)
                 coverSourceFetched(work.cid)
             }
             try { job.done(ok, dest) } catch (e) {}
@@ -4650,14 +4874,22 @@ Item {
             var t0 = Date.now()
             function poll() {
                 files.probe(dest, function (n) {
-                    if (n >= want) { files.remember(dest, n); finish(true); return }
-                    if (Date.now() - t0 > 60000) { finish(false); return }
+                    // The size in a stranger's list may be a lie; Storage tells the real one.
+                    var size = storedSizes[work.cid] || want
+                    var tooBig = Math.max(n, size) > epubPrefetchMaxBytes
+                    if (n >= size && !tooBig) { files.remember(dest, n); finish(true); return }
+                    if (tooBig || Date.now() - t0 > 60000) {
+                        stopDownload(work.cid)
+                        finish(false)
+                        return
+                    }
                     afterMs(1000, poll)
                 })
             }
             var go = function () {
+                epubPrefetchCid = work.cid
                 call("storage_module", "downloadToUrl",
-                     [work.cid, dest, false, Catalog.BLOCK, false, true], function (r) {
+                     [work.cid, dest, false, Catalog.BLOCK, false, false], function (r) {
                     if (r && r.ok) poll()
                     else finish(false)
                 }, 90000)
@@ -4735,11 +4967,10 @@ Item {
         }
         var cid = Catalog.cleanText(work && work.cid, 200)
         if (!cid || coverFileOk[cid] || coverFileChecked[cid]) return
-        if (!hasFileRecord(work)) return
+        // (canDrawCover says yes to your own books without this)
+        if (isMine(work) || !hasFileRecord(work)) return
         coverFileChecked[cid] = true
         var paths = [destKnownPath(work), cardHold(work)]
-        if (isMine(work))
-            paths.push(cardSource(work))
         var seen = {}
         var todo = []
         var i
@@ -5051,10 +5282,6 @@ Item {
         freezePersist = false
         var listed = Catalog.filterWithdrawn(onlyMine(Catalog.readCatalog(saved.shelf, true) || []), saved.withdrawn)
         var i, k
-        for (i = 0; i < listed.length; i++) {
-            if (listed[i] && listed[i].cid)
-                ownCid(listed[i].cid)
-        }
         var owned = {}
         for (i = 0; i < listed.length; i++) {
             if (listed[i] && listed[i].cid)
@@ -5215,7 +5442,7 @@ Item {
         // Ask parallel_shelf_core for a path inside its own app folder instead
         // of building a view-local StandardPaths path under ~/Library.
         if (files && typeof files.fetchDest === "function" && typeof files.caller === "function") {
-            var id = Catalog.safeId(work && work.id) || "book"
+            var id = destId(work) || "book"
             var ext = Catalog.extensionOf(work && work.filename) || "pdf"
             files.fetchDest(id, ext, function (dest) {
                 log("destFor cid=" + (work && work.cid) + " dest=" + dest)
@@ -6079,6 +6306,7 @@ Item {
         if (isPrivate(cid) === on) return
         saved.privates = JSON.stringify(privateCids().filter(function (c) { return c !== cid }).concat(on ? [cid] : []))
         try { saved.sync() } catch (e) {}
+        if (on && epubPrefetchCid === cid) stopDownload(cid)
     }
 
     // The book view waits for a private download.
@@ -6201,6 +6429,10 @@ Item {
         if (!entry.dest) return
         liveSizeOf(entry.dest, function (n) {
             if (privateFetches[cid] !== entry) return
+            if (Math.max(n, entry.size) > Catalog.FILE_BYTES_MAX) {
+                cancelPrivate(cid, "It is larger than Parallel Shelf will open.")
+                return
+            }
             if (n > entry.got) {
                 entry.got = n
                 entry.tries = 0
@@ -6228,9 +6460,9 @@ Item {
         privateDone(entry.work, why)
     }
 
-    function cancelPrivate(cid) {
+    function cancelPrivate(cid, why) {
         call("storage_module", "downloadCancel", [cid], function () {})
-        finishPrivate(cid, "Private download stopped.")
+        finishPrivate(cid, why || "Private download stopped.")
     }
 
     // Said in the book view while a book waits for Storage to come up.
@@ -6896,8 +7128,10 @@ Item {
         }
         noteJobProgress()
         if (!job) return
-        if (size > job.limit)
+        if (Math.max(size, jobProgressBytes) > job.limit) {
+            call("storage_module", "downloadCancel", [job.cid], function () {})
             finishJob(false, "It is larger than Parallel Shelf will open.")
+        }
     }
 
     // Reverse of Share's sendFilePart: size from manifests(), pieces into
@@ -7241,7 +7475,8 @@ Item {
     }
 
     function shelfSettled() {
-        if (!shareActive && !stoppingShare && works.length > largestCatalog && !catalogBusy && !republish.running && catalogFailures < 5) {
+        // With nothing of your own to share, nothing is sent at all.
+        if (hasAnnounceWorks && !shareActive && !stoppingShare && works.length > largestCatalog && !catalogBusy && !republish.running && catalogFailures < 5) {
             republish.interval = 2000 + Math.floor(Math.random() * 4000)
             republish.start()
         }
@@ -8279,6 +8514,7 @@ Item {
             return
         }
         ownCid(cid)
+        if (!draft.chain) noteStored(cid, Catalog.fileNameOf(fileDisk))
         var staged = fileDisk
         var source = fileSource || staged
         function stagedUsable(path) {
@@ -8297,12 +8533,18 @@ Item {
                 keptRev++
             }
             ownCid(cid)
-            markOwned(cid, 1)
+            // Shared again after a take-back: its number must be higher than that one's.
+            var lastSeq = Catalog.ownedSeq(publisher, cid)
+            markOwned(cid, lastSeq ? lastSeq + 2 : 1)
+            myRetracts = myRetracts.filter(function (ev) { return ev.cid !== cid })
+            retractClaims = retractClaims.filter(function (claim) { return claim.cid !== cid })
+            if (publisher) bringBack(cid, publisher.pub)
             var sharedWork = {
                 id: Catalog.newId(),
                 title: draft.title,
                 author: draft.author,
-                filename: draft.filename,
+                // Everybody sees this one: the title, not the name the file has here.
+                filename: Catalog.saveName({ edited: true, title: draft.title, filename: draft.filename }),
                 cid: cid,
                 size: draft.size,
                 addedAt: Date.now(),
@@ -8755,7 +8997,7 @@ Item {
             return
         }
         var dest = coverDestPath(coverCid)
-        if (!dest || !files) {
+        if (!dest || !files || storedSizes[coverCid] > coverMaxBytes) {
             done("")
             return
         }
@@ -8837,6 +9079,13 @@ Item {
             }
             files.coreFileSize(dest, function (r) {
                 var n = Number(r && r.ok ? r.value : -1)
+                if (n > coverMaxBytes || storedSizes[coverCid] > coverMaxBytes) {
+                    storedSizes[coverCid] = Math.max(n, storedSizes[coverCid] || 0)
+                    log("cover " + coverCid + " is too big: stopped")
+                    stopDownload(coverCid)
+                    settle("")
+                    return
+                }
                 if ((storedSizes[coverCid] || n === before) && coverWhole(coverCid, n)) {
                     files.remember(dest, n)
                     ready(n, true)
@@ -8845,6 +9094,7 @@ Item {
                 if (n > before)
                     t0 = Date.now()
                 if (Date.now() - t0 >= lib.coverTimeoutMs) {
+                    stopDownload(coverCid)
                     failCover(true)
                     return
                 }
@@ -8982,7 +9232,7 @@ Item {
         catalogStaleAllowEmpty = false
         catalogShareGen = forThisShare ? shareGen : 0
         catalogCount = works.length
-        catalogParts = Catalog.split(Catalog.catalogDocument(works), 60000)
+        catalogParts = Catalog.split(Catalog.catalogDocument(worksToSend()), 60000)
         catalogPart = 0
         var initGen = ++catalogGen
         var stepMs = Math.max(200, forThisShare ? lib.shareTimeoutMs : lib.catalogTimeoutMs)
@@ -9086,6 +9336,7 @@ Item {
         var forThisShare = sharing && catalogShareGen > 0 && catalogShareGen === shareGen
         catalogShareGen = 0
         rememberFetchedCatalog(cid)
+        noteStored(cid, "parallel-shelf.json")
         largestCatalog = Math.max(largestCatalog, catalogCount)
         saved.catalog = cid
         announceRetry.stop()

@@ -7,6 +7,7 @@
 #include <QByteArray>
 #include <QByteArrayView>
 #include <QCryptographicHash>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -63,6 +64,9 @@ inline constexpr size_t kParallelShelfLezMaxFilename = 256;
 inline constexpr size_t kParallelShelfLezMaxMime = 128;
 inline constexpr uint64_t kParallelShelfLezMaxFileBytes = uint64_t(128) * 1024 * 1024;
 inline constexpr size_t kParallelShelfLezMaxConcurrentRpc = 4;
+// The whole file. The view stops waiting after 180 s, and the core can do
+// nothing else until this ends.
+inline constexpr int kParallelShelfLezWholeTimeoutMs = 170000;
 inline constexpr int kParallelShelfLezMaxRpcResponseBytes = 2 * 1024 * 1024;
 inline constexpr size_t kParallelShelfLezMaxInstructionBytes = 512 * 1024;
 inline constexpr int kParallelShelfLezRpcTimeoutMs = 20000;
@@ -1012,6 +1016,32 @@ inline bool parallelShelfLezValidateManifest(const ParallelShelfLezManifest &m,
     return true;
 }
 
+// Whether `p` can be piece `i` of this file: checked as each one arrives, so a
+// list that lies is given up at the first wrong piece.
+inline bool parallelShelfLezPieceFits(const ParallelShelfLezManifest &manifest, size_t i,
+                                      const ParallelShelfLezPiece &p, QString *errOut = nullptr)
+{
+    QString why;
+    const uint64_t before = static_cast<uint64_t>(i) * manifest.pieceSize;
+    const uint64_t expectedLen = std::min<uint64_t>(manifest.pieceSize,
+        manifest.totalSize > before ? manifest.totalSize - before : 0);
+    if (p.root != manifest.root)
+        why = QStringLiteral("piece %1 root mismatch: piece has %2, manifest has %3")
+            .arg(i).arg(parallelShelfLezHexEncode32(p.root), parallelShelfLezHexEncode32(manifest.root));
+    else if (p.index != static_cast<uint32_t>(i))
+        why = QStringLiteral("piece %1 index mismatch: piece has %2, expected %1").arg(i).arg(p.index);
+    else if (p.total != manifest.total)
+        why = QStringLiteral("piece %1 total mismatch: piece has %2, manifest has %3")
+            .arg(i).arg(p.total).arg(manifest.total);
+    else if (!parallelShelfLezValidatePiece(p.index, p.total, p.data, &why))
+        ;
+    else if (static_cast<uint64_t>(p.data.size()) != expectedLen)
+        why = QStringLiteral("piece %1 length is %2, expected %3").arg(i).arg(p.data.size()).arg(expectedLen);
+    if (errOut && !why.isEmpty())
+        *errOut = why;
+    return why.isEmpty();
+}
+
 inline bool parallelShelfLezVerifyAndReassembleStored(
     const ParallelShelfLezManifest &manifest,
     const std::vector<ParallelShelfLezPiece> &pieces,
@@ -1033,11 +1063,6 @@ inline bool parallelShelfLezVerifyAndReassembleStored(
         return false;
     }
 
-    const size_t pieceLen = static_cast<size_t>(manifest.pieceSize);
-    const size_t lastIdx = static_cast<size_t>(manifest.total - 1u);
-    const uint64_t expectedLastLen = manifest.totalSize
-        - static_cast<uint64_t>(manifest.total - 1u) * static_cast<uint64_t>(manifest.pieceSize);
-
     std::vector<ParallelShelfLezHash32> leaves;
     leaves.reserve(pieces.size());
     QByteArray assembled;
@@ -1045,41 +1070,10 @@ inline bool parallelShelfLezVerifyAndReassembleStored(
 
     for (size_t i = 0; i < pieces.size(); ++i) {
         const ParallelShelfLezPiece &p = pieces[i];
-        const uint32_t expectedIdx = static_cast<uint32_t>(i);
-        if (p.root != manifest.root) {
-            if (errOut) {
-                *errOut = QStringLiteral("piece %1 root mismatch: piece has %2, manifest has %3")
-                    .arg(i).arg(parallelShelfLezHexEncode32(p.root),
-                                parallelShelfLezHexEncode32(manifest.root));
-            }
+        if (!parallelShelfLezPieceFits(manifest, i, p, errOut))
             return false;
-        }
-        if (p.index != expectedIdx) {
-            if (errOut) {
-                *errOut = QStringLiteral("piece %1 index mismatch: piece has %2, expected %3")
-                    .arg(i).arg(p.index).arg(expectedIdx);
-            }
-            return false;
-        }
-        if (p.total != manifest.total) {
-            if (errOut) {
-                *errOut = QStringLiteral("piece %1 total mismatch: piece has %2, manifest has %3")
-                    .arg(i).arg(p.total).arg(manifest.total);
-            }
-            return false;
-        }
-        if (!parallelShelfLezValidatePiece(p.index, p.total, p.data, errOut))
-            return false;
-        const uint64_t expectedLen = (i == lastIdx) ? expectedLastLen : static_cast<uint64_t>(pieceLen);
-        if (static_cast<uint64_t>(p.data.size()) != expectedLen) {
-            if (errOut) {
-                *errOut = QStringLiteral("piece %1 length is %2, expected %3")
-                    .arg(i).arg(p.data.size()).arg(expectedLen);
-            }
-            return false;
-        }
         leaves.push_back(parallelShelfLezLeafHash(
-            expectedIdx,
+            p.index,
             reinterpret_cast<const uint8_t *>(p.data.constData()),
             static_cast<size_t>(p.data.size())));
         assembled.append(p.data);
@@ -1430,6 +1424,7 @@ public:
     QString expectedSha256;
     qint64 maxBytes = 0;
     int rpcTimeoutMs = kParallelShelfLezRpcTimeoutMs;
+    int wholeTimeoutMs = kParallelShelfLezWholeTimeoutMs;
 
     QJsonObject result;
     QString error;
@@ -1467,9 +1462,13 @@ protected:
             return;
 
         QNetworkAccessManager nam;
+        const QDeadlineTimer whole(wholeTimeoutMs);
 
+        // `fits` looks at each answer as it comes; the first that does not fit ends it all.
+        using Fits = std::function<bool(size_t, const ParallelShelfLezInstruction &, QString *)>;
         auto fetchBatch = [&](const std::vector<ParallelShelfLezHash32> &hashes,
                               const std::vector<ParallelShelfLezHash32> &programs,
+                              const Fits &fits,
                               std::vector<ParallelShelfLezFetchedTx> *outList,
                               QString *batchErr) -> bool {
             if (hashes.empty()) {
@@ -1498,6 +1497,15 @@ protected:
                         r->abort();
                 }
             };
+
+            QTimer giveUp;
+            giveUp.setSingleShot(true);
+            QObject::connect(&giveUp, &QTimer::timeout, &loop, [&]() {
+                failed = true;
+                firstErr = QStringLiteral("LEZ took too long to send this file");
+                abortActive();
+            });
+            giveUp.start(static_cast<int>(whole.remainingTime()));
 
             std::function<void()> dispatch;
             dispatch = [&]() {
@@ -1588,7 +1596,8 @@ protected:
                                 ParallelShelfLezFetchedTx fetched;
                                 if (parallelShelfLezParseRpcResponse(
                                         rstate->buf, txHash, programs,
-                                        &fetched.instruction, &fetched.program, &parseErr)) {
+                                        &fetched.instruction, &fetched.program, &parseErr)
+                                        && fits(idx, fetched.instruction, &parseErr)) {
                                     (*outList)[idx] = std::move(fetched);
                                 }
                             }
@@ -1625,14 +1634,14 @@ protected:
         // 1. Fetch & validate manifest transaction
         std::vector<ParallelShelfLezFetchedTx> manifestList;
         QString rpcErr;
-        if (!fetchBatch({ manifestHash }, acceptedPrograms, &manifestList, &rpcErr)) {
+        const Fits isManifest = [](size_t, const ParallelShelfLezInstruction &got, QString *why) {
+            if (got.kind == ParallelShelfLezInstruction::Kind::Manifest)
+                return true;
+            *why = QStringLiteral("handle points to a Piece transaction, expected a Manifest");
+            return false;
+        };
+        if (!fetchBatch({ manifestHash }, acceptedPrograms, isManifest, &manifestList, &rpcErr)) {
             error = parallelShelfLezCheckErr(rpcErr);
-            return;
-        }
-        if (manifestList.empty()
-                || manifestList[0].instruction.kind != ParallelShelfLezInstruction::Kind::Manifest) {
-            error = parallelShelfLezCheckErr(
-                QStringLiteral("handle points to a Piece transaction, expected a Manifest"));
             return;
         }
         const ParallelShelfLezManifest manifest = manifestList[0].instruction.manifest;
@@ -1671,21 +1680,21 @@ protected:
         // 3. Fetch all pieces (at most 4 RPC calls in flight; every piece must call
         //    the same program as the manifest)
         std::vector<ParallelShelfLezFetchedTx> pieceTxs;
-        if (!fetchBatch(manifest.pieceTxs, { manifestProgram }, &pieceTxs, &rpcErr)) {
+        const Fits isPiece = [&manifest](size_t i, const ParallelShelfLezInstruction &got, QString *why) {
+            if (got.kind == ParallelShelfLezInstruction::Kind::Piece)
+                return parallelShelfLezPieceFits(manifest, i, got.piece, why);
+            *why = QStringLiteral("expected a Piece instruction, got a Manifest");
+            return false;
+        };
+        if (!fetchBatch(manifest.pieceTxs, { manifestProgram }, isPiece, &pieceTxs, &rpcErr)) {
             error = parallelShelfLezCheckErr(rpcErr);
             return;
         }
 
         std::vector<ParallelShelfLezPiece> pieces;
         pieces.reserve(pieceTxs.size());
-        for (size_t i = 0; i < pieceTxs.size(); ++i) {
-            if (pieceTxs[i].instruction.kind != ParallelShelfLezInstruction::Kind::Piece) {
-                error = parallelShelfLezCheckErr(
-                    QStringLiteral("expected a Piece instruction, got a Manifest"));
-                return;
-            }
-            pieces.push_back(std::move(pieceTxs[i].instruction.piece));
-        }
+        for (ParallelShelfLezFetchedTx &tx : pieceTxs)
+            pieces.push_back(std::move(tx.instruction.piece));
 
         // 4. Verify leaves, Merkle root, stored length, zstd decode (capped),
         //    original length, manifest SHA-256, and expectedSha256.
@@ -1760,7 +1769,8 @@ inline QJsonObject parallelShelfFetchLezToDirWithRpc(const QString &cid,
                                                      const QString &rpcUrl,
                                                      const QStringList &acceptedProgramIds,
                                                      QString *errOut = nullptr,
-                                                     int rpcTimeoutMs = kParallelShelfLezRpcTimeoutMs)
+                                                     int rpcTimeoutMs = kParallelShelfLezRpcTimeoutMs,
+                                                     int wholeTimeoutMs = kParallelShelfLezWholeTimeoutMs)
 {
     ParallelShelfLezFetchThread worker;
     worker.rpcUrl = rpcUrl;
@@ -1769,6 +1779,7 @@ inline QJsonObject parallelShelfFetchLezToDirWithRpc(const QString &cid,
     worker.expectedSha256 = expectedSha256;
     worker.maxBytes = maxBytes;
     worker.rpcTimeoutMs = rpcTimeoutMs > 0 ? rpcTimeoutMs : kParallelShelfLezRpcTimeoutMs;
+    worker.wholeTimeoutMs = wholeTimeoutMs;
     worker.start();
     worker.wait();
     if (worker.result.isEmpty()) {

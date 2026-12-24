@@ -18,8 +18,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonObject>
+#include <QSet>
 #include <QStringList>
-#include <atomic>
+#include <QTimer>
+#include <map>
+#include <memory>
 
 inline constexpr int kParallelShelfCoverWidthMin = 120;
 inline constexpr int kParallelShelfCoverWidthMax = 800;
@@ -32,59 +35,95 @@ inline int parallelShelfCoverWidth(int width)
     return qBound(kParallelShelfCoverWidthMin, width, kParallelShelfCoverWidthMax);
 }
 
+inline const QString kParallelShelfCoverStillDrawing = QStringLiteral("Still drawing this cover.");
+
+// A cover being drawn. The core answers one call at a time and draws covers nobody asked for, so it
+// does not wait for a slow one: the view asks again.
+struct ParallelShelfCoverJob {
+    std::unique_ptr<QProcess> tool;
+    QString prefix;
+    QDeadlineTimer until;
+};
+
 // Page 1 of the book's PDF as a PNG `width` px wide (height keeps the page's
-// shape). Cached next to the page renders; "" when it cannot be drawn.
-inline QString parallelShelfRenderCoverPng(const QString &cid, int width)
+// shape). Cached next to the page renders; "" when it cannot be drawn, or not
+// yet (kParallelShelfCoverStillDrawing: ask again).
+inline QString parallelShelfRenderCoverPng(const QString &cid, int width, QString *errorOut = nullptr,
+                                           const QDeadlineTimer &until = parallelShelfDrawTime())
 {
+    static std::map<QString, ParallelShelfCoverJob> jobs;
+    static QSet<QString> tooSlow;       // not tried twice: cards ask whenever they come on screen
+    const auto fail = [&](const QString &why) {
+        if (errorOut && !why.isEmpty())
+            *errorOut = why;
+        return QString();
+    };
+    const QString slow = QStringLiteral("This page takes too long to draw.");
+    if (tooSlow.contains(cid))
+        return fail(slow);
     const int w = parallelShelfCoverWidth(width);
     const QString out = parallelShelfPagePngPathAt(cid, 0, QStringLiteral("-cover%1").arg(w));
     if (out.isEmpty())
         return QString();
     if (parallelShelfPngReady(out))
         return out;
-    const QString pdf = parallelShelfPdfForCid(cid);
-    if (pdf.isEmpty() || !parallelShelfAllowDiskRead(pdf))
-        return QString();
-    const QString resolvedPdf = parallelShelfResolvePath(pdf);
-    if (resolvedPdf.isEmpty())
-        return QString();
 
-    const QString dir = QFileInfo(out).absolutePath();
-    if (!parallelShelfAllowMkdir(dir))
-        return QString();
-    static std::atomic<int> coverSeq{0};
-    const QString stem = QStringLiteral("cover-%1-%2")
-        .arg(parallelShelfHoldName(cid).left(24), QString::number(++coverSeq));
-    const QString prefix = QDir(dir).filePath(stem);
-    const QString got = prefix + QStringLiteral(".png");
-
-    bool ran = false;
-    for (const QString &raw : parallelShelfPresentTools(parallelShelfPdftoppmCandidates())) {
-        const QString bin = parallelShelfPreparePdftoppm(raw);
-        if (bin.isEmpty())
-            continue;
-        ran = parallelShelfDrawPng(bin, QStringList()
-                   << QStringLiteral("-f") << QStringLiteral("1")
-                   << QStringLiteral("-l") << QStringLiteral("1")
-                   << QStringLiteral("-scale-to-x") << QString::number(w)
-                   << QStringLiteral("-scale-to-y") << QStringLiteral("-1")
-                   << resolvedPdf, prefix) && QFile::exists(got);
-        if (ran)
+    auto job = jobs.find(out);
+    if (job == jobs.end()) {
+        if (jobs.size() >= 3)
+            return fail(kParallelShelfCoverStillDrawing);
+        const QString pdf = parallelShelfPdfForCid(cid);
+        if (pdf.isEmpty() || !parallelShelfAllowDiskRead(pdf))
+            return QString();
+        const QString resolvedPdf = parallelShelfResolvePath(pdf);
+        const QString dir = QFileInfo(out).absolutePath();
+        if (resolvedPdf.isEmpty() || !parallelShelfAllowMkdir(dir))
+            return QString();
+        static int coverSeq = 0;
+        const QString prefix = QDir(dir).filePath(QStringLiteral("cover-%1-%2")
+            .arg(parallelShelfHoldName(cid).left(24), QString::number(++coverSeq)));
+        for (const QString &raw : parallelShelfPresentTools(parallelShelfPdftoppmCandidates())) {
+            const QString bin = parallelShelfPreparePdftoppm(raw);
+            auto tool = std::make_unique<QProcess>();
+            if (bin.isEmpty() || !parallelShelfStartTool(tool.get(), bin,
+                    QStringList(QStringLiteral("-singlefile")) + parallelShelfDrawLimit()
+                        + QStringList { QStringLiteral("-f"), QStringLiteral("1"), QStringLiteral("-l"), QStringLiteral("1"),
+                                        QStringLiteral("-scale-to-x"), QString::number(w),
+                                        QStringLiteral("-scale-to-y"), QStringLiteral("-1"), resolvedPdf, prefix }))
+                continue;
+            // Most covers are done in a moment.
+            if (tool->waitForFinished(int(qMin<qint64>(700, until.remainingTime())))
+                    && !QFile::exists(prefix + QStringLiteral(".ppm")))
+                continue;                                   // this one does not work here
+            // Also when nobody asks again.
+            QTimer::singleShot(int(until.remainingTime()), tool.get(), &QProcess::kill);
+            job = jobs.emplace(out, ParallelShelfCoverJob { std::move(tool), prefix, until }).first;
             break;
-        QFile::remove(got);
+        }
+        if (job == jobs.end())
+            return QString();
     }
-    if (!ran)
-        return QString();
-    QFile::remove(out);
-    if (!QFile::rename(got, out)) {
-        QFile::remove(got);
-        return QString();
+
+    QProcess *tool = job->second.tool.get();
+    const bool late = job->second.until.hasExpired();
+    if (!late && tool->state() != QProcess::NotRunning && !tool->waitForFinished(20))
+        return fail(kParallelShelfCoverStillDrawing);
+    parallelShelfKillProc(tool);
+    const bool drawn = tool->exitStatus() == QProcess::NormalExit && tool->exitCode() == 0;
+    const QString ppm = job->second.prefix + QStringLiteral(".ppm");
+    const QString png = job->second.prefix + QStringLiteral(".png");
+    jobs.erase(job);
+    const bool ok = drawn && parallelShelfPpmToPng(ppm, png) && parallelShelfPngReady(png)
+        && (QFile::remove(out), QFile::rename(png, out));
+    QFile::remove(ppm);
+    QFile::remove(png);
+    if (ok)
+        return out;
+    if (!drawn && late) {
+        tooSlow.insert(cid);
+        return fail(slow);
     }
-    if (!parallelShelfPngReady(out)) {
-        QFile::remove(out);
-        return QString();
-    }
-    return out;
+    return QString();
 }
 
 // Writes a cover picture to `rawDest` (inside this app's folder only).
@@ -148,11 +187,12 @@ inline QJsonObject parallelShelfDrawCover(const QString &rawCid, int width, cons
         probe.close();
     }
     if (head.startsWith("%PDF-")) {
-        const QString png = parallelShelfRenderCoverPng(cid, width);
+        if (errorOut) *errorOut = QStringLiteral("Could not draw this page.");
+        const QString png = parallelShelfRenderCoverPng(cid, width, errorOut);
         if (png.isEmpty()) {
-            if (errorOut) *errorOut = QStringLiteral("Could not draw this page.");
             return QJsonObject();
         }
+        if (errorOut) errorOut->clear();
         QFile f(png);
         if (f.open(QIODevice::ReadOnly))
             bytes = f.read(kParallelShelfMaxSandboxImageBytes + 1);

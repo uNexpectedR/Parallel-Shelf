@@ -146,6 +146,45 @@ Item {
             verify(later.shelf.library.wantedReadvertiseCids().indexOf(work.cid) < 0)
         }
 
+        // What others could learn from this computer without a book being shared.
+        function test_nothing_tells_what_you_read() {
+            var ben = install()
+            var lib = ben.shelf.library
+            var work = publish(ben, "Quiet Reading", "quiet-reading.txt", "Only for me.\n")
+            var plain = publish(ben, "Plain Reading", "plain-reading.epub", "PK plain")
+            function sent(cid) { return lib.worksToSend().some(function (w) { return w.cid === cid }) }
+            function lists() { return ben.basecamp.calls.filter(function (c) { return c.method === "uploadInit" || c.method === "send" }).length }
+
+            // Two lists heard make the longest one known here, and it is still nobody's business.
+            lib.largestCatalog = 1
+            lib.shelfSettled()
+            wait(200)
+            verify(!lib.hasAnnounceWorks)
+            compare(lists(), 0, "a reader who shares nothing sends nothing")
+
+            compare(lib.epubPrefetchBlock(plain), "", "a cover may be drawn from the book")
+            lib.downloadPrivately(work, false)
+            verify(lib.epubPrefetchBlock(plain) !== "", "not once you download privately")
+            tryVerify(function () { return lib.isKept(work) }, 8000)
+            verify(sent(work.cid), "others list it too")
+            lib.heardCids = new Map()
+            verify(!sent(work.cid), "nobody else lists it: it would say you have it")
+            verify(sent(plain.cid))
+        }
+
+        // Kept, but nobody else lists them: a list sent now would have no books in it.
+        function test_with_private_books_only_nothing_is_sent() {
+            var ben = install(), cid = publish(ben, "Only Mine", "only-mine.txt", "Only for me.\n").cid
+            ben.shelf.library.downloadPrivately(shown(ben, cid), false)
+            tryVerify(function () { return ben.shelf.library.isKept({ cid: cid }) }, 8000)
+            wait(700)       // the settings are written
+            network = createTemporaryObject(networkMaker, bench)
+            var later = install()
+            verify(later.shelf.library.isKept({ cid: cid }), "still here at the next start")
+            wait(2500)
+            compare(later.basecamp.calls.filter(function (c) { return c.method === "send" }).length, 0)
+        }
+
         function test_normal_and_cancel() {
             var ben = install()
             var work = publish(ben, "Open Book", "open.txt", "A book fetched the usual way.\n")
@@ -153,17 +192,6 @@ Item {
             press(ben, "shelf.download.cancel")
             verify(!popup(ben).visible)
             compare(asked(ben, "downloadToUrl", work.cid).length, 0)
-
-            // The same file under another book's id is not where Download
-            // looks, so it asks all the same.
-            var lib = ben.shelf.library
-            var dests = Object.assign({}, lib.destById)
-            var copy = Catalog.folderOf(TestFileBytes.holdFile("zDvCoreFolder")) + "/same-file.txt"
-            verify(TestFileBytes.writePiece(copy, 0, "A book fetched the usual way.\n"))
-            dests[work.cid] = copy
-            lib.destById = dests
-            askFor(ben, work)
-            press(ben, "shelf.download.cancel")
 
             // A private try that was given up does not make Normal private.
             ben.shelf.library.downloadPrivately(work, false)

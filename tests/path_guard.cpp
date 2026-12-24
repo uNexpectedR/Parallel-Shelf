@@ -174,6 +174,19 @@ int main(int argc, char **argv)
     check(parallelShelfAllowWrite(cacheOut), "write into cacheDir allowed");
     check(parallelShelfWritePiece(cacheOut, 0, QStringLiteral("%PDF-cache-ok")),
           "writePiece into cacheDir succeeds");
+
+    // The key that signs your books: nobody else on this computer reads it.
+    const QString key = QFileInfo(cacheOut).absolutePath() + QStringLiteral("/publisher.json");
+    const QFileDevice::Permissions others = QFileDevice::ReadGroup | QFileDevice::ReadOther;
+    check(writeRawFile(key, "{}"), "a key file of an older version");
+    QFile::setPermissions(key, QFile::permissions(key) | others);
+    check(parallelShelfReadPiece(key, 0, 10) == QStringLiteral("{}")
+              && !(QFile::permissions(key) & others), "is made private when it is read");
+    QFile::remove(key);
+    check(parallelShelfWritePiece(key, 0, QStringLiteral("{\"seed\":1}"))
+              && !(QFile::permissions(key) & others)
+              && (QFile::permissions(key) & QFileDevice::WriteOwner), "a new key file is private");
+    QFile::remove(key);
     check(parallelShelfFileSize(cacheOut) == 13, "fileSize of written cache file");
     check(parallelShelfReadPiece(cacheOut, 0, 13) == QLatin1String("%PDF-cache-ok"),
           "readPiece of written cache file");
@@ -237,6 +250,24 @@ int main(int argc, char **argv)
     if (!staged.isEmpty())
         cleanupFiles << staged;
     check(!staged.isEmpty() && parallelShelfAllowWrite(staged), "stageShare of ~/Downloads/book.pdf allowed");
+    // What goes to Storage tells neither the name the file had nor when it was added, and the
+    // same contents get the same name.
+    const QString stagedName = QFileInfo(staged).fileName();
+    check(stagedName == QString::fromLatin1(QCryptographicHash::hash(pdfBytes, QCryptographicHash::Sha256).toHex().left(16))
+              + QStringLiteral(".pdf"), "stageShare names the copy after its contents");
+    const QString stagedAgain = parallelShelfStageShare(bookPdf);
+    check(QFileInfo(stagedAgain).fileName() == stagedName && stagedAgain != staged, "the same name again, in another folder");
+    check(parallelShelfDiscardStaged(stagedAgain) && QFileInfo::exists(staged), "one copy goes, the other stays");
+    // Put in again under the name Storage has for it: that name and no other place.
+    const QString renewName = QString::fromUtf8("parallel-shelf-stage-1766-\xD0\x9A\xD0\xBD\xD0\xB8\xD0\xB3\xD0\xB0 \xC3\xA9.pdf");
+    const QString renewed = parallelShelfStageAs(staged, renewName);
+    check(!renewed.isEmpty() && renewed.endsWith(QLatin1Char('/') + renewName) && parallelShelfAllowWrite(renewed), "stageAs keeps the name exactly");
+    check(parallelShelfFileSize(renewed) == pdfBytes.size(), "stageAs gives the whole file");
+    check(parallelShelfDiscardStaged(renewed) && parallelShelfFileSize(staged) == pdfBytes.size(), "and the file itself stays when it is discarded");
+    for (const QString &bad : { QString(), QStringLiteral("."), QStringLiteral(".."), QStringLiteral("../up.pdf"), QStringLiteral("/tmp/x.pdf"),
+                                QStringLiteral("a/b.pdf"), QString(300, QLatin1Char('a')), QStringLiteral("a") + QChar(0) + QStringLiteral(".pdf") })
+        check(parallelShelfStageAs(staged, bad).isEmpty(), "stageAs refuses a name that is not a plain file name");
+    check(parallelShelfStageAs(sshKey, QStringLiteral("key.pdf")).isEmpty(), "stageAs of ~/.ssh/id_ed25519 refused");
     check(parallelShelfStageShare(sshKey).isEmpty(), "stageShare of ~/.ssh/id_ed25519 refused");
 
     // 5. writeHold / readHold / rememberSource / readSource + symlink swap on read-back.

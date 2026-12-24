@@ -20,6 +20,8 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <system_error>
 
 inline constexpr qint64 kParallelShelfMaxBufferBytes = qint64(2) * 1024 * 1024 * 1024;
 
@@ -308,6 +310,14 @@ inline qint64 parallelShelfFileSize(const QString &raw)
     return info.size();
 }
 
+// The key that signs your books is for you alone, not for other users of this
+// computer. (Older versions let everybody read it.)
+inline void parallelShelfKeepKeyPrivate(const QString &resolved)
+{
+    if (resolved.endsWith(QLatin1String("/publisher.json")))
+        QFile::setPermissions(resolved, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
+
 inline QString parallelShelfReadPiece(const QString &raw, qint64 offset, qint64 size)
 {
     if (offset < 0 || size <= 0 || !parallelShelfBoundsOk(offset, size))
@@ -327,6 +337,7 @@ inline QString parallelShelfReadPiece(const QString &raw, qint64 offset, qint64 
     const QString resolved = parallelShelfResolvePath(raw);
     if (resolved.isEmpty())
         return QString();
+    parallelShelfKeepKeyPrivate(resolved);
     QFile file(resolved);
     if (!file.open(QIODevice::ReadOnly))
         return QString();
@@ -395,6 +406,7 @@ inline bool parallelShelfWritePiece(const QString &raw, qint64 offset, const QSt
     if (offset == 0) {
         if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
             return false;
+        parallelShelfKeepKeyPrivate(resolved);
         return file.write(bytes) == bytes.size();
     }
     if (!file.open(QIODevice::ReadWrite))
@@ -1399,25 +1411,47 @@ inline QString parallelShelfStageShare(const QString &raw)
     // instead of keeping a second copy of the same bytes.
     if (!epubFolder && parallelShelfIsOwnStagedDownload(src, dir))
         return src;
-    QString name = QFileInfo(src).fileName();
-    name.replace(QLatin1Char('/'), QLatin1Char('_'));
-    if (name.isEmpty())
-        name = QStringLiteral("file.bin");
-    const QString rawDest = QDir(dir).filePath(
-        QStringLiteral("parallel-shelf-stage-%1-%2")
-            .arg(QString::number(QDateTime::currentMSecsSinceEpoch()), name));
-    if (rawDest.contains(QLatin1String("/Downloads/")) || parallelShelfIsGlobalTmp(rawDest)
-            || !parallelShelfAllowDiskWrite(rawDest))
+    // Storage hands the file's name to everybody who asks for the book, and makes the address from
+    // the name too. So it gets a name made from its contents: nothing private in it, and the same
+    // file has the same address, whoever shares it.
+    QString ext = QFileInfo(src).suffix().toLower();
+    if (!parallelShelfIsShareableExt(QStringLiteral("book.") + ext))
+        ext = QStringLiteral("bin");
+    const QString copy = parallelShelfNewStagePath(QStringLiteral("book.") + ext);
+    if (copy.isEmpty())
         return QString();
-    const QString dest = parallelShelfResolvePath(rawDest);
-    if (dest.isEmpty() || !parallelShelfAllowDiskWrite(dest))
+    QString dest;
+    if (epubFolder ? parallelShelfPackEpubFolder(src, copy) : parallelShelfCopyBytes(src, copy, QIODevice::Truncate)) {
+        QFile file(copy);
+        QCryptographicHash sum(QCryptographicHash::Sha256);
+        if (file.open(QIODevice::ReadOnly) && sum.addData(&file))
+            dest = QFileInfo(copy).absolutePath() + QLatin1Char('/')
+                + QString::fromLatin1(sum.result().toHex().left(16)) + QLatin1Char('.') + ext;
+    }
+    if (!dest.isEmpty() && QFile::rename(copy, dest))
+        return dest;
+    parallelShelfDiscardStaged(copy);
+    return QString();
+}
+
+// The file again under `name`, the name Storage has for it: put in once more, it keeps its address.
+// A link, not a second copy, in a folder of its own. "" when the name is not a plain file name.
+inline QString parallelShelfStageAs(const QString &raw, const QString &name)
+{
+    if (name.isEmpty() || name.contains(QLatin1Char('/')) || name.contains(QChar(0))
+            || name == QLatin1String(".") || name == QLatin1String("..") || name.toUtf8().size() > 255
+            || !parallelShelfAllowDiskRead(raw))
         return QString();
-    QDir().mkpath(QFileInfo(dest).absolutePath());
-    if (QFile::exists(dest))
-        QFile::remove(dest);
-    if (epubFolder)
-        return parallelShelfPackEpubFolder(src, dest) ? dest : QString();
-    return parallelShelfCopyBytes(src, dest, QIODevice::Truncate) ? dest : QString();
+    const QString src = parallelShelfResolvePath(raw);
+    const QString dest = parallelShelfNewStagePath(name);
+    if (src.isEmpty() || dest.isEmpty())
+        return QString();
+    std::error_code ec;
+    std::filesystem::create_hard_link(QFile::encodeName(src).toStdString(), QFile::encodeName(dest).toStdString(), ec);
+    if (!ec || parallelShelfCopyBytes(src, dest, QIODevice::Truncate))
+        return dest;
+    parallelShelfDiscardStaged(dest);
+    return QString();
 }
 
 inline bool parallelShelfIsSha256Hex(const QString &s)

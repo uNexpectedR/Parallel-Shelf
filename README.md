@@ -9,18 +9,19 @@ There are two shelves:
 - **Your Shelf** (left): books you added, and books you kept from other people.
 - **Parallel Shelf** (right): books other people share.
 
-**Contents:** [What's new](#whats-new-in-0317) · [Install](#install) · [Use](#use) · [What gets shared](#what-gets-shared) · [Limits](#limits) · [Troubleshooting](#troubleshooting) · [Build and test](#build-and-test) · [License](#license)
+**Contents:** [What's new](#whats-new-in-0318) · [Install](#install) · [Use](#use) · [What gets shared](#what-gets-shared) · [Limits](#limits) · [Troubleshooting](#troubleshooting) · [Build and test](#build-and-test) · [License](#license)
 
-## What's new in 0.3.17
+## What's new in 0.3.18
+
+- **[Drop folder](#drop-folder):** books you put in a folder are added and shared, also over SSH.
+- **Shared books stay available** past the 30 days after which Logos Storage deletes files.
+- **File names stay private:** a shared book goes out under a neutral name.
+- **Stop sharing many books together** in the Dashboard.
+- **Limits on what others send**, and a quick start with many books of your own.
+
+In 0.3.17:
 
 - **Private downloads** through the Logos mixnet, so nobody can easily tell who asked for a book. See [Download](#download).
-
-In 0.3.16:
-
-- **Both shelves show right away at start.** The books you last heard from others are saved, so you no longer wait for Delivery to see them. A note at the foot of Parallel Shelf says when newer ones are still on their way.
-- **Quicker, sharper covers**, drawn once at the size a card shows them and then saved.
-- **Up to 20,000 books** on a shelf instead of 2,000.
-- **Logos fonts and buttons.**
 
 Every version is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -106,7 +107,9 @@ To undo it, open the book and click **Remove from my shelf**. The book goes back
 - **Normal** takes seconds. The people who share the book can see that your computer asked for it, and your computer then helps share it.
 - **Private** goes through the Logos mixnet, a chain of other computers, so nobody can easily tell that you asked for it. Allow a few minutes; you can use the app meanwhile. It says how far it is and why it waits, and explains how the mixnet works. Your computer does not share the book on.
 
-Opening a book fetches it the normal way. To get one privately, point at it on Parallel Shelf and click **Private download** instead of opening it. Only the download is hidden: books you share yourself stay visible to everyone.
+Opening a book fetches it the normal way. To get one privately, point at it on Parallel Shelf and click **Private download** instead of opening it. Only the download is hidden: covers and book lists still come the direct way, and books you share yourself stay visible to everyone.
+
+When a book has no cover, or only a small one, Parallel Shelf fetches small books by itself to draw one. It does not offer them to others, and it stops doing this once you have used **Private**.
 
 ### Edit
 
@@ -128,10 +131,13 @@ When you share or keep a book, these go out to everyone over **Logos Delivery**:
 
 - its title and author
 - its content ID (the address that finds the file)
+- its size, its file type and when you added it
 - a small cover picture, if it has one
 - your public signing key, and signatures made with it
 
-Your computer serves the file itself over **Logos Storage** for as long as you share it. Your name, files you did not share, and anything else on your computer are not sent.
+Your computer serves the file itself over **Logos Storage** for as long as you share it. Your name, the file's name on your computer, files you did not share, and anything else on your computer are not sent. Books shared with 0.3.17 or older keep the file name they went out with.
+
+Logos Storage deletes a file after 30 days. While Parallel Shelf is open, it puts the books you share or keep in again before that, under the same address. If it was closed for longer, it does so the next time you open it. On a computer that only shares, open Parallel Shelf once after Basecamp starts and leave it open.
 
 A few features contact a website directly, and only when you use them:
 

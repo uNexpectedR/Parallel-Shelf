@@ -29,7 +29,7 @@ test("core is its own type:core package at the same version as the view", () => 
   assert.equal(core.interface, "universal")
   assert.equal(core.main, "parallel_shelf_core_plugin")
   assert.equal(core.version, view.version)
-  assert.equal(view.version, "0.3.17")
+  assert.equal(view.version, "0.3.18")
 })
 
 test("every version string agrees: both metadata.json, flake.nix, the core constant and User-Agent", () => {
@@ -236,9 +236,10 @@ test("Open retrieves with downloadToUrl, Share uses uploadUrl like muster", () =
   assert.match(catalog, /ALREADY_ON_SHELF/)
   assert.match(catalog, /function destsDocument/)
   assert.doesNotMatch(library, /This install cannot save a fetched file/)
-  // Only Stop in the popup of a private download cancels one.
-  assert.equal(library.match(/"storage_module", "downloadCancel"/g).length, 1)
-  assert.match(library, /function cancelPrivate\(cid\) \{\n\s+call\("storage_module", "downloadCancel"/)
+  // Cancelled only: a private download (Stop in its popup), a download nobody
+  // asked for (stopDownload), and one over the size limit.
+  assert.equal(library.match(/"storage_module", "downloadCancel"/g).length, 3)
+  assert.match(library, /function cancelPrivate\(cid, why\) \{\n\s+call\("storage_module", "downloadCancel"/)
   const main = readFileSync(new URL("../src/qml/Main.qml", import.meta.url), "utf8")
   const bookcase = readFileSync(new URL("../src/qml/Bookcase.qml", import.meta.url), "utf8")
   assert.match(main, /onModuleEventReceived/)
@@ -683,12 +684,11 @@ test("inbox hand-off wires core methods, 5s polling, and Sent from LNS Browser s
 
 test("GUI thread: Ed25519 checks and Store history are paced, signatures and small covers reused", () => {
   const library = readFileSync(new URL("../src/qml/Library.qml", import.meta.url), "utf8")
-  assert.match(library, /Catalog\.authoredClaims\(ann, publishersJson\)/)
   // Claims are stored unverified and checked only when a retract needs
-  // the publisher of that CID: no queue of signature checks.
-  assert.match(library, /function publisherFor\(cid\)/)
-  assert.doesNotMatch(library, /function pumpClaims/)
-  assert.doesNotMatch(library, /id: claimPump/)
+  // the publisher of that CID, a few at a time.
+  assert.match(library, /Catalog\.authoredClaims\(ann\)/)
+  assert.match(library, /function checkTakeBacks\(checks\)/)
+  assert.equal(library.match(/cryptoVerify\(/g).length, 1, "only signatureGood checks a signature")
   assert.match(library, /function pumpHistory/)
   assert.match(library, /historyBacklog = historyBacklog\.concat\(list\)/)
   assert.match(library, /Date\.now\(\) - t0 < 30/)
@@ -810,7 +810,7 @@ test("release QML is 0.3.6 cover/load plus signed retract, Keep-seeder, AMS Stor
   // A catalog is checked against the shelf index first and merged onto
   // the shelf that is here, not re-merged from the saved shelf.
   assert.match(library, /Catalog\.catalogChangesNothing\(indexOfWorks\(\), listed, /)
-  assert.match(library, /Catalog\.mergeCatalogOnto\(works \|\| \[\], listed, index\)/)
+  assert.match(library, /Catalog\.mergeCatalogOnto\(works \|\| \[\], listed, index, /)
   assert.doesNotMatch(library, /Catalog\.merge\(Catalog\.merge\(seed, works\), listed\)/)
 })
 

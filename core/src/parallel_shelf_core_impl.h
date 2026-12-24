@@ -22,6 +22,7 @@ public:
     std::string takeHeldNotes();
     std::string newSeed();
     std::string stageShare(const std::string& path);
+    std::string stageAs(const std::string& path, const std::string& name);
     // Delete a download staged by the core (Add from LEZ / free books) that was not shared.
     std::string discardStaged(const std::string& path);
     std::string stageDest(const std::string& filename);

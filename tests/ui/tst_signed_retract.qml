@@ -154,7 +154,7 @@ Item {
             // only when a retract needs to know who published the book.
             tryVerify(function () { return !!ben.shelf.library.claimsByCid.get(anaCid) }, 8000,
                       "Ben keeps Ana's signed claim")
-            compare(Catalog.publisherOf(ben.shelf.library.publishersJson, anaCid), "",
+            compare(ben.shelf.library.publisherTable[anaCid], undefined,
                     "no signature checked before a retract needs it")
 
             var signedAnn = null
@@ -194,11 +194,11 @@ Item {
             }
             verify(retractMsg !== null, "signed retract went out on Delivery")
             compare(retractMsg.retracts[0].cid, anaCid)
-            compare(Catalog.verifyRetract(retractMsg.retracts[0]), true)
+            compare(retractMsg.retracts[0].pub, ana.shelf.library.publisher.pub)
 
             tryVerify(function () { return ben.shelf.shownOthers.length === 0 }, 5000,
                       "Ben hides the listing after verified retract")
-            compare(Catalog.publisherOf(ben.shelf.library.publishersJson, anaCid),
+            compare(ben.shelf.library.publisherTable[anaCid],
                     ana.shelf.library.publisher.pub, "the retract settled Ana as the publisher")
             compare(ana.shelf.shownMine.length, 0)
 
@@ -269,6 +269,132 @@ Item {
             // everyone who did not keep it, even when a keeper still lists it.
             wait(2500)
             compare(carol.shelf.shownOthers.length, 0, "a signed Stop sharing hides it from others")
+        }
+
+        // Anybody can sign for any book, and then take it back: that must not
+        // take Ana's book from Ben's shelf. Ana's own take-back does, and when
+        // Ana shares it again it is back.
+        function test_only_the_sharer_can_take_a_book_back() {
+            var ana = install()
+            var ben = install()
+            running(ana)
+            running(ben)
+            var path = file("Documents/mine-alone.txt", "Only Ana can take this back.")
+            share(ana, "Mine Alone", "Ana", path)
+            var work = ana.shelf.library.works[0]
+            tryVerify(function () { return ben.shelf.shownOthers.length === 1 }, 5000)
+            tryVerify(function () { return !!ben.shelf.library.claimsByCid.get(work.cid) }, 8000)
+
+            var stranger = Catalog.ownPublished(
+                Catalog.identityFromSeed("c3RyYW5nZXItc2VlZC1mb3ItdGVzdHMtb25seS0zMmI="), work.cid, 1)
+            function strangerSays(retracts) {
+                var owned = {}
+                owned[work.cid] = true
+                network.send(null, Catalog.TOPIC, Catalog.catalogPointer("", [work], {},
+                    { identity: stranger, ownedCids: owned, retracts: retracts }))
+            }
+            // Heard before Ana's own claim, which is the worst case.
+            ben.shelf.library.claimsByCid = new Map()
+            strangerSays([])
+            ana.shelf.library.reannounceOwn()
+            tryVerify(function () { return (ben.shelf.library.claimsByCid.get(work.cid) || []).length === 2 }, 8000)
+            strangerSays([Catalog.retractEvent(stranger, work.cid, 2, Date.now())])
+            tryVerify(function () { return ben.shelf.library.retractedList.length === 1 }, 8000,
+                      "Ben hears the stranger's take-back")
+            wait(300)
+            compare(ben.shelf.shownOthers.length, 1, "Ana's book stays")
+
+            function stop() {
+                ana.shelf.openStopSharing(ana.shelf.shownMine[0])
+                var dialog = ana.shelf.stopDialog
+                tryVerify(function () { return dialog.visible }, 2000)
+                ana.shelf.library.stopSharing(dialog.work)
+                tryVerify(function () { return dialog.finished }, 8000, "Stop sharing finished")
+            }
+            stop()
+            tryVerify(function () { return ben.shelf.shownOthers.length === 0 }, 8000, "Ana takes it back")
+            share(ana, "Mine Alone", "Ana", path)
+            tryVerify(function () { return ben.shelf.shownOthers.length === 1 }, 8000, "shared again, it is back")
+            compare(ben.shelf.shownOthers[0].cid, work.cid)
+            stop()
+            tryVerify(function () { return ben.shelf.shownOthers.length === 0 }, 8000, "and it can be taken back again")
+        }
+
+        // Carol hears a stranger before Ana, who is offline: Ben, who has the
+        // book, passes on that it is Ana's.
+        function test_others_pass_on_who_shared_a_book() {
+            var ana = install()
+            // Each with a key of their own.
+            var ben = install({ fakeSeedCount: 100 })
+            var carol = install({ fakeSeedCount: 200 })
+            running(ana)
+            running(ben)
+            running(carol)
+            share(ana, "Passed On", "Ana", file("Documents/passed-on.txt", "Ana shared this, then went offline."))
+            var work = ana.shelf.library.works[0]
+            tryVerify(function () { return ben.shelf.shownOthers.length === 1 && carol.shelf.shownOthers.length === 1 }, 8000)
+            tryVerify(function () { return !!ben.shelf.library.claimsByCid.get(work.cid) }, 8000)
+            ben.shelf.open(ben.shelf.shownOthers[0])
+            tryVerify(function () { return ben.shelf.shownMine.length === 1 }, 4000, "Ben keeps the book")
+            ben.shelf.closeReader()
+            ana.shelf.library.deliveryState = "down"
+            wait(2000)
+
+            carol.shelf.library.claimsByCid = new Map()
+            var stranger = Catalog.ownPublished(
+                Catalog.identityFromSeed("c3RyYW5nZXItc2VlZC1mb3ItdGVzdHMtb25seS0zMmI="), work.cid, 1)
+            var owned = {}
+            owned[work.cid] = true
+            network.send(null, Catalog.TOPIC, Catalog.catalogPointer("", [work], {},
+                { identity: stranger, ownedCids: owned,
+                  retracts: [Catalog.retractEvent(stranger, work.cid, 2, Date.now())] }))
+            tryVerify(function () { return carol.shelf.shownOthers.length === 0 }, 8000, "nobody else is known to share it")
+            ben.shelf.library.reannounceOwn()
+            tryVerify(function () { return carol.shelf.shownOthers.length === 1 }, 8000, "Ben's app says it is Ana's")
+        }
+
+        // A list can copy the name and the size of any book. Only two uploads
+        // of one sharer are shown as one book.
+        function test_a_copied_name_and_size_hides_nothing() {
+            var ben = install()
+            running(ben)
+            function list(seed, cids) {
+                var who = Catalog.identityFromSeed(seed)
+                var owned = {}
+                var works = cids.map(function (cid, i) {
+                    who = Catalog.ownPublished(who, cid, 1)
+                    owned[cid] = true
+                    return { id: cid.toLowerCase(), title: "Twice " + cid, author: "A", kind: "book", filename: "twice.pdf",
+                             cid: cid, size: 5000, addedAt: 1000 + i + seed.length }
+                })
+                network.send(null, Catalog.TOPIC, Catalog.catalogPointer("", works, {}, { identity: who, ownedCids: owned, retracts: [] }))
+            }
+            function shown() { return ben.shelf.shownOthers.map(function (w) { return w.cid }).sort().join() }
+            list("c3RyYW5nZXItc2VlZC1mb3ItdGVzdHMtb25seS0zMmI=", ["zDvOldUpload", "zDvNewUpload"])
+            tryVerify(function () { return shown() === "zDvNewUpload" }, 8000, "one sharer, one book: " + shown())
+            list("YW5vdGhlci1zZWVkLWZvci10ZXN0cy1vbmx5LS0zMmI=", ["zDvStranger"])
+            tryVerify(function () { return shown().indexOf("zDvStranger") >= 0 }, 8000)
+            wait(1500)
+            compare(shown(), "zDvNewUpload,zDvStranger", "the stranger's hides nothing")
+        }
+
+        // Same id, other book: each has a file of its own.
+        function test_a_copied_id_does_not_open_another_file() {
+            var ben = install()
+            running(ben)
+            var lib = ben.shelf.library
+            var real = { id: "genuine-1", cid: "zDvGenuine", filename: "g.epub", size: 10 }
+            var copy = Object.assign({}, real, { cid: "zDvCopy" })
+            // Nothing is saved under /tmp, where the home folder of these tests is on Linux.
+            lib.files.coreDataDir = "/home/reader/parallel-shelf"
+            var path = lib.liveDestPath(copy)
+            verify(path, "a file of its own")
+            lib.rememberDest(copy, path)
+            compare(lib.destKnownPath(copy), path)
+            verify(lib.destKnownPath(real) !== path, "not the file of the other")
+            lib.rememberDest(real, lib.liveDestPath(real))
+            verify(lib.destKnownPath(real) !== path)
+            compare(lib.destKnownPath(copy), path)
         }
 
         function test_retroactive_claim_signs_mine_not_keep() {

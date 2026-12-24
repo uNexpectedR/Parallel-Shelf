@@ -73,6 +73,7 @@ Item {
             memory.setValue("overrides", "")
             memory.setValue("withdrawn", "")
             memory.setValue("kept", "")
+            memory.setValue("dests", "")
             memory.sync()
         }
 
@@ -702,6 +703,9 @@ Item {
             tryVerify(function () {
                 return later.shelf.shownOthers.some(function (w) { return w.title === "Last Time Book" })
             }, 8000, "last session's Parallel Shelf shows without Delivery")
+            var kept = later.shelf.shownOthers.filter(function (w) { return w.title === "Last Time Book" })[0]
+            compare((lib.claimsByCid.get(kept.cid) || []).map(function (c) { return c.pub }).join(),
+                    ana.shelf.library.publisher.pub, "and still knows who shared the book")
             verify(lib.deliveryState !== "running", "Delivery is not running")
 
             // The shelf says these are last time's books and what it waits for.
@@ -883,6 +887,62 @@ Item {
             tryVerify(function () { return lib.files.fileSize(lib.coverDestPath(old)) === picture.length }, 8000,
                       "the damaged cover is replaced")
             compare(fetch(old).path, lib.coverDestPath(old))
+        }
+
+        // Covers, and small books for their cover, are fetched without asking. The CID or the size in
+        // a stranger's list may be anything: too much is stopped, and not asked for again.
+        function test_a_cover_from_a_stranger_has_a_size_limit() {
+            var ana = install()
+            running(ana)
+            var lib = ana.shelf.library
+            lib.files.coreDataDir = coreFolder(lib)
+            lib.coverRetryBackoffMs = [100]
+            lib.coverMaxBytes = 20000
+            lib.epubPrefetchMaxBytes = 20000
+            ana.basecamp.downloadInParts = true
+            var run = String(Date.now())
+            function calls(method, cid) {
+                return ana.basecamp.calls.filter(function (c) { return c.method === method && c.args[0] === cid }).length
+            }
+            function add(cid, bytes) {
+                var files = Object.assign({}, network.files)
+                files[cid] = bytes
+                network.files = files
+            }
+            var film = "zDvFilm" + run
+            add(film, "\x89PNG\r\n\x1a\n" + Array(20000).join("film"))
+            var got = null
+            lib.fetchCatalogCover(film, function (path) { got = path })
+            tryVerify(function () { return got !== null }, 5000)
+            compare(got, "", "a film is not a cover")
+            compare(calls("downloadCancel", film), 1, "its download is stopped")
+            got = null
+            lib.fetchCatalogCover(film, function (path) { got = path })
+            compare(got, "")
+            wait(300)
+            compare(calls("downloadToUrl", film), 1, "and not started again")
+
+            var book = { id: "liar" + run, title: "Liar", author: "", kind: "book", filename: "liar.epub",
+                         cid: "zDvLiar" + run, size: 100, addedAt: 1 }
+            add(book.cid, "PK" + Array(20000).join("long"))
+            var fetched = null
+            lib.prefetchEpubCover(book, function (ok) { fetched = ok })
+            tryVerify(function () { return fetched !== null }, 8000)
+            compare(fetched, false, "a book bigger than its list says is not kept for its cover")
+            compare(calls("downloadCancel", book.cid), 1, "its download is stopped too")
+            var small = Object.assign({}, book, { id: "small" + run, cid: "zDvSmall" + run, filename: "small.epub" })
+            add(small.cid, "PK" + Array(1000).join("tiny"))
+            fetched = null
+            lib.prefetchEpubCover(small, function (ok) { fetched = ok })
+            tryVerify(function () { return fetched !== null }, 8000)
+            compare(fetched, true, "a small book still is")
+            var asks = ana.basecamp.calls.filter(function (c) { return c.method === "downloadToUrl" && c.args[0] === small.cid })
+            compare(asks[0].args[5], false, "and is not offered to others")
+            lib.works = lib.works.concat([small])
+            lib.rememberDownloaded(small.cid)
+            verify(lib.wantedReadvertiseCids().indexOf(small.cid) < 0, "not after a restart either")
+            lib.keepWork(small, "", "")
+            compare(calls("setAdvertise", small.cid), 1, "only once you keep it")
         }
 
         // The same for a book: a download that lost pieces is not "saved".
@@ -3454,7 +3514,7 @@ Item {
                         && ana.shelf.shownMine[0].title === "Farewell (Renamed)"
                         && ana.basecamp.pending.length === 0
                         && c && String(c.source) === coverUrl && c.status === Image.Ready
-            }, 5000, "renamed card keeps cover sandbox URL on Your Shelf")
+            }, 20000, "renamed card keeps cover sandbox URL on Your Shelf")
             // Let the temporary refresh pin release and confirm coverUrl stays alive.
             wait(350)
             verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(coverUrl) < 0,

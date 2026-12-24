@@ -19,6 +19,7 @@ var AUTHOR_MAX = 80
 // Books on one shelf (yours and everyone else's together). The shelf merges,
 // reuses and indexes books instead of rebuilding them (0.3.16), so 20,000 is cheap.
 var WORKS_MAX = 20000
+var LIST_WORKS_MAX = 5000    // the newest of one list from others
 var DAY_MS = 86400000
 var CATALOG_BYTES_MAX = 2000000
 var TEXT_BYTES_MAX = 4000000
@@ -27,6 +28,13 @@ var QUEUE_MAX = 20
 var PAGE_CHARS = 5000
 var DELIVERY_WORKS_MAX = 50
 var DELIVERY_BYTES_MAX = 49152
+// A message longer than twice that (or with more take-backs or signed titles than fit in one) did not
+// come from Parallel Shelf.
+var MESSAGE_CHARS_MAX = 100000
+var MESSAGE_ITEMS_MAX = 200
+// Other people's signed claims: passed on in one message, and kept on disk.
+var HEARD_SENT_MAX = 15
+var HEARD_KEPT_MAX = 2000
 var COVER_INLINE_MAX = 16000
 var COVER_PNG_MAX = 12000
 var BOOK_EXT = ["pdf", "epub", "txt", "md"]
@@ -74,19 +82,25 @@ function isNoAnswerError(error) {
 // Already clean text (no control characters, no whitespace other than
 // single inner spaces) is returned as it is, without the per-character
 // rebuild below: cids and titles are cleaned again and again on a big shelf.
-var _notClean = /[\x00-\x1f]|[^\S ]|  |^ | $/
+var _notClean = /[\x00-\x1f\x7f-\x9f\u00ad\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069]|[^\S ]|  |^ | $/
+// Signs nobody sees: they make two different texts look the same, or turn the
+// letters around. (Joiners stay, some languages are written with them.)
+var _unseen = /[\x7f-\x9f\u00ad\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069]/g
+var _joiner = /[\u200c\u200d]/g
 function cleanText(raw, max) {
     if (raw === null || raw === undefined) return ""
     var t = typeof raw === "string" ? raw : String(raw)
     if (t.length <= max && !_notClean.test(t)) return t
-    var s = t.replace(/^\s+|\s+$/g, "").replace(/\s+/g, " ")
+    // trim(), and cut before the rest: /^\s+|\s+$/ looks at a long run of spaces again from every
+    // one of them, which took a minute for a title of 200,000.
+    var s = t.trim().substring(0, max * 8 + 200).replace(_unseen, "").replace(/\s+/g, " ")
     var out = ""
     var i
     for (i = 0; i < s.length && out.length < max; i++) {
         if (s.charCodeAt(i) < 32) continue
         out += s.charAt(i)
     }
-    return out.replace(/^\s+|\s+$/g, "")
+    return out.trim()
 }
 
 function extensionOf(name) {
@@ -105,7 +119,7 @@ function kindOf(filename) {
 // A file dialog hands back a file:// address. Storage wants an absolute path.
 // Qt on a Mac sometimes gives file:///Users/… and sometimes file://user/Downloads/…
 function pathOf(url) {
-    var s = String(url || "").replace(/^\s+|\s+$/g, "")
+    var s = String(url || "").trim()
     if (s.indexOf("file:") === 0) {
         s = s.replace(/^file:\/\//i, "")
         if (s.indexOf("localhost/") === 0) s = s.substring("localhost".length)
@@ -522,14 +536,13 @@ function identityOwns(identity, cid) {
     return !!ident.owned[cid]
 }
 
+// cid: one, or a list of them.
 function ownPublished(identity, cid, seq) {
     var ident = readIdentity(identity)
-    cid = cleanText(cid, 200)
-    if (!ident || !cid) return ident
-    var nextOwned = {}
-    var k
-    for (k in ident.owned) nextOwned[k] = ident.owned[k]
-    nextOwned[cid] = { seq: Math.max(1, Math.floor(Number(seq) || 1)) }
+    var cids = [].concat(cid).map(function (c) { return cleanText(c, 200) }).filter(Boolean)
+    if (!ident || !cids.length) return ident
+    var nextOwned = Object.assign({}, ident.owned)
+    cids.forEach(function (c) { nextOwned[c] = { seq: Math.max(1, Math.floor(Number(seq) || 1)) } })
     return makeIdentity(ident.pub, ident.seed, ident.createdAt, nextOwned, ident.secure, ident.retired)
 }
 
@@ -637,17 +650,13 @@ function retractDocument(event) {
     return escapeAscii(JSON.stringify(ev))
 }
 
-function verifyRetract(event) {
-    var ev = readRetract(event)
-    if (!ev) return false
-    return cryptoVerify(ev.pub, retractSignText(ev.pub, ev.cid, ev.seq, ev.ts), ev.sig)
-}
-
-function readAuthored(raw) {
+// `max`: how many to read. `pub` is there when somebody passes on the claim
+// of another.
+function readAuthored(raw, max) {
     if (!Array.isArray(raw)) return []
     var out = []
     var i
-    for (i = 0; i < raw.length; i++) {
+    for (i = 0; i < raw.length && i < (max || MESSAGE_ITEMS_MAX); i++) {
         var item = raw[i]
         if (!item || typeof item !== "object") continue
         var cid = cleanText(item.cid, 200)
@@ -655,6 +664,7 @@ function readAuthored(raw) {
         var seq = Math.max(1, Math.floor(Number(item.seq) || 1))
         if (!cid || !sig) continue
         var row = { cid: cid, seq: seq, sig: sig }
+        if (item.pub) row.pub = cleanText(item.pub, 88)
         var id = safeId(item.id)
         if (id) {
             row.id = id
@@ -666,16 +676,11 @@ function readAuthored(raw) {
 }
 
 // Unverified "pub authored cid" claims in an announcement, as
-// { cid, pub, text, sig }. CIDs already in `knownRaw` are skipped: the first
-// verified publisher of a CID wins, so re-checking them is wasted work.
-function authoredClaims(ann, knownRaw) {
+// { cid, pub, seq, id, addedAt, text, sig }.
+function authoredClaims(ann) {
     var out = []
     if (!ann || typeof ann !== "object") return out
-    var pub = cleanText(ann.pub, 88)
-    if (!pub) return out
-    var authored = readAuthored(ann.authored)
-    if (!authored.length) return out
-    var known = knownRaw ? readPublishers(knownRaw) : {}
+    var authored = ann.authored || []
     var byCid = {}
     var i
     var listed = ann.works || []
@@ -686,15 +691,27 @@ function authoredClaims(ann, knownRaw) {
     }
     for (i = 0; i < authored.length; i++) {
         var a = authored[i]
-        if (known[a.cid]) continue
-        var work = byCid[a.cid]
-        if (!work && a.id)
-            work = { cid: a.cid, id: a.id, addedAt: a.addedAt }
-        var wcid = cleanText(work && work.cid, 200)
+        // What was signed comes with the claim; the card listed next to it
+        // may have changed since.
+        var work = a.id ? a : byCid[a.cid]
+        var pub = a.pub || cleanText(ann.pub, 88)
         var id = safeId(work && work.id)
-        if (!wcid || !id) continue
-        out.push({ cid: a.cid, pub: pub, sig: a.sig,
-                   text: workSignText(pub, wcid, id, work.addedAt, a.seq) })
+        if (!pub || !id) continue
+        out.push({ cid: a.cid, pub: pub, seq: a.seq, sig: a.sig, id: id, addedAt: stampAddedAt(work.addedAt),
+                   text: workSignText(pub, a.cid, id, work.addedAt, a.seq) })
+    }
+    return out
+}
+
+// The claims heard for these books, newest book first, to keep or to pass on:
+// a sharer who is offline is known all the same. `heard(cid)`: those that count.
+function heardClaims(works, heard, max) {
+    var out = []
+    var i
+    for (i = (works || []).length - 1; i >= 0 && out.length < max; i--) {
+        heard(cleanText(works[i] && works[i].cid, 200)).slice(0, 2).forEach(function (c) {
+            out.push({ cid: c.cid, pub: c.pub, seq: c.seq, sig: c.sig, id: c.id, addedAt: c.addedAt })
+        })
     }
     return out
 }
@@ -731,67 +748,39 @@ function lastKeys(table, keys, max) {
     return next
 }
 
+// cid: one, or a list of them.
 function rememberPublisher(raw, cid, pub) {
-    cid = cleanText(cid, 200)
     pub = cleanText(pub, 88)
     var map = readPublishers(raw)
-    if (!cid || !pub) return JSON.stringify(map)
-    if (map[cid]) return JSON.stringify(map)
-    map[cid] = pub
+    var fresh = [].concat(cid).map(function (c) { return cleanText(c, 200) }).filter(function (c) { return c && !map[c] })
+    if (!fresh.length || !pub) return JSON.stringify(map)
+    fresh.forEach(function (c) { map[c] = pub })
     return JSON.stringify(lastKeys(map, Object.keys(map), PUBLISHERS_MAX))
 }
 
-function publisherOf(raw, cid) {
-    cid = cleanText(cid, 200)
-    if (!cid) return ""
-    var map = readPublishers(raw)
-    return map[cid] || ""
-}
-
+// Take-backs ("Stop sharing"), one per book and key, the newest last. `up`: the
+// book is on the shelf all the same, because somebody else shares it too.
 function readRetracted(raw) {
     var arr = Array.isArray(raw) ? raw : readJson(String(raw || ""))
-    if (!Array.isArray(arr)) return []
-    var out = []
-    var seen = {}
-    var i
-    for (i = 0; i < arr.length; i++) {
-        var ev = readRetract(arr[i])
-        if (!ev || seen[ev.cid]) continue
-        seen[ev.cid] = true
-        out.push(ev)
-    }
-    if (out.length > RETRACTED_MAX)
-        out = out.slice(out.length - RETRACTED_MAX)
-    return out
+    var last = new Map()
+    ;(Array.isArray(arr) ? arr : []).forEach(function (one) {
+        var ev = readRetract(one)
+        if (!ev) return
+        if (one.up) ev.up = true
+        last.delete(ev.cid + " " + ev.pub)
+        last.set(ev.cid + " " + ev.pub, ev)
+    })
+    return Array.from(last.values()).slice(-RETRACTED_MAX)
 }
 
-function addRetracted(raw, event) {
-    var ev = readRetract(event)
-    var list = readRetracted(raw)
-    if (!ev) return JSON.stringify(list)
-    var next = []
-    var i
-    for (i = 0; i < list.length; i++) {
-        if (list[i].cid !== ev.cid) next.push(list[i])
-    }
-    next.push(ev)
-    if (next.length > RETRACTED_MAX)
-        next = next.slice(next.length - RETRACTED_MAX)
-    return JSON.stringify(next)
+function addRetracted(raw, events) {
+    return JSON.stringify(readRetracted(readRetracted(raw).concat(events)))
 }
 
 function retractedCidSet(raw) {
-    var list = readRetracted(raw)
     var set = {}
-    var i
-    for (i = 0; i < list.length; i++) set[list[i].cid] = true
+    readRetracted(raw).forEach(function (ev) { if (!ev.up) set[ev.cid] = true })
     return set
-}
-
-function isRetractedCid(raw, cid) {
-    cid = cleanText(cid, 200)
-    if (!cid) return false
-    return !!retractedCidSet(raw)[cid]
 }
 
 function filterRetracted(works, raw, keepCids) {
@@ -811,13 +800,67 @@ function filterRetracted(works, raw, keepCids) {
     return out
 }
 
-function acceptRetract(event, publishersRaw) {
-    var ev = readRetract(event)
-    if (!ev || !verifyRetract(ev)) return { ok: false, pending: false, event: ev }
-    var pub = publisherOf(publishersRaw, ev.cid)
-    if (!pub) return { ok: false, pending: true, event: ev }
-    if (pub !== ev.pub) return { ok: false, pending: false, event: ev }
-    return { ok: true, pending: false, event: ev }
+// The number of the take-back `pub` signed for `cid`; 0 without one. A share
+// counts when its number is higher.
+function takenBackAt(taken, cid, pub) {
+    var i
+    for (i = 0; i < taken.length; i++)
+        if (taken[i].cid === cid && taken[i].pub === pub) return taken[i].seq
+    return 0
+}
+
+// What a take-back does. It withdraws only what its own key shared: anybody
+// can sign for any book, so the book goes only when nobody else who signed for
+// it is left. `claims`: what was heard for this book; `knownPub`: whose it is
+// known to be; `good(signed)`: is that signature real (undefined: ask later).
+// "goes", "stays" (`other` shares it too), "old", "bad", "later", or "wait":
+// nothing heard yet says this key shared it.
+function settleRetract(ev, claims, taken, knownPub, good) {
+    function live(c) { return takenBackAt(taken, ev.cid, c.pub) < c.seq }
+    if (takenBackAt(taken, ev.cid, ev.pub) >= ev.seq) return { does: "old" }
+    var its = claims.filter(function (c) { return c.pub === ev.pub })
+    if (!its.length && knownPub !== ev.pub) return { does: "wait" }
+    var shared = knownPub === ev.pub
+    var other = knownPub && !shared && !takenBackAt(taken, ev.cid, knownPub) ? knownPub : ""
+    var i
+    for (i = 0; i < its.length; i++) {
+        // An older one needs no check: the take-back itself is signed by the same key.
+        if (its[i].seq < ev.seq) { shared = true; continue }
+        if (good(its[i]) === undefined) return { does: "later" }
+        if (good(its[i])) return { does: "old" }     // shared again since
+    }
+    if (!shared) return { does: "wait" }
+    for (i = 0; i < claims.length && !other; i++) {
+        if (claims[i].pub === ev.pub || !live(claims[i])) continue
+        if (good(claims[i]) === undefined) return { does: "later" }
+        if (good(claims[i])) other = claims[i].pub
+    }
+    var signed = good({ pub: ev.pub, text: retractSignText(ev.pub, ev.cid, ev.seq, ev.ts), sig: ev.sig })
+    if (signed === undefined) return { does: "later" }
+    return { does: !signed ? "bad" : other ? "stays" : "goes", other: other }
+}
+
+// The key that brings a book back that was taken off the shelf: its own again,
+// with a higher number, or another. "" for none, undefined: ask later.
+function sharedAgainBy(cid, claims, taken, good) {
+    var i
+    for (i = 0; i < claims.length; i++) {
+        if (takenBackAt(taken, cid, claims[i].pub) >= claims[i].seq) continue
+        if (good(claims[i]) === undefined) return undefined
+        if (good(claims[i])) return claims[i].pub
+    }
+    return ""
+}
+
+// `cid` is shared by `pub`: its take-back is over, and others do not count.
+function bringBack(raw, cid, pub) {
+    var next = []
+    readRetracted(raw).forEach(function (ev) {
+        if (ev.cid === cid && ev.pub === pub) return
+        if (ev.cid === cid) ev.up = true
+        next.push(ev)
+    })
+    return JSON.stringify(next)
 }
 
 function signStateDocument(publishers, retracted, pending, signed) {
@@ -859,11 +902,11 @@ function cidOnShelf(works, cid) {
 }
 
 function titleKey(title) {
-    return cleanText(title, TITLE_MAX).toLowerCase()
+    return cleanText(title, TITLE_MAX).toLowerCase().replace(_joiner, "")
 }
 
 function authorKey(author) {
-    var key = cleanText(author, AUTHOR_MAX).toLowerCase()
+    var key = cleanText(author, AUTHOR_MAX).toLowerCase().replace(_joiner, "")
     if (!key || key === "unknown author")
         return ""
     return key
@@ -1322,7 +1365,7 @@ function saveName(work) {
             .replace(/[\/\\:*?"<>|]/g, " ")
             .replace(/^\.+/, "")
             .replace(/\s+/g, " ")
-            .replace(/^\s+|\s+$/g, "")
+            .trim()
         if (stem && stem !== "." && stem !== "..")
             return stem + "." + ext
     }
@@ -1367,6 +1410,17 @@ function sameCleanWork(item, work) {
     return n === 0
 }
 
+// An id for a book whose own id another book has: with the end of its CID, and
+// a number when somebody took that one too. After 20 of those any will do:
+// a list can hold thousands of books that all claim the same one.
+function freeId(id, cid, taken) {
+    var base = id.substring(0, 34) + "-" + cidTag(cid)
+    for (var n = 1; taken(id); n++)
+        id = safeId(n === 1 ? base : base.substring(0, 37) + "-"
+            + (n < 20 ? n : Math.random().toString(36).substring(2, 12)))
+    return id
+}
+
 function takeWork(map, order, work, keepSource, shared) {
     if (!work || typeof work !== "object") return
     var title = cleanText(work.title, TITLE_MAX)
@@ -1380,9 +1434,7 @@ function takeWork(map, order, work, keepSource, shared) {
     // different work: give it its own id instead of folding it into (or,
     // when it arrives first, pushing out) the one that holds the id.
     var existing = map["cid:" + cid]
-    if (!existing && map[id] && map[id].cid !== cid)
-        id = safeId(id.substring(0, 34) + "-" + cidTag(cid))
-    if (!existing && map[id]) existing = map[id]
+    if (!existing) id = freeId(id, cid, function (k) { return !!map[k] })
     if (existing) {
         // Before the first change to an object reused from an input list,
         // swap in a copy of it.
@@ -1471,15 +1523,6 @@ function shelfIndex(list) {
     return { list: list, byCid: byCid, byId: byId }
 }
 
-// The shelf book a catalog entry would merge into (merge's rules), or null.
-function indexedBook(index, cid, id) {
-    var existing = index.byCid.get(cid) || null
-    if (!existing && index.byId.has(id) && index.byId.get(id).cid !== cid)
-        id = safeId(id.substring(0, 34) + "-" + cidTag(cid))
-    if (!existing && index.byId.has(id)) existing = index.byId.get(id)
-    return existing
-}
-
 // What merging `w` into `existing` would change (merge with keepSource
 // false): an older add time, a cover CID or cover picture it lacks.
 function catalogUpdate(existing, w, now, deliveredAt) {
@@ -1514,7 +1557,7 @@ function catalogChangesNothing(index, listed, deliveredAt) {
         var cid = cleanText(w.cid, 200)
         var id = safeId(w.id)
         if (!title || !cid || !kindOf(filename) || !id) continue   // merge drops it too
-        var existing = indexedBook(index, cid, id)
+        var existing = index.byCid.get(cid)
         if (!existing || catalogUpdate(existing, w, now, deliveredAt)) return false
     }
     return true
@@ -1524,13 +1567,14 @@ function catalogChangesNothing(index, listed, deliveredAt) {
 // objects: a book the catalog does not change is the same object, one it
 // changes is a copy, new books are appended; then the add-time order.
 // `index` is shelfIndex(shelf) and is kept up to date. Returns
-// { list, changed, added } (added: the new books).
-function mergeCatalogOnto(shelf, listed, index) {
+// { list, changed, added } (added: the new books). When the shelf is full, books
+// picked at random make room, so nobody can fill it up for good; never one
+// that `stays(work)`.
+function mergeCatalogOnto(shelf, listed, index, stays) {
     var now = Date.now()
     var replaced = new Map()    // shelf object -> its updated copy
     var copyOf = new Map()      // updated copy -> shelf object
     var added = []
-    var count = (shelf || []).length
     var i
     for (i = 0; i < (listed || []).length; i++) {
         var w = listed[i]
@@ -1541,7 +1585,7 @@ function mergeCatalogOnto(shelf, listed, index) {
         var kind = kindOf(filename)
         var id = safeId(w.id)
         if (!title || !cid || !kind || !id) continue
-        var existing = indexedBook(index, cid, id)
+        var existing = index.byCid.get(cid)
         if (existing) {
             var up = catalogUpdate(existing, w, now)
             if (!up) continue
@@ -1554,9 +1598,7 @@ function mergeCatalogOnto(shelf, listed, index) {
             if (safeId(copy.id)) index.byId.set(safeId(copy.id), copy)
             continue
         }
-        if (count + added.length >= WORKS_MAX) continue
-        if (index.byId.has(id) && index.byId.get(id).cid !== cid)
-            id = safeId(id.substring(0, 34) + "-" + cidTag(cid))
+        id = freeId(id, cid, function (k) { return index.byId.has(k) })
         var made = {}
         takeWork(made, [], { id: id, title: title, author: w.author, filename: filename, cid: cid,
                              size: w.size, addedAt: w.addedAt, chain: w.chain, name: w.name,
@@ -1574,7 +1616,23 @@ function mergeCatalogOnto(shelf, listed, index) {
         var s = shelf[i]
         next.push(replaced.has(s) ? replaced.get(s) : s)
     }
-    next = byAddTime(next.concat(added))
+    next = next.concat(added)
+    if (next.length > WORKS_MAX) {
+        var loose = next.filter(function (w) { return !(stays && stays(w)) })
+        var gone = new Set()
+        while (loose.length && next.length - gone.size > WORKS_MAX) {
+            var at = Math.floor(Math.random() * loose.length)
+            var w0 = loose[at]
+            loose[at] = loose[loose.length - 1]
+            loose.pop()
+            gone.add(w0)
+            index.byCid.delete(cleanText(w0.cid, 200))
+            index.byId.delete(safeId(w0.id))
+        }
+        next = next.filter(function (x) { return !gone.has(x) })
+        added = added.filter(function (x) { return !gone.has(x) })
+    }
+    next = byAddTime(next)
     index.list = next
     return { list: next, changed: true, added: added }
 }
@@ -1660,37 +1718,39 @@ function uniqueCid(list) {
 // is folded under it. A kept card does not fold stranger titles. A
 // stranger's card never hides another card, whatever addedAt it claims.
 // Same file uploaded twice has two CIDs. Same name and same byte size is
-// the same book: keep the copy this install holds, else the newest upload
-// (an old upload nobody seeds any more is the usual leftover).
+// the same book: keep the copy this install holds, else the newest upload of
+// one sharer (an old upload nobody seeds any more is the usual leftover).
 function fileKey(w) {
     var name = cleanText(w && w.filename, 300).toLowerCase()
     var size = Math.floor(Number(w && w.size) || 0)
     return name && size > 0 ? name + "|" + size : ""
 }
 
-function dropSameFile(list, isHeld) {
+// Name and size are only what a list says, so two strangers' books are the
+// same only when `sharerOf(work)`, their proven sharer, is.
+function dropSameFile(list, isHeld, sharerOf) {
     var held = typeof isHeld === "function" ? isHeld : isHeldCard
-    var best = {}
-    var i
-    for (i = 0; i < (list || []).length; i++) {
-        var w = list[i]
+    var here = new Set()
+    var times = new Map()
+    var best = new Map()
+    var works = list || []
+    works.forEach(function (w) {
         var key = fileKey(w)
-        if (!key) continue
-        var cur = best[key]
-        if (!cur) { best[key] = w; continue }
-        var wh = held(w)
-        var ch = held(cur)
-        if (wh !== ch) { if (wh) best[key] = w; continue }
-        if (stampAddedAt(w.addedAt) > stampAddedAt(cur.addedAt)) best[key] = w
+        if (!key) return
+        times.set(key, (times.get(key) || 0) + 1)
+        if (held(w)) here.add(key)
+    })
+    function newestOf(w) {
+        var key = fileKey(w)
+        if (!key || times.get(key) < 2) return w
+        var group = here.has(key) ? (held(w) ? key : "") : key + "|" + ((sharerOf && sharerOf(w)) || w.cid)
+        if (!group) return null
+        var cur = best.get(group)
+        if (!cur || stampAddedAt(w.addedAt) > stampAddedAt(cur.addedAt)) best.set(group, w)
+        return best.get(group)
     }
-    var out = []
-    for (i = 0; i < (list || []).length; i++) {
-        var x = list[i]
-        var k = fileKey(x)
-        if (k && best[k] !== x) continue
-        out.push(x)
-    }
-    return out
+    works.forEach(newestOf)
+    return works.filter(function (w) { return newestOf(w) === w })
 }
 
 function uniqueCards(list, isHeld) {
@@ -1971,8 +2031,9 @@ function matches(work, query) {
 }
 
 // The list everyone gets. It never carries dest, source, holdPath or mine.
-function catalogDocument(works) {
-    return bookListText(works, false)
+// `heard`: who shared these books, for the copy of the list kept here.
+function catalogDocument(works, heard) {
+    return bookListText(works, false, heard)
 }
 
 // The list saved here: with mine, and the file name as it is.
@@ -1982,7 +2043,7 @@ function shelfDocument(works) {
 
 // Plain ASCII, so one character is one byte and it can be cut into upload
 // pieces anywhere.
-function bookListText(works, own) {
+function bookListText(works, own, heard) {
     var list = []
     var i
     for (i = 0; i < (works || []).length; i++) {
@@ -2007,7 +2068,9 @@ function bookListText(works, own) {
         if (own && w.mine) item.mine = true
         list.push(item)
     }
-    var text = JSON.stringify({ kind: "parallel-shelf", version: 1, works: list })
+    var doc = { kind: "parallel-shelf", version: 1, works: list }
+    if (heard) doc.heard = heard
+    var text = JSON.stringify(doc)
     return text.replace(/[\u007f-\uffff]/g, function (ch) {
         return "\\u" + ("0000" + ch.charCodeAt(0).toString(16)).slice(-4)
     })
@@ -2294,7 +2357,6 @@ function attachSignatures(obj, identity, ownedExtra, retracts, claimWorks, place
             seen[claimCid] = true
         }
     }
-    obj.pub = ident.pub
     if (authored.length) obj.authored = authored
     var events = []
     var list = retracts || []
@@ -2303,6 +2365,11 @@ function attachSignatures(obj, identity, ownedExtra, retracts, claimWorks, place
         if (ev) events.push(ev)
     }
     if (events.length) obj.retracts = events
+    // Your key goes out with what you share yourself. On a list of other
+    // people's books it would only tell which lists come from you.
+    delete obj.pub
+    if (!authored.length && !events.length) return obj
+    obj.pub = ident.pub
     if (placeholderSig) {
         obj.sig = ANNOUNCE_SIG_PLACEHOLDER
         return obj
@@ -2312,24 +2379,29 @@ function attachSignatures(obj, identity, ownedExtra, retracts, claimWorks, place
     return obj
 }
 
+// The oldest book of others, or the oldest of your own when there is none.
+function dropOldest(works, owned) {
+    var i = works.findIndex(function (w) { return !(owned && owned[w.cid]) })
+    works.splice(Math.max(0, i), 1)
+}
+
 function signedPointerText(obj, identity, ownedExtra, retracts, maxBytes, claimWorks) {
-    obj = attachSignatures(obj, identity, ownedExtra, retracts, claimWorks, true)
+    var extra = claimWorks || []
+    obj = attachSignatures(obj, identity, ownedExtra, retracts, extra, true)
     var text = escapeAscii(JSON.stringify(obj))
     var cap = maxBytes || DELIVERY_BYTES_MAX
     while (text.length > cap) {
-        if (obj.retracts && obj.retracts.length) {
-            obj.retracts.pop()
-            if (!obj.retracts.length) delete obj.retracts
-        } else if (obj.authored && obj.authored.length) {
-            obj.authored.pop()
-            if (!obj.authored.length) delete obj.authored
-        } else if (obj.works && obj.works.length) {
-            obj.works.pop()
-        } else {
-            break
-        }
+        // A book takes its claim with it. (Claims were dropped on their own
+        // once, and came right back: with long titles that never ended.)
+        var left = obj.retracts || []
+        if (left.length) left = left.slice(0, -1)
+        else if (extra.length) extra = extra.slice(0, -1)
+        else if (obj.works && obj.works.length) dropOldest(obj.works, ownedExtra)
+        else break
+        delete obj.retracts
+        delete obj.authored
         delete obj.sig
-        obj = attachSignatures(obj, identity, ownedExtra, obj.retracts, claimWorks, true)
+        obj = attachSignatures(obj, identity, ownedExtra, left, extra, true)
         text = escapeAscii(JSON.stringify(obj))
     }
     if (obj && obj.sig === ANNOUNCE_SIG_PLACEHOLDER) {
@@ -2399,14 +2471,24 @@ function catalogPointer(cid, works, priority, signOpts) {
         var signed = signedPointerText(pointer, signOpts.identity, signOpts.ownedCids, signOpts.retracts,
             DELIVERY_BYTES_MAX, signOpts.claimWorks)
         var obj = readJson(signed)
-        if (obj)
-            packInlineCovers(obj, byCid, DELIVERY_BYTES_MAX, coverTurn)
-        else
+        if (!obj)
             return signed
+        packHeardClaims(obj, signOpts.heard, DELIVERY_BYTES_MAX, coverTurn)
+        packInlineCovers(obj, byCid, DELIVERY_BYTES_MAX, coverTurn)
         return escapeAscii(JSON.stringify(obj))
     }
     packInlineCovers(pointer, byCid, DELIVERY_BYTES_MAX, coverTurn)
     return escapeAscii(JSON.stringify(pointer))
+}
+
+// Each claim carries its own signature, so these go in after ours. A few per
+// message; `turn` moves on, so every one gets its turn.
+function packHeardClaims(pointer, heard, cap, turn) {
+    var all = heard ? heardClaims(pointer.works, heard, 2 * DELIVERY_WORKS_MAX) : []
+    var start = all.length ? (turn * HEARD_SENT_MAX) % all.length : 0
+    pointer.heard = all.slice(start).concat(all.slice(0, start)).slice(0, HEARD_SENT_MAX)
+    if (!pointer.heard.length || escapeAscii(JSON.stringify(pointer)).length > cap)
+        delete pointer.heard
 }
 
 // Inline JPEG/PNG is not part of announceSignText (pub+cid+cids). Pack it
@@ -2469,6 +2551,7 @@ function readJson(text) {
 // from plain JSON or base64. Returns { cid, works, retracts } or null.
 // 0.3.7 shelf-retract events are a separate kind so 0.3.6 ignores them.
 function readAnnouncement(body) {
+    if (body && body.length > MESSAGE_CHARS_MAX) return null
     var obj = readJson(body) || readJson(b64decode(body))
     if (!obj) return null
     if (obj.kind === RETRACT_KIND) {
@@ -2486,11 +2569,10 @@ function readAnnouncement(body) {
     }
     var retracts = []
     if (Array.isArray(obj.retracts)) {
-        var i
-        for (i = 0; i < obj.retracts.length; i++) {
-            var ev = readRetract(obj.retracts[i])
+        obj.retracts.slice(-MESSAGE_ITEMS_MAX).forEach(function (one) {
+            var ev = readRetract(one)
             if (ev) retracts.push(ev)
-        }
+        })
     }
     if (!cid && !listed.length && !retracts.length) return null
     return {
@@ -2501,13 +2583,14 @@ function readAnnouncement(body) {
         retracts: retracts,
         pub: cleanText(obj.pub, 88),
         sig: cleanText(obj.sig, 128),
-        authored: readAuthored(obj.authored)
+        authored: readAuthored(obj.authored).concat(
+            readAuthored(obj.heard).filter(function (c) { return c.pub && c.id }))
     }
 }
 
 // The works in a catalog document, cleaned, or null if it is not one.
 function readCatalog(text, keepSource) {
-    var obj = readJson(text)
+    var obj = typeof text === "string" ? readJson(text) : text
     if (!obj || obj.kind !== "parallel-shelf" || !obj.works || obj.works.length === undefined) return null
     return merge(obj.works, null, !!keepSource)
 }
@@ -2577,7 +2660,7 @@ function unwrapJson(raw) {
     for (i = 0; i < 3; i++) {
         if (v === null || v === undefined) return null
         if (typeof v !== "string") break
-        var s = v.replace(/^\s+|\s+$/g, "")
+        var s = v.trim()
         if (!s) return null
         try { v = JSON.parse(s) } catch (e) { return v }
     }
@@ -2624,7 +2707,7 @@ function listedCids(raw) {
             cid = m.cid || m.manifestCid || m.id || ""
             size = m.datasetSize || m.size || 0
         }
-        if (cid) out.push({ cid: String(cid), size: size })
+        if (cid) out.push({ cid: String(cid), size: size, name: String(m.filename || "") })
     }
     return out
 }
@@ -2900,7 +2983,7 @@ function comparePickerFiles(a, b) {
 }
 
 function pickerSearchTerm(query) {
-    return String(query === null || query === undefined ? "" : query).replace(/^\s+|\s+$/g, "")
+    return String(query === null || query === undefined ? "" : query).trim()
 }
 
 function pickerEmptyText(query, waiting) {
@@ -3520,7 +3603,7 @@ function lezChunkHashFromCid(cid) {
 
 // Encodes a 64-hex lez-chunk manifest tx hash into its canonical CIDv1 ("z...").
 function cidFromLezChunkHash(hex) {
-    var h = String(hex === null || hex === undefined ? "" : hex).replace(/^\s+|\s+$/g, "").toLowerCase()
+    var h = String(hex === null || hex === undefined ? "" : hex).trim().toLowerCase()
     if (!SHA256_RE.test(h)) return ""
     var bytes = LEZ_CHUNK_CID_PREFIX.slice()
     var i
@@ -3549,7 +3632,7 @@ function isValidLnsName(raw) {
 
 function normalizeLnsName(raw) {
     if (typeof raw !== "string") return ""
-    var s = raw.replace(/^\s+|\s+$/g, "").toLowerCase()
+    var s = raw.trim().toLowerCase()
     if (s.indexOf("lns://") === 0) s = s.substring(6)
     if (s.length > 4 && s.substring(s.length - 4) === ".lns")
         s = s.substring(0, s.length - 4)
@@ -3558,7 +3641,7 @@ function normalizeLnsName(raw) {
 
 function looksLikeStorageCid(raw) {
     if (typeof raw !== "string") return false
-    var s = raw.replace(/^\s+|\s+$/g, "")
+    var s = raw.trim()
     if (!s || lezChunkHashFromCid(s)) return false
     if (/^zDv[A-Za-z0-9]{2,197}$/.test(s)) return true
     if (/^z[1-9A-HJ-NP-Za-km-z]{30,199}$/.test(s)) return true
@@ -3568,7 +3651,7 @@ function looksLikeStorageCid(raw) {
 }
 
 function classifyAddInput(raw) {
-    var s = String(raw === null || raw === undefined ? "" : raw).replace(/^\s+|\s+$/g, "")
+    var s = String(raw === null || raw === undefined ? "" : raw).trim()
     if (!s) return { kind: "empty", value: "" }
     if (lezChunkHashFromCid(s)) return { kind: "lez", cid: s }
     if (looksLikeStorageCid(s)) return { kind: "storage", cid: s }
@@ -3579,7 +3662,7 @@ function classifyAddInput(raw) {
 
 function isSha256Hex(raw) {
     if (typeof raw !== "string") return false
-    return SHA256_RE.test(raw.replace(/^\s+|\s+$/g, "").toLowerCase())
+    return SHA256_RE.test(raw.trim().toLowerCase())
 }
 
 function isModuleMissingError(error) {
@@ -3599,7 +3682,7 @@ function isModuleMissingError(error) {
 }
 
 function extensionForContentType(contentType) {
-    var ct = String(contentType || "").toLowerCase().split(";")[0].replace(/^\s+|\s+$/g, "")
+    var ct = String(contentType || "").toLowerCase().split(";")[0].trim()
     if (ct === "application/pdf") return "pdf"
     if (ct === "application/epub+zip") return "epub"
     if (ct === "text/plain") return "txt"
@@ -3610,7 +3693,7 @@ function extensionForContentType(contentType) {
 function resolveFetchedFilename(filename, contentType, fallbackStem) {
     var base = fileNameOf(cleanText(filename, 180))
     if (base && base !== "." && base !== "..") {
-        base = base.replace(/[\/\\:*?"<>|]/g, "_").replace(/^\.+/, "").replace(/^\s+|\s+$/g, "")
+        base = base.replace(/[\/\\:*?"<>|]/g, "_").replace(/^\.+/, "").trim()
     } else {
         base = ""
     }
@@ -3625,7 +3708,7 @@ function resolveFetchedFilename(filename, contentType, fallbackStem) {
     }
     if (!stem) {
         var fb = cleanText(fallbackStem, 80).replace(/[\/\\:*?"<>|]/g, "_")
-            .replace(/^\.+/, "").replace(/^\s+|\s+$/g, "")
+            .replace(/^\.+/, "").trim()
         stem = fb || "book"
     }
     return stem + "." + mimeExt
@@ -3703,7 +3786,7 @@ function readLezFile(result) {
         return { ok: false, error: "Could not fetch from LEZ." }
     if (val.error && !val.path)
         return { ok: false, error: String(val.error) }
-    var sha = String(val.sha256 || "").replace(/^\s+|\s+$/g, "").toLowerCase()
+    var sha = String(val.sha256 || "").trim().toLowerCase()
     var path = typeof val.path === "string" ? val.path : ""
     var size = Number(val.size)
     if (!path || path.charAt(0) !== "/" || path.indexOf("/../") >= 0 || !isSha256Hex(sha) || !(size > 0))
@@ -3713,9 +3796,9 @@ function readLezFile(result) {
         path: path,
         size: size,
         sha256: sha,
-        contentType: String(val.contentType || val.content_type || "").replace(/^\s+|\s+$/g, ""),
-        filename: String(val.filename || "").replace(/^\s+|\s+$/g, ""),
-        source: String(val.source || "LEZ").replace(/^\s+|\s+$/g, "")
+        contentType: String(val.contentType || val.content_type || "").trim(),
+        filename: String(val.filename || "").trim(),
+        source: String(val.source || "LEZ").trim()
     }
 }
 
@@ -3866,14 +3949,14 @@ function isLargeFreeBook(bytes) {
 
 function normalizeDoiInput(raw) {
     if (typeof raw !== "string") return ""
-    var s = raw.replace(/^\s+|\s+$/g, "")
+    var s = raw.trim()
     var low = s.toLowerCase()
     if (low.indexOf("https://doi.org/") === 0) s = s.substring(16)
     else if (low.indexOf("http://doi.org/") === 0) s = s.substring(15)
     else if (low.indexOf("https://dx.doi.org/") === 0) s = s.substring(19)
     else if (low.indexOf("http://dx.doi.org/") === 0) s = s.substring(18)
     else if (low.indexOf("doi:") === 0) s = s.substring(4)
-    s = s.replace(/^\s+|\s+$/g, "").toLowerCase()
+    s = s.trim().toLowerCase()
     if (!s || s.length > 300) return ""
     if (!/^10\.\d{4,9}\/\S+$/.test(s)) return ""
     return s
@@ -3977,13 +4060,13 @@ function readOpenAccessDoi(result) {
     var rawUrls = Array.isArray(val.pdfUrls) ? val.pdfUrls : []
     var i
     for (i = 0; i < rawUrls.length; i++) {
-        var u = String(rawUrls[i] || "").replace(/^\s+|\s+$/g, "")
+        var u = String(rawUrls[i] || "").trim()
         if (u.indexOf("https://") === 0 && !seen[u]) {
             seen[u] = true
             urls.push(u)
         }
     }
-    var landing = String(val.landingUrl || "").replace(/^\s+|\s+$/g, "")
+    var landing = String(val.landingUrl || "").trim()
     if (landing.indexOf("https://") !== 0) landing = ""
     var yearNum = Number(val.year)
     return {
@@ -4007,7 +4090,7 @@ function readFreeBookFile(result, defaultSource) {
         var err = result && result.error ? String(result.error) : ""
         var errVal = result ? unwrapJson(result.value) : null
         var errLanding = (errVal && typeof errVal === "object" && typeof errVal.landingUrl === "string")
-            ? errVal.landingUrl.replace(/^\s+|\s+$/g, "") : ""
+            ? errVal.landingUrl.trim() : ""
         if (errLanding.indexOf("https://") !== 0) errLanding = ""
         if (isNoAnswerError(err)) {
             return { ok: false, error: "The download timed out. Try again.", landingUrl: errLanding }
@@ -4021,7 +4104,7 @@ function readFreeBookFile(result, defaultSource) {
     if (val.error && !val.path) {
         return { ok: false, error: String(val.error), landingUrl: "" }
     }
-    var sha = String(val.sha256 || "").replace(/^\s+|\s+$/g, "").toLowerCase()
+    var sha = String(val.sha256 || "").trim().toLowerCase()
     var path = typeof val.path === "string" ? val.path : ""
     var size = Number(val.size !== undefined ? val.size : val.bytes)
     if (!path || path.charAt(0) !== "/" || path.indexOf("/../") >= 0
@@ -4038,7 +4121,7 @@ function readFreeBookFile(result, defaultSource) {
         contentType: ct,
         filename: fname,
         format: freeBookFormatOf(val.format, fname || path, ct),
-        source: String(val.source || fallbackSource).replace(/^\s+|\s+$/g, ""),
+        source: String(val.source || fallbackSource).trim(),
         error: "",
         landingUrl: ""
     }

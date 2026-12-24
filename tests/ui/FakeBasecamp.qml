@@ -71,6 +71,7 @@ Item {
     property var sourceMap: ({})                    // core cid → Choose-file path
     property bool readPieceFails: false             // disk readPiece fails; Open must not hang
     property bool stageShareFails: false            // Mac: core cannot copy ~/Downloads
+    property var stagedAgain: ({})                  // paths stageAs gave
     property var discardCalls: []                   // paths passed to parallel_shelf_core.discardStaged
     property bool hangRenderPage: false             // Mac 0.41.0: renderPage never returns
     property bool holdRenderPage: false             // hold renderPage until flushRenderPage()
@@ -453,7 +454,7 @@ Item {
     // the same QFile helper the core module ships (tests/TestFileBytes). The
     // view never imports that plugin; it only calls callModuleAsync.
     function shelfCore(method, args) {
-        if (method === "snapshot") return ok('{"version":"0.3.17"}')
+        if (method === "snapshot") return ok('{"version":"0.3.18"}')
         // The real core reads QRandomGenerator::system(). Tests need distinct,
         // well-formed seeds, not secret ones: 32 bytes counted up per call.
         if (method === "newSeed") {
@@ -637,9 +638,17 @@ Item {
                 return failed("Could not copy the file.")
             return ok(staged)
         }
+        if (method === "stageAs") {
+            if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
+            var again = TestFileBytes.stageAs(args[0], args[1])
+            if (!again) return failed("Could not prepare the file.")
+            fake.stagedAgain[again] = true
+            return ok(again)
+        }
         if (method === "discardStaged") {
             if (wrong(method, args, ["string"])) return failed("bad arguments")
             fake.discardCalls = fake.discardCalls.concat([args[0]])
+            if (fake.stagedAgain[args[0]]) return ok(TestFileBytes.discardStaged(args[0]))
             return ok(true)
         }
         if (method === "stageDest") {
@@ -1209,7 +1218,7 @@ Item {
         var list = []
         var cid
         for (cid in network.files) {
-            list.push({ cid: cid, datasetSize: network.files[cid].length })
+            list.push({ cid: cid, datasetSize: network.files[cid].length, filename: network.names[cid] || "" })
         }
         return list
     }
@@ -1233,7 +1242,7 @@ Item {
             fake.firstFileChunk = bytes.substring(0, 5)
 
         var session = "session-" + (++sessions)
-        var cid = network.put(bytes)
+        var cid = network.put(bytes, path.substring(path.lastIndexOf("/") + 1))
         if (args[2]) advertised[cid] = true
         if (fake.uploadEvents) {
             var half = Math.floor(bytes.length / 2)

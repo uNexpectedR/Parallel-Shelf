@@ -38,9 +38,15 @@ const night = { id: "b2", title: "Night", author: "Cal", filename: "night.mp3", 
 const tide = { id: "c3", title: "Tide", author: "Bo", filename: "tide.txt", cid: "zDvTide", size: 20, addedAt: 3 }
 
 // Who signed which book in a message, by the app's own signature check.
-function verifiedPublishers(cat, ann, known) {
+const isReal = (signed) => c.cryptoVerify(signed.pub, signed.text, signed.sig)
+const retractIsReal = (ev) => isReal({ pub: ev.pub, sig: ev.sig,
+  text: c.retractSignText(ev.pub, ev.cid, ev.seq, ev.ts) })
+// What a take-back does when `pub` is known to have shared the book.
+const retractDoes = (ev, pub) => c.settleRetract(ev, [], [], pub, isReal).does
+
+function verifiedPublishers(cat, ann) {
   const map = {}
-  for (const claim of cat.authoredClaims(ann, known)) {
+  for (const claim of cat.authoredClaims(ann)) {
     if (!map[claim.cid] && cat.cryptoVerify(claim.pub, claim.text, claim.sig)) map[claim.cid] = claim.pub
   }
   return map
@@ -51,6 +57,11 @@ test("text is trimmed, flattened to one line and capped", () => {
   assert.equal(c.cleanText("abcdef", 3), "abc")
   assert.equal(c.cleanText(null, 10), "")
   assert.equal(c.cleanText("a\u0000b", 10), "ab")
+  // Nothing hidden: no letters turned around, no two titles that only look the same.
+  assert.equal(c.cleanText("Wal\u200bden \u202efdp.exe\u202c", 80), "Walden fdp.exe")
+  assert.equal(c.cleanText("\ufeffWalden\u2069", 80), "Walden")
+  assert.equal(c.titleKey("Wal\u200cden"), "walden")
+  assert.equal(c.cleanText("می\u200cخواهم", 80), "می\u200cخواهم")
 })
 
 test("the file extension decides a supported book, and rejects audio", () => {
@@ -175,6 +186,51 @@ test("a stranger reusing a listed id cannot push the real book out, even arrivin
   assert.notEqual(c.destFileName(realOn), c.destFileName(evilOn))
   // Dest names stay 0.3.8–0.3.9 <id>.<ext>, not <id>-<cid tag>.
   assert.equal(c.destFileName(real), "bk-walden.epub")
+})
+
+test("no choice of ids keeps a real book off the shelf", () => {
+  const real = { id: "bk-walden", title: "Walden", author: "Thoreau", filename: "walden.epub", cid: "zDvRealWalden", addedAt: 1 }
+  const tagged = c.freeId(real.id, real.cid, (k) => k === real.id)
+  const fakes = [real.id, tagged].map((id, i) => ({ ...real, id, cid: "zDvEvil" + i, title: "Junk " + i, addedAt: 5 + i }))
+  const cids = (list) => list.map((w) => w.cid).sort()
+  const all = cids([...fakes, real])
+  same(cids(c.merge(fakes, [real])), all)
+  const shelf = c.merge([], fakes)
+  const index = c.shelfIndex(shelf)
+  assert.equal(c.catalogChangesNothing(index, [real]), false)
+  const got = c.mergeCatalogOnto(shelf, [real], index)
+  same(cids(got.list), all)
+  assert.equal(new Set(got.list.map((w) => w.id)).size, 3)
+  assert.equal(c.catalogChangesNothing(index, [real]), true)
+})
+
+test("thousands of books that claim one id are told apart quickly", () => {
+  const same1 = Array.from({ length: 3000 }, (_, i) => (
+    { id: "x", title: "T " + i, author: "A", filename: i + ".pdf", cid: "zDv" + i + "SameEndSameEndSameEnd", size: 1, addedAt: 1 + i }))
+  const real = c.freeId, asked = { n: 0 }
+  c.freeId = (id, cid, taken) => real(id, cid, (k) => { asked.n++; return taken(k) })
+  try {
+    for (const list of [c.merge([], same1), c.mergeCatalogOnto([], same1, c.shelfIndex([])).list]) {
+      assert.equal(list.length, 3000)
+      assert.equal(new Set(list.map((w) => w.id)).size, 3000)
+    }
+  } finally { c.freeId = real }
+  assert.ok(asked.n < 2 * 3000 * 25, "asked " + asked.n + " times")
+})
+
+test("a shelf full of junk still takes a new book, and yours stay", () => {
+  const junk = Array.from({ length: c.WORKS_MAX }, (_, i) => (
+    { id: "j" + i, title: "Junk " + i, author: "J", filename: "j" + i + ".pdf", cid: "zDvJunk" + i, size: 1, addedAt: 10 + i }))
+  const index = c.shelfIndex(junk)
+  const mine = new Set(junk.slice(0, 100).map((w) => w.cid))
+  const fresh = Array.from({ length: 500 }, (_, i) => (
+    { id: "n" + i, title: "New " + i, author: "N", filename: "n" + i + ".pdf", cid: "zDvNew" + i, size: 1, addedAt: 5 + i }))
+  const got = c.mergeCatalogOnto(junk, fresh, index, (w) => mine.has(w.cid))
+  assert.equal(got.list.length, c.WORKS_MAX)
+  assert.equal(got.list.filter((w) => mine.has(w.cid)).length, 100)
+  assert.ok(got.added.length > 400, "most new books are in: " + got.added.length)
+  assert.equal(index.byCid.size, c.WORKS_MAX)
+  assert.ok(got.list.every((w) => index.byCid.get(w.cid) === w))
 })
 
 test("re-uploads of the same CID collapse to the first card", () => {
@@ -745,9 +801,9 @@ test("file pieces: 64 KiB blocks, 8 KiB over IPC", () => {
 })
 
 test("listedCids reads a Storage manifests() payload", () => {
-  same(c.listedCids('[{"cid":"zDvA","datasetSize":12}]'), [{ cid: "zDvA", size: 12 }])
+  same(c.listedCids('[{"cid":"zDvA","datasetSize":12,"filename":"a b.pdf"}]'), [{ cid: "zDvA", size: 12, name: "a b.pdf" }])
   same(c.listedCids(JSON.stringify({ success: true, value: '[{"cid":"zDvB","size":4}]' })),
-       [{ cid: "zDvB", size: 4 }])
+       [{ cid: "zDvB", size: 4, name: "" }])
   same(c.listedCids(null), [])
 })
 
@@ -1850,6 +1906,33 @@ function oldReadAnnouncement(body) {
   return { cid: obj.cid, works: listed }
 }
 
+test("no message or book list can hold up the app", () => {
+  const t0 = Date.now()
+  const spaces = " ".repeat(200000)
+  assert.equal(c.cleanText("a" + spaces + "b", 80), "a")
+  assert.equal(c.cleanText(spaces + "River" + spaces, 80), "River")
+  assert.equal(c.cleanText("  Slow \n\t River ", 80), "Slow River")
+  assert.equal(c.cleanText("x ".repeat(100), 9), "x x x x x")
+
+  // Take-backs nobody asked for: whose book it is comes first, the signature after.
+  const ident = c.identityFromSeed(seedFor("flood-seed"))
+  const one = c.retractEvent(ident, "zDvFlood", 2, 1000)
+  const flood = Array.from({ length: 1000 }, (_, i) => ({ cid: "z" + i, pub: "p", sig: "s", seq: 2 }))
+  const ann = c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvCat",
+    retracts: flood.concat(one), authored: flood }))
+  assert.equal(ann.retracts.length, c.MESSAGE_ITEMS_MAX)
+  assert.equal(ann.retracts.at(-1).cid, "zDvFlood", "the newest are the last ones")
+  assert.equal(ann.authored.length, c.MESSAGE_ITEMS_MAX)
+  assert.equal(c.readAnnouncement(JSON.stringify({ kind: "shelf", cid: "zDvCat", pad: spaces })), null)
+  const never = () => assert.fail("no signature is checked")
+  for (let i = 0; i < 300; i++) {
+    assert.equal(c.settleRetract(one, [], [], "", never).does, "wait")
+    assert.equal(c.settleRetract(one, [], [], "somebody else", never).does, "wait")
+  }
+  assert.equal(retractDoes(one, ident.pub), "goes")
+  assert.ok(Date.now() - t0 < 2000, "took " + (Date.now() - t0) + " ms")
+})
+
 test("identity lives under module_data parallel-shelf, never plugins", () => {
   const app = "/Users/ana/Library/Application Support/LogosBasecamp/module_data/parallel_shelf_core"
   assert.equal(c.identityFilePath(app),
@@ -1888,23 +1971,19 @@ test("signed announce and retract: verify, forge ignored, 0.3.6 still parses", (
   assert.equal(pubs[tide.cid], undefined)
 
   const retract = c.retractEvent(owned, river.cid, 2, 1000)
-  assert.equal(c.verifyRetract(retract), true)
+  assert.equal(retractIsReal(retract), true)
   const other = c.identityFromSeed(seedFor("ben-seed-1"))
 
   const forged = Object.assign({}, retract, { pub: other.pub })
-  assert.equal(c.verifyRetract(forged), false)
+  assert.equal(retractIsReal(forged), false)
   const unsigned = { kind: "shelf-retract", cid: river.cid, pub: owned.pub, seq: 2, ts: 1000, sig: "" }
-  assert.equal(c.verifyRetract(unsigned), false)
+  assert.equal(retractIsReal(unsigned), false)
   assert.equal(oldReadAnnouncement(c.retractDocument(retract)), null)
 
-  let publishers = c.rememberPublisher("{}", river.cid, owned.pub)
-  assert.equal(c.acceptRetract(retract, publishers).ok, true)
-  assert.equal(c.acceptRetract(forged, publishers).ok, false)
-  assert.equal(c.acceptRetract(unsigned, publishers).ok, false)
-
-  const pending = c.acceptRetract(retract, "{}")
-  assert.equal(pending.ok, false)
-  assert.equal(pending.pending, true)
+  assert.equal(retractDoes(retract, owned.pub), "goes")
+  assert.equal(retractDoes(forged, owned.pub), "wait")
+  assert.equal(retractDoes(unsigned, owned.pub), "bad")
+  assert.equal(retractDoes(retract, ""), "wait")
 
   let retracted = c.addRetracted("[]", retract)
   const kept = c.filterRetracted([river, tide], retracted, { [river.cid]: true })
@@ -1979,6 +2058,90 @@ test("signed announce and retract: verify, forge ignored, 0.3.6 still parses", (
   assert.equal(oldBundled.works[0].cid, tide.cid)
 })
 
+test("a take-back withdraws only what its own key shared", () => {
+  const ana = c.identityFromSeed(seedFor("take-back-ana"))
+  const eve = c.identityFromSeed(seedFor("take-back-eve"))
+  const cid = river.cid
+  const claim = (who, seq) => c.authoredClaims(c.readAnnouncement(c.catalogPointer("zDvC", [river], {},
+    { identity: c.ownPublished(who, cid, seq), ownedCids: { [cid]: true }, retracts: [] })))[0]
+  const back = (who, seq) => c.readRetract(c.retractEvent(who, cid, seq, 1000))
+  const settle = (ev, claims, taken, known) => c.settleRetract(ev, claims, taken || [], known || "", isReal)
+  const ana1 = claim(ana, 1)
+  const eve1 = claim(eve, 1)
+
+  // A stranger signs for Ana's book first, then takes it back: it stays, whatever came first.
+  same(settle(back(eve, 2), [eve1, ana1]), { does: "stays", other: ana.pub })
+  same(settle(back(eve, 2), [ana1, eve1]), { does: "stays", other: ana.pub })
+  same(settle(back(eve, 2), [eve1], [], ana.pub), { does: "stays", other: ana.pub })
+  // With only made-up claims for others it goes.
+  const fake = Object.assign({}, ana1, { sig: eve1.sig })
+  assert.equal(settle(back(eve, 2), [eve1, fake]).does, "goes")
+
+  // When both took it back it goes, in either order.
+  for (const [first, second] of [[ana, eve], [eve, ana]]) {
+    const one = settle(back(first, 2), [ana1, eve1])
+    assert.equal(one.does, "stays")
+    let taken = c.addRetracted("[]", Object.assign({ up: true }, back(first, 2)))
+    assert.equal(c.filterRetracted([river], taken, {}).length, 1)
+    assert.equal(settle(back(second, 2), [ana1, eve1], c.readRetracted(taken), one.other).does, "goes")
+    taken = c.addRetracted(taken, back(second, 2))
+    assert.equal(c.filterRetracted([river], taken, {}).length, 0)
+    assert.equal(c.sharedAgainBy(cid, [ana1, eve1], c.readRetracted(taken), isReal), "")
+    // Shared again with a higher number: it is back, and the old take-back is old.
+    const ana3 = claim(ana, 3)
+    assert.equal(c.sharedAgainBy(cid, [ana1, ana3, eve1], c.readRetracted(taken), isReal), ana.pub)
+    taken = c.bringBack(taken, cid, ana.pub)
+    assert.equal(c.filterRetracted([river], taken, {}).length, 1)
+    assert.equal(settle(back(ana, 2), [ana3], c.readRetracted(taken), ana.pub).does, "old")
+    assert.equal(settle(back(ana, 4), [ana3, eve1], c.readRetracted(taken), ana.pub).does, "goes")
+  }
+  // A signature that cannot be checked now is asked for later.
+  assert.equal(c.settleRetract(back(eve, 2), [eve1, ana1], [], "", () => undefined).does, "later")
+  // One signature check when only its sharer ever listed the book.
+  let checks = 0
+  assert.equal(c.settleRetract(back(ana, 2), [ana1], [], "", (x) => { checks++; return isReal(x) }).does, "goes")
+  assert.equal(checks, 1)
+})
+
+test("who shared a book is kept and passed on", () => {
+  const ana = c.identityFromSeed(seedFor("pass-on-ana"))
+  const ben = c.identityFromSeed(seedFor("pass-on-ben"))
+  const books = Array.from({ length: 40 }, (_, i) => ({ ...river, id: "p" + i, cid: "zDvPass" + i, addedAt: 100 + i }))
+  const heard = new Map()
+  for (const w of books) {
+    const said = c.readAnnouncement(c.catalogPointer("zDvC", [w], {},
+      { identity: ana, ownedCids: { [w.cid]: true }, retracts: [] }))
+    heard.set(w.cid, c.authoredClaims(said))
+  }
+  const known = (cid) => heard.get(cid) || []
+  const passed = new Set()
+  for (let turn = 0; turn < 3; turn++) {
+    const msg = c.catalogPointer("zDvBen", books, { coverTurn: turn },
+      { identity: ben, ownedCids: {}, retracts: [], heard: known })
+    assert.ok(msg.length <= c.DELIVERY_BYTES_MAX)
+    // An older app reads the same message and does not see these.
+    assert.equal(JSON.parse(msg).authored, undefined)
+    // The card may have changed on the way; what Ana signed has not.
+    const ann = c.readAnnouncement(msg)
+    ann.works.forEach((w) => { w.id = "other"; w.addedAt = 9 })
+    const claims = c.authoredClaims(ann)
+    assert.equal(claims.length, c.HEARD_SENT_MAX)
+    for (const claim of claims) {
+      assert.equal(claim.pub, ana.pub)
+      assert.equal(isReal(claim), true)
+      passed.add(claim.cid)
+    }
+  }
+  assert.equal(passed.size, books.length, "every book gets its turn")
+
+  // Kept on disk and read back; a made-up one is told by its signature.
+  const doc = c.readJson(c.catalogDocument(books, c.heardClaims(books, known, c.HEARD_KEPT_MAX)))
+  assert.equal(c.readCatalog(doc).length, books.length)
+  const back = c.authoredClaims({ authored: c.readAuthored(doc.heard, c.HEARD_KEPT_MAX) })
+  same(back.map((x) => x.text).sort(), books.map((w) => known(w.cid)[0].text).sort())
+  same(verifiedPublishers(c, { authored: [{ ...doc.heard[0], pub: ben.pub }] }), {})
+})
+
 test("a later catalog list does not revive a retracted CID unless it is kept", () => {
   const ident = c.identityFromSeed(seedFor("ana-seed-relist"))
   const retract = c.retractEvent(ident, river.cid, 2, 1000)
@@ -2025,7 +2188,7 @@ test("retroactive owned merge and claimWorks prove publisher after drop", () => 
   assert.equal(ann.retracts[0].cid, river.cid)
   const pubs = verifiedPublishers(c, ann)
   assert.equal(pubs[river.cid], owned.pub)
-  assert.equal(c.acceptRetract(ann.retracts[0], JSON.stringify(pubs)).ok, true)
+  assert.equal(retractDoes(ann.retracts[0], pubs[river.cid]), "goes")
   const old = oldReadAnnouncement(msg)
   assert.equal(old.works.length, 1)
   assert.equal(old.works[0].cid, tide.cid)
@@ -2073,10 +2236,6 @@ test("Ed25519 work happens once: signatures and checks are remembered, known pub
   assert.equal(n.checks, 5)
   verifiedPublishers(s, ann)
   assert.equal(n.checks, 5)
-  const known = JSON.stringify(pubs)
-  assert.equal(s.authoredClaims(ann, "{}").length, 5)
-  assert.equal(s.authoredClaims(ann, known).length, 0)
-  same(verifiedPublishers(s, ann, known), {})
 
   const forged = JSON.parse(first)
   forged.authored[0].sig = forged.authored[1].sig
@@ -2115,15 +2274,41 @@ test("a shrunk announce is signed once, over the CIDs it really lists", () => {
     id: "s" + i, title: "Shrink " + i, author: "A", filename: "s" + i + ".pdf",
     cid: "zDvShrink" + i, size: 10, addedAt: 100 + i,
   }))
-  const text = s.signedPointerText({ kind: "shelf", cid: "zDvShrinkCat", works }, ident, {}, [], 1200)
-  assert.ok(text.length <= 1200)
+  const text = s.signedPointerText({ kind: "shelf", cid: "zDvShrinkCat", works }, ident, { zDvShrink0: true }, [], 1500)
+  assert.ok(text.length <= 1500)
   const obj = JSON.parse(text)
   assert.ok(obj.works.length > 0 && obj.works.length < 12)
-  assert.equal(n.signs, 1)
+  assert.equal(n.signs, 2, "the book of its own, and the list")
   assert.notEqual(obj.sig, s.ANNOUNCE_SIG_PLACEHOLDER)
   assert.equal(obj.sig.length, s.ANNOUNCE_SIG_PLACEHOLDER.length)
   const cids = obj.works.map((w) => w.cid)
   assert.equal(s.cryptoVerify(obj.pub, s.announceSignText(obj.pub, obj.cid, cids), obj.sig), true)
+})
+
+test("many books of your own with long titles still make a message that fits", () => {
+  const ident = c.identityFromSeed(seedFor("long-titles"))
+  const works = Array.from({ length: 50 }, (_, i) => ({
+    id: "k" + i, title: i + " " + "Книга с длинным названием ".repeat(8), author: "Автор", size: 10, addedAt: 100 + i,
+    filename: "книга с длинным именем файла ".repeat(4) + i + ".pdf", cid: "zDvLong" + i }))
+  const owned = Object.fromEntries(works.slice(1).map((w) => [w.cid, true]))
+  c.signLongTitles = () => c.catalogPointer("zDvC", works, { ownCids: owned }, { identity: ident, ownedCids: owned, retracts: [] })
+  const text = vm.runInContext("signLongTitles()", c, { timeout: 60000 })
+  assert.ok(text.length <= c.DELIVERY_BYTES_MAX)
+  const got = JSON.parse(text)
+  assert.ok(got.works.length > 20)
+  same(got.authored.map((a) => a.cid), got.works.map((w) => w.cid), "each with its claim")
+  assert.ok(got.works.some((w) => w.cid === "zDvLong49"), "the newest stays")
+})
+
+test("a list with nothing of your own in it does not carry your key", () => {
+  const ident = c.identityFromSeed(seedFor("no-key-seed"))
+  const opts = (owned, retracts) => ({ identity: ident, ownedCids: owned, retracts })
+  const plain = JSON.parse(c.catalogPointer("zDvC", [river], {}, opts({}, [])))
+  assert.equal(plain.works.length, 1)
+  assert.equal(plain.pub, undefined)
+  assert.equal(plain.sig, undefined)
+  assert.equal(JSON.parse(c.catalogPointer("zDvC", [river], {}, opts({ [river.cid]: true }, []))).pub, ident.pub)
+  assert.equal(JSON.parse(c.catalogPointer("zDvC", [river], {}, opts({}, [c.retractEvent(ident, "zDvGone", 2, 5)]))).pub, ident.pub)
 })
 
 test("b64encode matches standard base64 for every tail length and large input", () => {
@@ -2547,7 +2732,11 @@ test("the same file under two CIDs shows once: held copy first, else the newest 
   const old = { cid: "zOld", title: "Raymond Eric S The Cathedral", author: "x", filename: "Raymond_Bazaar.pdf", size: 976250, addedAt: 100 }
   const fresh = { cid: "zNew", title: "Eric S Raymond", author: "y", filename: "Raymond_Bazaar.pdf", size: 976250, addedAt: 200 }
   const other = { cid: "zOther", title: "Other", author: "z", filename: "other.pdf", size: 5, addedAt: 50 }
-  same(c.dropSameFile([old, fresh, other]).map((w) => w.cid).sort(), ["zNew", "zOther"])
+  const ana = () => "ana"
+  same(c.dropSameFile([old, fresh, other], null, ana).map((w) => w.cid).sort(), ["zNew", "zOther"])
+  // Of another sharer, or of nobody known: any list can copy a name and a size.
+  same(c.dropSameFile([old, fresh], null, (w) => w.cid).length, 2)
+  same(c.dropSameFile([old, fresh]).length, 2)
   // Held wins even when older.
   same(c.dropSameFile([old, fresh], (w) => w.cid === "zOld").map((w) => w.cid), ["zOld"])
   // Different size is a different file.
@@ -2642,7 +2831,7 @@ test("an old key is replaced: books are re-signed with the new key, Stop sharing
   const msg = c.catalogPointer("zDvRekeyCat", [river], { ownCids: { [river.cid]: true } },
     { identity: claimed, ownedCids: { [river.cid]: true }, retracts: [] })
   const ann = c.readAnnouncement(msg)
-  same(verifiedPublishers(c, ann, "{}"), { [river.cid]: claimed.pub })
+  same(verifiedPublishers(c, ann), { [river.cid]: claimed.pub })
 
   // Stop sharing: one retract per key. An app that learned the old key
   // accepts the old-key retract; one that learned the new key accepts the new.
@@ -2650,14 +2839,12 @@ test("an old key is replaced: books are re-signed with the new key, Stop sharing
   const oldEvents = c.retiredRetracts(claimed, river.cid, now)
   assert.equal(oldEvents.length, 1)
   assert.equal(oldEvents[0].pub, old.pub)
-  assert.equal(c.verifyRetract(oldEvents[0]), true)
+  assert.equal(retractIsReal(oldEvents[0]), true)
   const newEvent = c.retractEvent(claimed, river.cid, c.ownedSeq(claimed, river.cid) + 1, now)
-  const knowsOld = c.rememberPublisher("{}", river.cid, old.pub)
-  const knowsNew = c.rememberPublisher("{}", river.cid, claimed.pub)
-  assert.equal(c.acceptRetract(oldEvents[0], knowsOld).ok, true)
-  assert.equal(c.acceptRetract(newEvent, knowsOld).ok, false)
-  assert.equal(c.acceptRetract(newEvent, knowsNew).ok, true)
-  assert.equal(c.acceptRetract(oldEvents[0], knowsNew).ok, false)
+  assert.equal(retractDoes(oldEvents[0], old.pub), "goes")
+  assert.equal(retractDoes(newEvent, old.pub), "wait")
+  assert.equal(retractDoes(newEvent, claimed.pub), "goes")
+  assert.equal(retractDoes(oldEvents[0], claimed.pub), "wait")
   assert.equal(c.retiredRetracts(claimed, night.cid, now).length, 0, "no retract for a book the old key never shared")
 
   // Both ride the next announce, so apps that were offline still get them.

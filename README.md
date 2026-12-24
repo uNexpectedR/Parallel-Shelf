@@ -130,10 +130,11 @@ When you share or keep a book, these go out to everyone over **Logos Delivery**:
 
 - its title and author
 - its content ID (the address that finds the file)
+- its size, its file type and when you added it
 - a small cover picture, if it has one
 - your public signing key, and signatures made with it
 
-Your computer serves the file itself over **Logos Storage** for as long as you share it. Your name, files you did not share, and anything else on your computer are not sent.
+Your computer serves the file itself over **Logos Storage** for as long as you share it. Your name, the name the file has on your computer, files you did not share, and anything else on your computer are not sent. (Books you shared with version 0.3.17 or older keep the file name they went out with.)
 
 A few features contact a website directly, and only when you use them:
 

@@ -1409,25 +1409,27 @@ inline QString parallelShelfStageShare(const QString &raw)
     // instead of keeping a second copy of the same bytes.
     if (!epubFolder && parallelShelfIsOwnStagedDownload(src, dir))
         return src;
-    QString name = QFileInfo(src).fileName();
-    name.replace(QLatin1Char('/'), QLatin1Char('_'));
-    if (name.isEmpty())
-        name = QStringLiteral("file.bin");
-    const QString rawDest = QDir(dir).filePath(
-        QStringLiteral("parallel-shelf-stage-%1-%2")
-            .arg(QString::number(QDateTime::currentMSecsSinceEpoch()), name));
-    if (rawDest.contains(QLatin1String("/Downloads/")) || parallelShelfIsGlobalTmp(rawDest)
-            || !parallelShelfAllowDiskWrite(rawDest))
+    // Storage hands the file's name to everybody who asks for the book, and makes the address from
+    // the name too. So it gets a name made from its contents: nothing private in it, and the same
+    // file has the same address, whoever shares it.
+    QString ext = QFileInfo(src).suffix().toLower();
+    if (!parallelShelfIsShareableExt(QStringLiteral("book.") + ext))
+        ext = QStringLiteral("bin");
+    const QString copy = parallelShelfNewStagePath(QStringLiteral("book.") + ext);
+    if (copy.isEmpty())
         return QString();
-    const QString dest = parallelShelfResolvePath(rawDest);
-    if (dest.isEmpty() || !parallelShelfAllowDiskWrite(dest))
-        return QString();
-    QDir().mkpath(QFileInfo(dest).absolutePath());
-    if (QFile::exists(dest))
-        QFile::remove(dest);
-    if (epubFolder)
-        return parallelShelfPackEpubFolder(src, dest) ? dest : QString();
-    return parallelShelfCopyBytes(src, dest, QIODevice::Truncate) ? dest : QString();
+    QString dest;
+    if (epubFolder ? parallelShelfPackEpubFolder(src, copy) : parallelShelfCopyBytes(src, copy, QIODevice::Truncate)) {
+        QFile file(copy);
+        QCryptographicHash sum(QCryptographicHash::Sha256);
+        if (file.open(QIODevice::ReadOnly) && sum.addData(&file))
+            dest = QFileInfo(copy).absolutePath() + QLatin1Char('/')
+                + QString::fromLatin1(sum.result().toHex().left(16)) + QLatin1Char('.') + ext;
+    }
+    if (!dest.isEmpty() && QFile::rename(copy, dest))
+        return dest;
+    parallelShelfDiscardStaged(copy);
+    return QString();
 }
 
 inline bool parallelShelfIsSha256Hex(const QString &s)

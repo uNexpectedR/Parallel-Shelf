@@ -8,6 +8,7 @@ What changed in each version of Parallel Shelf, newest first.
 - **Stop sharing many books together.** Click **Select** in the Dashboard, tick the books or **Select all**, and stop them in one go. It takes about a second per book, and you can keep the rest while it runs.
 - **You see all books of somebody who shares many.** A message carries 50 books, and the rest was never fetched.
 - **Books you stopped sharing are remembered longer.** The app remembers the last 5,000 instead of 500.
+- **The name of your file stays with you.** A shared book went out under the name its file has on your computer. Now that name is made from the book's contents, and downloads are named after the title. The same file has the same address, whoever shares it. Books you already share keep their old name and address.
 - **Many books of your own open quickly.** 2,000 of them stopped the window for more than 20 seconds at the start; now it is under 2.
 
 ## 0.3.17

@@ -250,6 +250,14 @@ int main(int argc, char **argv)
     if (!staged.isEmpty())
         cleanupFiles << staged;
     check(!staged.isEmpty() && parallelShelfAllowWrite(staged), "stageShare of ~/Downloads/book.pdf allowed");
+    // What goes to Storage tells neither the name the file had nor when it was added, and the
+    // same contents get the same name.
+    const QString stagedName = QFileInfo(staged).fileName();
+    check(stagedName == QString::fromLatin1(QCryptographicHash::hash(pdfBytes, QCryptographicHash::Sha256).toHex().left(16))
+              + QStringLiteral(".pdf"), "stageShare names the copy after its contents");
+    const QString stagedAgain = parallelShelfStageShare(bookPdf);
+    check(QFileInfo(stagedAgain).fileName() == stagedName && stagedAgain != staged, "the same name again, in another folder");
+    check(parallelShelfDiscardStaged(stagedAgain) && QFileInfo::exists(staged), "one copy goes, the other stays");
     check(parallelShelfStageShare(sshKey).isEmpty(), "stageShare of ~/.ssh/id_ed25519 refused");
 
     // 5. writeHold / readHold / rememberSource / readSource + symlink swap on read-back.

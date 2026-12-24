@@ -8395,7 +8395,8 @@ Item {
                 id: Catalog.newId(),
                 title: draft.title,
                 author: draft.author,
-                filename: draft.filename,
+                // Everybody sees this one: the title, not the name the file has here.
+                filename: Catalog.saveName({ edited: true, title: draft.title, filename: draft.filename }),
                 cid: cid,
                 size: draft.size,
                 addedAt: Date.now(),

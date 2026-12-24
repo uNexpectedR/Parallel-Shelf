@@ -66,7 +66,7 @@ Item {
     // Add window. What you add meanwhile waits for it, and goes next.
     property var folderDone: null
     property var waitingShare: null
-    readonly property bool formSharing: (sharing && !folderDone) || !!waitingShare
+    readonly property bool formSharing: (sharing && !folderDone) || !!waitingShare || batchSharing
     // Books added from the drop folder that the published list does not have yet.
     property int listHeld: 0
     property int catalogHeld: 0         // how many of them the list on its way has
@@ -95,6 +95,13 @@ Item {
     property int chainReadGen: 0
     property int chainFallbackMs: 20000
     property bool freeCatalogChecked: false
+    // Internet Archive: the identifier of each staged IA download (by path) for its cover at
+    // Share, and covers the core fetched this session (identifier -> data URL, at most 60).
+    property var archiveIdByPath: ({})
+    property var iaCoverCache: ({})
+    property var iaCoverOrder: []
+    property var iaFilesCache: ({})
+    property var iaFilesOrder: []
     property bool viewVisible: true
     property bool addFormOpen: false
     property int incomingPollMs: Catalog.INCOMING_POLL_MS
@@ -127,6 +134,9 @@ Item {
     signal chainFetchFailed(string why)
     signal freeBookReady(string stagedPath, int size, string title, string author, string sourceLabel)
     signal freeBookFailed(string why, string landingUrl)
+    signal batchRowStarted(int rowIndex, int stepNum, int total)
+    signal batchRowFinished(int rowIndex, bool ok, string error)
+    signal batchShareFinished(int sharedCount, int failedCount, bool announced, int alreadyCount)
     signal incomingItemReady(string source, string title)
     signal catalogCoverReady(string coverCid)
     // A cover was saved to disk for this book CID (cards still showing a
@@ -243,6 +253,9 @@ Item {
     property var coverFileChecked: ({})
     property int coverFileRev: 0
     property int announceCoverTurn: 0
+    // Tests only: stands in for the small-cover paint step (coverShrink.shrink),
+    // function (dataUrl, done) that calls done(smallDataUrl).
+    property var smallCoverStep: null
     readonly property bool hasOwnWorks: {
         var list = lib.works || []
         var owned = lib.shelfOwned || {}
@@ -315,6 +328,32 @@ Item {
     property var retryWorks: ({})
     property var retryCatalogs: ({})
     property string bgManifestCid: ""
+    property var bgStorageSlot: null
+    property int bgStorageHoldMs: Catalog.BG_STORAGE_HOLD_MS
+    property int bgRetryBaseMs: Catalog.BG_RETRY_BASE_MS
+    property int bgRetryMaxMs: Catalog.BG_RETRY_MAX_MS
+    property var pendingCoverQueue: []
+    property var pendingBgFetches: []
+    property bool bgReadvertiseDeferred: false
+    property bool bgCoverFilesDeferred: false
+    property bool bgClaimDeferred: false
+    property bool batchSharing: false
+    property bool batchFreeBookGetting: false
+    property int batchShareIndex: 0
+    property int batchShareTotal: 0
+    property var _batchShareQueue: []
+    property int _batchSharePos: 0
+    property int _batchShareCurrentRow: -1
+    property string _batchShareCurrentPath: ""
+    property int _batchSharedCount: 0
+    property int _batchFailedCount: 0
+    property int _batchAlreadyCount: 0
+    property bool _batchAnyAnnounced: false
+    property var fetchedBatchForAdd: []
+    readonly property bool shareActive: sharing || batchSharing
+    onShareActiveChanged: {
+        if (!shareActive) Qt.callLater(resumeBackgroundWork)
+    }
     property string lastCall: ""
     property string lastCallError: ""
     property bool lastStorageNoise: false
@@ -374,6 +413,7 @@ Item {
     property int sharePublishGen: 0
     property string shareStage: ""
     property int shareTimeoutMs: 60000
+    property int shareWaitTimeoutMs: 180000
 
     // The logos.dev store nodes, copied from logos-delivery
     // logos_delivery/waku/factory/networks_config.nim, LogosDevConf.storeNodes,
@@ -403,6 +443,7 @@ Item {
         property string epoch: ""
         property string downloaded: ""
         property int textFontSize: 17
+        property string shelfView: "covers"
         property string readingPositions: ""
         property string overrides: ""
         property string withdrawn: ""
@@ -440,6 +481,10 @@ Item {
     property var myRetracts: []
     property var retractClaims: []
     property bool publisherLoadDone: false
+    property bool publisherLoadInFlight: false
+    property int identityLoadTries: 0
+    property bool publisherWriting: false
+    property bool publisherWriteAgain: false
     // A new signing key is asked of the core (newSeed). While that call is
     // out nothing else asks; after a failure the app says so and waits.
     property bool identityRequesting: false
@@ -469,6 +514,22 @@ Item {
 
     function setSavedTextFontSize(px) {
         saved.textFontSize = Catalog.clampFontSize(px)
+    }
+
+    readonly property string savedViewMode: Catalog.normalizeShelfView(saved.shelfView)
+
+    function savedShelfView() {
+        return Catalog.normalizeShelfView(saved.shelfView)
+    }
+
+    function setSavedShelfView(mode) {
+        var next = Catalog.normalizeShelfView(mode)
+        saved.shelfView = next
+        try {
+            if (typeof saved.setValue === "function")
+                saved.setValue("shelfView", next)
+            saved.sync()
+        } catch (e) {}
     }
 
     function savedReadingPosition(cid) {
@@ -584,6 +645,8 @@ Item {
         // Test installs make keys too (FakeBasecamp answers newSeed);
         // persistPublisher() is what skips saving them.
         if (identityRequesting) return
+        if (!publisherLoadDone) return
+        if (!isSettingsTestOrg() && !identityPath()) return
         if (!lib.bridge) {
             // findBridge() asks again once Basecamp's modules can be called.
             identityWantsSeed = true
@@ -633,9 +696,21 @@ Item {
         var path = identityPath()
         if (!path || !files || typeof files.writeAll !== "function")
             return
+        if (publisherWriting) {
+            publisherWriteAgain = true
+            return
+        }
         var doc = Catalog.identityDocument(ident)
+        publisherWriting = true
         files.ensureDir(path, function () {
-            files.writeAll(path, doc, function () {})
+            var target = identityPath() || path
+            files.writeAll(target, doc, function () {
+                publisherWriting = false
+                if (publisherWriteAgain) {
+                    publisherWriteAgain = false
+                    persistPublisher()
+                }
+            })
         })
         persistSignState()
     }
@@ -660,7 +735,8 @@ Item {
             Catalog.cryptoSignedSnapshot(96))
         signStateWriting = true
         files.ensureDir(path, function () {
-            files.writeAll(path, doc, function () {
+            var target = signStatePath() || path
+            files.writeAll(target, doc, function () {
                 signStateWriting = false
                 if (signStateAgain) {
                     signStateAgain = false
@@ -670,37 +746,46 @@ Item {
         })
     }
 
-    function loadPublisherFromDisk() {
-        if (isSettingsTestOrg()) {
-            publisherLoadDone = true
+    // Ask the core for its real data folder before reading or writing the
+    // signing identity: on a real Basecamp StandardPaths can be empty or
+    // point at a different folder than the core's module_data directory.
+    function ensureCoreDataDir(done) {
+        if (files && files.coreDataDir) {
+            done(files.coreDataDir)
             return
         }
-        if (publisher && publisher.seed) {
-            publisherLoadDone = true
-            afterIdentityReady()
+        if (!files || !(lib.bridge || lib.host)) {
+            done("")
             return
         }
-        var path = identityPath()
-        if (!path || !files || typeof files.readAll !== "function") {
-            publisherLoadDone = true
-            afterIdentityReady()
-            return
+        function tryMkdir() {
+            call("parallel_shelf_core", "mkdir", [""], function (r) {
+                var dir = Catalog.pathOf(r && r.value).replace(/\/+$/, "")
+                if (r && r.ok && dir && dir.charAt(0) === "/" && !Catalog.isGlobalTmp(dir)
+                        && !isForbiddenWritePath(dir)) {
+                    files.rememberCoreDataDir(dir, true)
+                    done(files.coreDataDir || dir)
+                    return
+                }
+                done("")
+            }, 15000)
         }
-        files.readAll(path, 0, function () {}, function (bytes) {
-            var ident = Catalog.readIdentity(bytes)
-            if (ident) {
-                if (publisher && publisher.seed && publisher.pub === ident.pub)
-                    publisher = Catalog.mergeOwnedIdentities(ident, publisher)
-                else if (!(publisher && publisher.seed))
-                    publisher = ident
+        call("parallel_shelf_core", "holdFile", ["data-root"], function (hr) {
+            var p = Catalog.pathOf(hr && hr.value)
+            var hdir = Catalog.folderOf(p).replace(/\/+$/, "")
+            if (hr && hr.ok && hdir && hdir.charAt(0) === "/" && !Catalog.isGlobalTmp(hdir)
+                    && !isForbiddenWritePath(hdir)) {
+                files.rememberCoreDataDir(hdir, true)
+                done(files.coreDataDir || hdir)
+                return
             }
-            publisherLoadDone = true
-            if (!publisher)
-                ensurePublisherSync()
-            afterIdentityReady()
-        })
+            tryMkdir()
+        }, 15000)
+    }
+
+    function readSignStateFromDisk() {
         var statePath = signStatePath()
-        if (!statePath) {
+        if (!statePath || !files || typeof files.readAll !== "function") {
             loadLastParallelShelf()
             return
         }
@@ -715,6 +800,87 @@ Item {
                 pendingRetractsJson = state.pending
             flushPendingRetracts()
             loadLastParallelShelf()
+        })
+    }
+
+    function loadPublisherFromDisk() {
+        if (publisherLoadDone || publisherLoadInFlight)
+            return
+        if (isSettingsTestOrg()) {
+            publisherLoadDone = true
+            return
+        }
+        if (publisher && publisher.seed) {
+            publisherLoadDone = true
+            afterIdentityReady()
+            return
+        }
+        if (!(lib.bridge || lib.host))
+            return
+        if (!files || typeof files.readAll !== "function")
+            return
+        publisherLoadInFlight = true
+        function retryLoad(why) {
+            publisherLoadInFlight = false
+            if (identityLoadTries < 8) {
+                identityLoadTries++
+                lib.afterMs(1000 * identityLoadTries, lib.loadPublisherFromDisk)
+                return
+            }
+            var msg = "Could not read your signing key folder: Parallel Shelf Core did not answer. "
+                + "Restart Basecamp to try again."
+            identityError = msg
+            stampLog(msg, String(why || "no data folder"))
+            identityFailed(msg)
+        }
+        function finishLoad(ident) {
+            if (ident) {
+                if (publisher && publisher.seed && publisher.pub === ident.pub)
+                    publisher = Catalog.mergeOwnedIdentities(ident, publisher)
+                else if (!(publisher && publisher.seed))
+                    publisher = ident
+            }
+            publisherLoadInFlight = false
+            identityLoadTries = 0
+            publisherLoadDone = true
+            if (!publisher)
+                ensurePublisherSync()
+            afterIdentityReady()
+            readSignStateFromDisk()
+        }
+        ensureCoreDataDir(function (dir) {
+            var path = dir ? identityPath() : ""
+            if (!path) {
+                retryLoad("no data folder")
+                return
+            }
+            call("parallel_shelf_core", "fileSize", [path], function (stat) {
+                if (!stat || !stat.ok) {
+                    var err = stat && stat.error ? String(stat.error) : ""
+                    if (missingDestStat(err)) {
+                        finishLoad(null)
+                        return
+                    }
+                    retryLoad(err || "fileSize failed")
+                    return
+                }
+                var n = Number(stat.value) || 0
+                if (!(n > 0)) {
+                    finishLoad(null)
+                    return
+                }
+                if (typeof files.forgetSize === "function")
+                    files.forgetSize(path)
+                if (typeof files.remember === "function")
+                    files.remember(path, n)
+                files.readAll(path, n, function () {}, function (bytes) {
+                    if (!bytes || bytes.length < n) {
+                        retryLoad("readAll incomplete")
+                        return
+                    }
+                    finishLoad(Catalog.readIdentity(bytes))
+                })
+            }, 15000)
         })
     }
 
@@ -1097,7 +1263,7 @@ Item {
     Timer { id: jobPoll; interval: Math.max(20, lib.fetchPollIntervalMs); repeat: true; onTriggered: lib.pollJob() }
     Timer { id: jobGrace; interval: 800; onTriggered: lib.jobStreamClosed() }
     Timer { id: bgRetry; interval: 20000; repeat: true; onTriggered: lib.runBgRetry() }
-    Timer { id: republish; onTriggered: if (!lib.sharing && !lib.stoppingShare && lib.works.length > lib.largestCatalog) lib.publishCatalog() }
+    Timer { id: republish; onTriggered: if (!lib.shareActive && !lib.stoppingShare && lib.works.length > lib.largestCatalog) lib.publishCatalog() }
     Timer { id: saveShelf; interval: 500; onTriggered: lib.persistShelf() }
     Timer { id: lastShelfSave; interval: 5000; onTriggered: lib.saveLastParallelShelf() }
     Timer { id: openWatch; interval: 1800; onTriggered: lib.openTimedOut() }
@@ -1332,7 +1498,9 @@ Item {
         }
         if (bridge) {
             bridgeSearch.stop()
-            if (identityWantsSeed)
+            if (!publisherLoadDone)
+                loadPublisherFromDisk()
+            else if (identityWantsSeed)
                 requestSecureIdentity()
             restoreShelf()
             listen()
@@ -1686,6 +1854,10 @@ Item {
     // What Storage says about the files it has here: their real sizes, and
     // which of ours to offer to others again.
     function readvertiseLocalCids() {
+        if (shareActive) {
+            bgReadvertiseDeferred = true
+            return
+        }
         var wanted = {}
         wantedReadvertiseCids().forEach(function (cid) { wanted[cid] = true })
         if (!(works || []).length && !Object.keys(wanted).length) return
@@ -2329,6 +2501,11 @@ Item {
                 finishSharePull(sharePullBytes)
                 return
             }
+            var doneSid = Catalog.cleanText(p.sessionId, 200)
+            if (doneSid && bgStorageSlot && bgStorageSlot.kind === "cover" && bgStorageSlot.cid === doneSid) {
+                releaseBgStorageSlot(doneSid)
+                if (coverFetches[doneSid]) return
+            }
             onDownloadDone(p)
         } else if (event === "storageDownloadManifestDone") {
             onManifest(p)
@@ -2592,6 +2769,7 @@ Item {
     }
 
     function runCoverRetries() {
+        if (shareActive) return
         var now = Date.now()
         var due = coverRetryDue || {}
         var next = ({})
@@ -3367,6 +3545,11 @@ Item {
 
     function reannounceOwn() {
         if (deliveryState !== "running" || !hasAnnounceWorks) return
+        if (shareActive) {
+            announcePending = true
+            scheduleReannounceOwn()
+            return
+        }
         reannounceSoon.stop()
         if (!unannounced) {
             var cid = lastAnnounceCid || Catalog.cleanText(saved.catalog, 200)
@@ -3548,6 +3731,37 @@ Item {
         next()
     }
 
+    // Short and not a picture: a saved small cover that came out blank is
+    // overwritten with this (the core has no delete), so it is never read back
+    // as a cover. Under 24 bytes, so it is not even read: the cover is remade.
+    readonly property string droppedSmallCover: "blank cover dropped\n"
+
+    function dropSavedSmallCover(path, done) {
+        if (typeof done !== "function")
+            done = function () {}
+        if (!path || !files || typeof files.writeAll !== "function") {
+            done(false)
+            return
+        }
+        files.writeAll(path, droppedSmallCover, function (ok) { done(!!ok) })
+    }
+
+    // Draw a small cover and say what its pixels are: "blank", "picture" or
+    // "unknown" (it could not be drawn). The answer is remembered by Catalog.
+    function lookAtSmallCover(b64, done) {
+        if (typeof done !== "function")
+            done = function () {}
+        var url = Catalog.inlineCoverDataUrl(b64)
+        if (!url || typeof coverShrink.probe !== "function") {
+            done("unknown")
+            return
+        }
+        coverShrink.probe(url, function (verdict) {
+            Catalog.rememberInlineCoverPixels(b64, verdict)
+            done(verdict)
+        })
+    }
+
     function fillInlineCover(work, then) {
         if (typeof then !== "function")
             then = function () {}
@@ -3559,7 +3773,36 @@ Item {
         // later boots and announces reuse it instead of rendering again.
         var savedPath = smallCoverPath(work.cid)
         smallCoverTries[work.cid] = (smallCoverTries[work.cid] || 0) + 1
-        function acceptBytes(bytes, fromDisk) {
+        // A blank one is dropped and made again once per call; a second blank
+        // one is not kept either (the next announce tries again, as above).
+        var remade = false
+        function dropBlank(fromDisk) {
+            work.coverPng = ""
+            var current = workByCid(work.cid)
+            if (current && current !== work && Catalog.cleanInlineCover(current.coverPng)
+                    && Catalog.inlineCoverLooksBlank(current.coverPng))
+                current.coverPng = ""
+            function remake() {
+                if (remade) {
+                    stampLog("The small cover for " + bookPhrase(work) + " came out blank again; none attached.")
+                    then()
+                    return
+                }
+                remade = true
+                stampLog("The small cover for " + bookPhrase(work) + " was blank; making it again.")
+                renderFresh()
+            }
+            // A saved blank file is overwritten, so no later read takes it
+            // for a cover, even when the new one comes out blank too.
+            if (fromDisk) {
+                dropSavedSmallCover(savedPath, remake)
+                return
+            }
+            remake()
+        }
+        // `fromDisk`: read back from savedPath. Every small cover passes here
+        // before it is kept, saved or sent, whichever way it was made.
+        function acceptBytes(bytes, fromDisk, looked) {
             bytes = String(bytes || "")
             if ((!Catalog.isPng(bytes) && !Catalog.isJpeg(bytes))
                     || bytes.length < 24 || bytes.length > Catalog.COVER_PNG_MAX) {
@@ -3571,14 +3814,25 @@ Item {
                 then()
                 return
             }
-            if (Catalog.isJpeg(bytes) && Catalog.inlineCoverLooksBlank(Catalog.b64encode(bytes))) {
-                // Others would see a white card.
-                work.coverPng = ""
-                then()
+            var b64 = Catalog.b64encode(bytes)
+            // Small for its size: it may be white. Look at its pixels (once);
+            // a plain or dark cover can be as small as a white one.
+            if (!looked && Catalog.inlineCoverNeedsPixelLook(b64)) {
+                lookAtSmallCover(b64, function () { acceptBytes(bytes, fromDisk, true) })
                 return
             }
-            work.coverPng = Catalog.b64encode(bytes)
+            if (Catalog.inlineCoverLooksBlank(b64)) {
+                // Others would see a white card, and so would we.
+                dropBlank(fromDisk)
+                return
+            }
+            work.coverPng = b64
             smallCoverTries[work.cid] = 3
+            // The shelf list may have been rebuilt meanwhile (new card objects):
+            // the card shown now gets the cover too.
+            var now = workByCid(work.cid)
+            if (now && now !== work)
+                now.coverPng = b64
             if (!fromDisk && savedPath && files && typeof files.writeAll === "function")
                 files.writeAll(savedPath, bytes, function () {})
             stampLog("Cover ready for " + bookPhrase(work) + ".")
@@ -3600,15 +3854,20 @@ Item {
                 url = "data:image/png;base64," + Catalog.b64encode(bytes)
             else if (!url && bytes && Catalog.isJpeg(bytes))
                 url = "data:image/jpeg;base64," + Catalog.b64encode(bytes)
-            if (!url || typeof coverShrink.shrink !== "function") {
+            var step = typeof smallCoverStep === "function" ? smallCoverStep : null
+            if (!url || (!step && typeof coverShrink.shrink !== "function")) {
                 acceptBytes(bytes)
                 return
             }
-            coverShrink.shrink(url, function (smallUrl) {
+            var shrunk = function (smallUrl) {
                 var small = Catalog.rasterFromDataUrl(smallUrl)
                 stampLog("Made a small cover for " + bookPhrase(work) + ".")
                 acceptBytes(small)
-            })
+            }
+            if (step)
+                step(url, shrunk)
+            else
+                coverShrink.shrink(url, shrunk)
         }
         function renderFresh() {
             var coverCid = Catalog.cleanText(work.cover, 200)
@@ -3639,19 +3898,22 @@ Item {
             }
             then()
         }
-        if (savedPath && files && typeof files.probe === "function"
-                && typeof files.readAll === "function") {
-            files.probe(savedPath, function (n) {
-                if (n >= 24 && n <= Catalog.COVER_PNG_MAX)
-                    files.readAll(savedPath, n, function () {}, function (bytes) {
-                        acceptBytes(bytes, true)
-                    })
-                else
-                    renderFresh()
-            })
-            return
+        function start() {
+            if (savedPath && files && typeof files.probe === "function"
+                    && typeof files.readAll === "function") {
+                files.probe(savedPath, function (n) {
+                    if (n >= 24 && n <= Catalog.COVER_PNG_MAX)
+                        files.readAll(savedPath, n, function () {}, function (bytes) {
+                            acceptBytes(bytes, true)
+                        })
+                    else
+                        renderFresh()
+                })
+                return
+            }
+            renderFresh()
         }
-        renderFresh()
+        start()
     }
 
     function smallCoverPath(cid) {
@@ -3917,6 +4179,7 @@ Item {
             epoch: saved.epoch,
             downloaded: saved.downloaded,
             textFontSize: saved.textFontSize,
+            shelfView: saved.shelfView,
             readingPositions: saved.readingPositions,
             overrides: saved.overrides,
             withdrawn: saved.withdrawn,
@@ -3937,6 +4200,7 @@ Item {
         saved.epoch = snap.epoch
         saved.downloaded = snap.downloaded
         saved.textFontSize = snap.textFontSize
+        saved.shelfView = snap.shelfView
         saved.readingPositions = snap.readingPositions
         saved.overrides = snap.overrides
         saved.withdrawn = snap.withdrawn
@@ -4354,7 +4618,9 @@ Item {
 
     function pumpEpubPrefetch() {
         if (epubPrefetchBusy || !epubPrefetchQueue.length) return
-        if (storageState !== "running") {
+        // A share is running: no book downloads for covers until it ends.
+        // They compete with the share for Logos Storage.
+        if (storageState !== "running" || shareActive) {
             afterMs(3000, pumpEpubPrefetch)
             return
         }
@@ -4404,6 +4670,18 @@ Item {
     function bigShelfTestCount() { return Number(saved.bigShelfTest) || 0 }
 
     property var coverCheckSeen: ({})
+    // The core draws a cover from any local copy it knows by CID: the dest
+    // file, a hold, or the user's own shared file. Besides the dest and your
+    // own books, a kept or held copy that checkCoverFile found on disk
+    // (coverFileOk) draws its cover from the file instead of downloading it.
+    function canDrawCover(work) {
+        if (!work) return false
+        if (destLooksReady(work) || isMine(work)) return true
+        var _ = coverFileRev
+        var cid = Catalog.cleanText(work.cid, 200)
+        return !!(cid && coverFileOk[cid])
+    }
+
     function checkCoverFiles(list) {
         var i
         for (i = 0; i < (list || []).length; i++) {
@@ -4446,6 +4724,15 @@ Item {
     }
 
     function checkCoverFile(work) {
+        if (!Catalog.canStartBackgroundCheck({ shareActive: shareActive })) {
+            bgCoverFilesDeferred = true
+            // Not checked: checkCoverFiles marked the book as settled before
+            // calling here, so the run after the share (resumeBackgroundWork)
+            // skipped it until its cover data changed.
+            var deferredCid = Catalog.cleanText(work && work.cid, 200)
+            if (deferredCid) coverCheckSeen[deferredCid] = ""
+            return
+        }
         var cid = Catalog.cleanText(work && work.cid, 200)
         if (!cid || coverFileOk[cid] || coverFileChecked[cid]) return
         if (!hasFileRecord(work)) return
@@ -4510,6 +4797,10 @@ Item {
     }
 
     function claimDestFromDisk(work) {
+        if (!Catalog.canStartBackgroundCheck({ shareActive: shareActive })) {
+            bgClaimDeferred = true
+            return
+        }
         var cid = Catalog.cleanText(work && work.cid, 200)
         // isOpenReadyQuiet can ask core for a file size: bounded too.
         if (!cid || destClaim[cid] || destClaimCount >= destClaimMax || isOpenReadyQuiet(work))
@@ -6102,6 +6393,7 @@ Item {
 
     function next() {
         if (storageState !== "running") return
+        if (shareActive) return
         if (job && job.kind === "catalog")
             bumpOpenAheadOfCatalog()
         if (job) return
@@ -6109,6 +6401,9 @@ Item {
             shelfSettled()
             return
         }
+        var nextIsCatalogOnly = !queueHasOpenJob() && queue[0] && queue[0].kind === "catalog"
+        if (nextIsCatalogOnly && Catalog.isBgSlotBusy(bgStorageSlot, Date.now()))
+            return
         var started = takeQueuedJob()
         if (!started) {
             shelfSettled()
@@ -6265,7 +6560,7 @@ Item {
         if (!retryWorks[cid] && keys.length >= 20) return
         var next = Object.assign({}, retryWorks)
         var prev = next[cid]
-        next[cid] = { work: work, tries: prev ? prev.tries : 0 }
+        next[cid] = { work: work, tries: prev ? prev.tries : 0, nextAt: prev ? (prev.nextAt || 0) : 0 }
         retryWorks = next
         if (!bgRetry.running) bgRetry.start()
     }
@@ -6277,7 +6572,7 @@ Item {
         if (!retryCatalogs[cid] && keys.length >= 10) return
         var next = Object.assign({}, retryCatalogs)
         var prev = next[cid]
-        next[cid] = { deliveredAt: deliveredAt || 0, tries: prev ? prev.tries : 0 }
+        next[cid] = { deliveredAt: deliveredAt || 0, tries: prev ? prev.tries : 0, nextAt: prev ? (prev.nextAt || 0) : 0 }
         retryCatalogs = next
         if (!bgRetry.running) bgRetry.start()
     }
@@ -6299,55 +6594,180 @@ Item {
             bgRetry.stop()
     }
 
-    function runBgRetry() {
-        if (storageState !== "running" || job || bgManifestCid) return
-        var catKeys = Object.keys(retryCatalogs)
-        if (catKeys.length) {
-            var catCid = catKeys[0]
-            var catRec = retryCatalogs[catCid]
-            if (!catRec || catRec.tries >= 6) {
-                clearRetryCatalog(catCid)
+    function claimBgStorageSlot(kind, cid) {
+        var now = Date.now()
+        if (Catalog.isBgSlotBusy(bgStorageSlot, now)) return false
+        var hold = Math.max(200, Number(lib.bgStorageHoldMs) || Catalog.BG_STORAGE_HOLD_MS)
+        bgStorageSlot = {
+            kind: String(kind || ""),
+            cid: String(cid || ""),
+            startedAt: now,
+            timedOut: false,
+            holdUntil: now + hold
+        }
+        return true
+    }
+
+    function markBgStorageTimedOut(cid) {
+        var now = Date.now()
+        var hold = Math.max(200, Number(lib.bgStorageHoldMs) || Catalog.BG_STORAGE_HOLD_MS)
+        if (bgStorageSlot && (!cid || bgStorageSlot.cid === cid)) {
+            bgStorageSlot = {
+                kind: bgStorageSlot.kind,
+                cid: bgStorageSlot.cid,
+                startedAt: bgStorageSlot.startedAt || now,
+                timedOut: true,
+                holdUntil: Math.max(bgStorageSlot.holdUntil || 0, now + hold)
+            }
+        }
+    }
+
+    function releaseBgStorageSlot(cid) {
+        if (!bgStorageSlot) return
+        if (cid && bgStorageSlot.cid !== cid) return
+        bgStorageSlot = null
+        Qt.callLater(pumpBgStorage)
+    }
+
+    function pumpBgStorage() {
+        if (shareActive || storageState !== "running") return
+        var now = Date.now()
+        if (bgStorageSlot && !Catalog.isBgSlotBusy(bgStorageSlot, now))
+            bgStorageSlot = null
+        if (pendingBgFetches.length && Catalog.canStartBackgroundStorage({
+                storageRunning: storageState === "running",
+                shareActive: shareActive,
+                hasJob: !!job,
+                bgSlot: bgStorageSlot,
+                now: now
+            })) {
+            var nextFetch = pendingBgFetches[0]
+            pendingBgFetches = pendingBgFetches.slice(1)
+            if (nextFetch && nextFetch.cid) {
+                claimBgStorageSlot("fetch", nextFetch.cid)
+                call("storage_module", "fetch", [nextFetch.cid, false, true], function (r) {
+                    if (r && !r.ok && (Catalog.isTimeoutError(r.error) || Catalog.isNoAnswerError(r.error)))
+                        markBgStorageTimedOut(nextFetch.cid)
+                    else
+                        releaseBgStorageSlot(nextFetch.cid)
+                }, 35000)
                 return
             }
-            catRec.tries++
+        }
+        pumpCoverFetches()
+        if (!job && queue.length) next()
+    }
+
+    function resumeBackgroundWork() {
+        if (shareActive) return
+        if (bgReadvertiseDeferred) {
+            bgReadvertiseDeferred = false
+            if (storageState === "running") readvertiseLocalCids()
+        }
+        if (bgCoverFilesDeferred) {
+            bgCoverFilesDeferred = false
+            checkCoverFiles(works)
+        }
+        if (bgClaimDeferred) {
+            bgClaimDeferred = false
+            var i
+            for (i = 0; i < (works || []).length; i++)
+                claimDestFromDisk(works[i])
+        }
+        if (Object.keys(coverRetryDue || {}).length && !coverRetryWatch.running)
+            coverRetryWatch.start()
+        if ((Object.keys(retryWorks || {}).length || Object.keys(retryCatalogs || {}).length)
+                && !bgRetry.running)
+            bgRetry.start()
+        pumpBgStorage()
+        if (storageState === "running" && !job && !queue.length)
+            shelfSettled()
+    }
+
+    function runBgRetry() {
+        var now = Date.now()
+        if (bgStorageSlot && !Catalog.isBgSlotBusy(bgStorageSlot, now))
+            bgStorageSlot = null
+        if (!Catalog.canStartBackgroundStorage({
+                storageRunning: storageState === "running",
+                shareActive: shareActive,
+                hasJob: !!job,
+                bgSlot: bgStorageSlot,
+                now: now
+            }))
+            return
+        if (bgManifestCid) return
+        var catPick = Catalog.pickDueBgRetry(retryCatalogs, now, 6)
+        var ei
+        for (ei = 0; ei < catPick.expired.length; ei++)
+            clearRetryCatalog(catPick.expired[ei])
+        if (catPick.cid) {
+            var catCid = catPick.cid
+            var catRec = retryCatalogs[catCid]
+            catRec.tries = (catRec.tries || 0) + 1
+            catRec.nextAt = now + Catalog.bgRetryBackoffMs(catRec.tries, lib.bgRetryBaseMs, lib.bgRetryMaxMs)
             forgetFetchedCatalog(catCid)
             wantCatalog(catCid, catRec.deliveredAt)
             return
         }
-        var workKeys = Object.keys(retryWorks)
-        if (!workKeys.length) {
-            bgRetry.stop()
+        var workPick = Catalog.pickDueBgRetry(retryWorks, now, 12)
+        for (ei = 0; ei < workPick.expired.length; ei++)
+            clearRetryWork(workPick.expired[ei])
+        if (!Object.keys(retryWorks).length) {
+            maybeStopBgRetry()
             return
         }
-        var cid = workKeys[0]
+        if (!workPick.cid) return
+        var cid = workPick.cid
         var rec = retryWorks[cid]
-        if (!rec || rec.tries >= 12) {
-            clearRetryWork(cid)
-            return
-        }
-        rec.tries++
+        rec.tries = (rec.tries || 0) + 1
+        rec.nextAt = now + Catalog.bgRetryBackoffMs(rec.tries, lib.bgRetryBaseMs, lib.bgRetryMaxMs)
+        if (!claimBgStorageSlot("manifest", cid)) return
         bgManifestCid = cid
         log("bg retry downloadManifest cid=" + cid + " try=" + rec.tries)
         // storage_module_plugin.h:510 — downloadManifest(cid, isPrivate, advertise)
         call("storage_module", "downloadManifest", [cid, false, true], function (dispatched) {
             if (!dispatched || !dispatched.ok) {
                 if (bgManifestCid === cid) bgManifestCid = ""
+                var err = dispatched && dispatched.error ? String(dispatched.error) : ""
+                if (Catalog.isTimeoutError(err) || Catalog.isNoAnswerError(err)) {
+                    // Storage may still be running StorageDownloadManifestReq; keep the
+                    // single background Storage slot held until it answers or holdUntil elapses.
+                    markBgStorageTimedOut(cid)
+                } else {
+                    releaseBgStorageSlot(cid)
+                }
             }
         }, 15000)
     }
 
     function onManifest(p) {
-        if (bgManifestCid && p.cid === bgManifestCid) {
-            var cid = bgManifestCid
-            bgManifestCid = ""
+        var bgMatch = (bgManifestCid && p.cid === bgManifestCid)
+            || (bgStorageSlot && bgStorageSlot.kind === "manifest" && p.cid === bgStorageSlot.cid)
+        if (bgMatch) {
+            var cid = p.cid
+            if (bgManifestCid === cid) bgManifestCid = ""
+            releaseBgStorageSlot(cid)
             var rec = retryWorks[cid]
             if (p.success === true && rec) {
                 log("bg retry manifest found cid=" + cid + ", fetching in background")
                 clearRetryWork(cid)
-                // storage_module_plugin.h:405 — fetch(cid, isPrivate, advertise)
-                call("storage_module", "fetch", [cid, false, true], function () {}, 35000)
+                if (shareActive) {
+                    pendingBgFetches = pendingBgFetches.concat([{ cid: cid }])
+                } else {
+                    claimBgStorageSlot("fetch", cid)
+                    // storage_module_plugin.h:405 — fetch(cid, isPrivate, advertise)
+                    call("storage_module", "fetch", [cid, false, true], function (r) {
+                        if (r && !r.ok && (Catalog.isTimeoutError(r.error) || Catalog.isNoAnswerError(r.error)))
+                            markBgStorageTimedOut(cid)
+                        else
+                            releaseBgStorageSlot(cid)
+                    }, 35000)
+                }
                 rememberDownloaded(cid)
                 workAvailable(rec.work)
+            } else if (rec) {
+                rec.nextAt = Date.now() + Catalog.bgRetryBackoffMs(rec.tries || 1, lib.bgRetryBaseMs, lib.bgRetryMaxMs)
             }
             return
         }
@@ -6821,7 +7241,7 @@ Item {
     }
 
     function shelfSettled() {
-        if (!sharing && !stoppingShare && works.length > largestCatalog && !catalogBusy && !republish.running && catalogFailures < 5) {
+        if (!shareActive && !stoppingShare && works.length > largestCatalog && !catalogBusy && !republish.running && catalogFailures < 5) {
             republish.interval = 2000 + Math.floor(Math.random() * 4000)
             republish.start()
         }
@@ -7248,14 +7668,139 @@ Item {
         }, 45000)
     }
 
+    // ---- Free books from the Internet Archive ------------------------------
+
+    // One archive.org search per call; the rows carry the identifier as a string id.
+    function iaSearch(query, limit, done) {
+        if (typeof done !== "function") return
+        var lim = limit ? String(limit) : String(Catalog.FREE_IA_ROWS)
+        call("parallel_shelf_core", "iaSearch", [String(query || ""), lim], function (r) {
+            done(Catalog.readIaSearch(r))
+        }, 45000)
+    }
+
+    // The small cover JPEG archive.org keeps for a book, as a data URL ("" when there is none).
+    function iaCover(id, done) {
+        if (typeof done !== "function") return
+        var key = String(id || "")
+        if (!Catalog.isArchiveId(key)) {
+            done("")
+            return
+        }
+        if (Object.prototype.hasOwnProperty.call(iaCoverCache, key)) {
+            done(iaCoverCache[key])
+            return
+        }
+        call("parallel_shelf_core", "iaCover", [key], function (r) {
+            var url = Catalog.readIaCover(r)
+            if (url) rememberIaCover(key, url)
+            done(url)
+        }, 35000)
+    }
+
+    function rememberIaCover(key, url) {
+        if (!Object.prototype.hasOwnProperty.call(iaCoverCache, key))
+            iaCoverOrder = iaCoverOrder.concat([key])
+        iaCoverCache[key] = url
+        // Copied, not deleted from (see Catalog.without).
+        if (iaCoverOrder.length > 60) {
+            iaCoverCache = Catalog.lastKeys(iaCoverCache, iaCoverOrder, 60)
+            iaCoverOrder = iaCoverOrder.slice(-60)
+        }
+    }
+
+    // Picked file format and size for an Internet Archive item (cached per identifier).
+    function iaFiles(id, done) {
+        if (typeof done !== "function") return
+        var key = String(id || "")
+        if (!Catalog.isArchiveId(key)) {
+            done({ ok: false, id: "", picked: null, tooBig: false, oversizedBytes: 0, note: "", error: "That is not a valid Internet Archive identifier." })
+            return
+        }
+        if (Object.prototype.hasOwnProperty.call(iaFilesCache, key)) {
+            done(iaFilesCache[key])
+            return
+        }
+        call("parallel_shelf_core", "iaFiles", [key], function (r) {
+            var info = Catalog.readIaFiles(r)
+            if (info.ok) rememberIaFiles(key, info)
+            done(info)
+        }, 35000)
+    }
+
+    function rememberIaFiles(key, info) {
+        if (!Object.prototype.hasOwnProperty.call(iaFilesCache, key))
+            iaFilesOrder = iaFilesOrder.concat([key])
+        iaFilesCache[key] = info
+        // Copied, not deleted from (see Catalog.without).
+        if (iaFilesOrder.length > 60) {
+            iaFilesCache = Catalog.lastKeys(iaFilesCache, iaFilesOrder, 60)
+            iaFilesOrder = iaFilesOrder.slice(-60)
+        }
+    }
+
+    function forgetArchiveIdForPath(path) {
+        var p = Catalog.pathOf(path)
+        // Copied, not deleted from (see Catalog.without).
+        if (p && archiveIdByPath[p])
+            archiveIdByPath = Catalog.without(archiveIdByPath, p)
+    }
+
     // Cancel (or a newer download) drops the previous one. Once shared, the file is the book's source.
-    function discardFetchedForAdd() {
-        var p = fetchedForAdd
-        fetchedForAdd = ""
-        if (!p) return // the core deletes only its own staged downloads
+    function discardStagedPath(path) {
+        var p = Catalog.pathOf(path)
+        if (!p) return
+        if (fetchedForAdd === p) fetchedForAdd = ""
+        forgetArchiveIdForPath(p)
+        if (fetchedBatchForAdd && fetchedBatchForAdd.length) {
+            var kept = []
+            var i
+            for (i = 0; i < fetchedBatchForAdd.length; i++) {
+                if (fetchedBatchForAdd[i] !== p) kept.push(fetchedBatchForAdd[i])
+            }
+            fetchedBatchForAdd = kept
+        }
         call("parallel_shelf_core", "discardStaged", [p], function (r) {
             log("discard staged download: " + (r && r.ok ? "removed" : "kept") + " " + Catalog.fileNameOf(p))
         }, 15000)
+    }
+
+    function discardStagedPaths(paths) {
+        var list = Array.isArray(paths) ? paths : []
+        var seen = {}
+        var i
+        for (i = 0; i < list.length; i++) {
+            var p = Catalog.pathOf(list[i])
+            if (!p || seen[p]) continue
+            seen[p] = true
+            discardStagedPath(p)
+        }
+    }
+
+    function forgetBatchStagedPath(path) {
+        var p = Catalog.pathOf(path)
+        if (!p) return
+        if (fetchedForAdd === p) fetchedForAdd = ""
+        forgetArchiveIdForPath(p)
+        if (!fetchedBatchForAdd || !fetchedBatchForAdd.length) return
+        var kept = []
+        var i
+        for (i = 0; i < fetchedBatchForAdd.length; i++) {
+            if (fetchedBatchForAdd[i] !== p) kept.push(fetchedBatchForAdd[i])
+        }
+        fetchedBatchForAdd = kept
+    }
+
+    function discardFetchedForAdd() {
+        var todo = []
+        if (fetchedForAdd) todo.push(fetchedForAdd)
+        var i
+        for (i = 0; i < (fetchedBatchForAdd || []).length; i++) {
+            if (fetchedBatchForAdd[i]) todo.push(fetchedBatchForAdd[i])
+        }
+        fetchedForAdd = ""
+        fetchedBatchForAdd = []
+        discardStagedPaths(todo)
     }
 
     function failFreeBookFetch(why, landingUrl) {
@@ -7264,19 +7809,22 @@ Item {
         freeBookFailed(msg, String(landingUrl || ""))
     }
 
-    function startFreeBookFetch(kind, idOrUrls, title, authors, landingUrl) {
+    // kind: "gutenberg" (idOrUrls = book number), "archive" (idOrUrls = archive.org identifier,
+    // format = "epub" or "pdf") or "doi" (idOrUrls = PDF links).
+    function startFreeBookFetch(kind, idOrUrls, title, authors, landingUrl, batchMode, format) {
         if (sharing || fetchingChain) return
         var gen = ++chainFetchGen
         fetchingChain = true
         chainFetchProgress = 0.05
-        fetchFreeBookForAdd(gen, kind, idOrUrls, title, authors, landingUrl)
+        fetchFreeBookForAdd(gen, kind, idOrUrls, title, authors, landingUrl, !!batchMode, format)
     }
 
-    function fetchFreeBookForAdd(gen, kind, idOrUrls, title, authors, landingUrl) {
+    function fetchFreeBookForAdd(gen, kind, idOrUrls, title, authors, landingUrl, batchMode, format) {
         if (gen !== chainFetchGen || !fetchingChain) return
         var cleanTitle = String(title || "")
         var cleanAuthors = String(authors || "")
         var fallbackLanding = String(landingUrl || "")
+        var isBatch = !!batchMode
 
         function commitDownloaded(f, defaultSource) {
             if (gen !== chainFetchGen || !fetchingChain) return
@@ -7309,11 +7857,17 @@ Item {
                 if (typeof files.rememberCoreDataDir === "function")
                     files.rememberCoreDataDir(verifiedPath)
                 files.remember(verifiedPath, f.size)
+                if (kind === "archive")
+                    archiveIdByPath[verifiedPath] = String(idOrUrls || "")
                 fetchingChain = false
                 chainFetchStatus = ""
                 chainFetchProgress = 1
-                discardFetchedForAdd()
-                fetchedForAdd = verifiedPath
+                if (isBatch) {
+                    fetchedBatchForAdd = (fetchedBatchForAdd || []).concat([verifiedPath])
+                } else {
+                    discardFetchedForAdd()
+                    fetchedForAdd = verifiedPath
+                }
                 freeBookReady(verifiedPath, f.size, cleanTitle, cleanAuthors, f.source || defaultSource)
             })
         }
@@ -7330,6 +7884,26 @@ Item {
                 }
                 commitDownloaded(f, "Project Gutenberg")
             }, 180000)
+            return
+        }
+
+        if (kind === "archive") {
+            var iaId = String(idOrUrls || "")
+            var iaFormat = (String(format || "") === "pdf" || String(format || "") === "epub")
+                ? String(format) : "auto"
+            chainFetchStatus = "Downloading from the Internet Archive…"
+            chainFetchProgress = 0.2
+            // The core reads the book's details (30 s), then downloads with a 180 s idle timeout
+            // that restarts as bytes arrive; 10 minutes covers a 30 MB PDF on a slow line.
+            call("parallel_shelf_core", "fetchArchiveToDir", [iaId, iaFormat], function (r) {
+                if (gen !== chainFetchGen || !fetchingChain) return
+                var f = Catalog.readFreeBookFile(r, Catalog.FREE_IA_SOURCE)
+                if (!f.ok) {
+                    failFreeBookFetch(f.error, "")
+                    return
+                }
+                commitDownloaded(f, Catalog.FREE_IA_SOURCE)
+            }, 600000)
             return
         }
 
@@ -7425,7 +7999,7 @@ Item {
     function armShareWatch(stage) {
         if (!sharing) return
         if (stage) shareStage = stage
-        shareWatch.interval = Math.max(200, lib.shareTimeoutMs)
+        shareWatch.interval = Catalog.shareWatchIntervalMs(shareStage, lib.shareTimeoutMs, lib.shareWaitTimeoutMs)
         shareWatch.restart()
     }
 
@@ -7490,6 +8064,7 @@ Item {
         var done = folderDone
         folderDone = null
         if (done) done(why)
+        else if (batchSharing) _completeBatchStep(!why, why)
         else if (why) shareFailed(why)
         else shared(title, announced)
         if (waitingShare) {
@@ -7533,7 +8108,8 @@ Item {
             filename: filename,
             size: 0,
             chain: chainCid,
-            name: lnsName
+            name: lnsName,
+            archiveId: archiveIdByPath[path] || ""
         }
         republish.stop()
         sharing = true
@@ -7631,7 +8207,8 @@ Item {
     function startUploadUrl(staged) {
         var gen = shareGen
         pendingUpload = null
-        armShareWatch("upload")
+        armShareWatch("waiting")
+        var waitMs = Catalog.shareWatchIntervalMs("waiting", lib.shareTimeoutMs, lib.shareWaitTimeoutMs)
         call("storage_module", "uploadUrl", [staged, Catalog.BLOCK, true], function (opened) {
             if (gen !== shareGen || !sharing) return
             if (!opened.ok || !opened.value) {
@@ -7645,7 +8222,7 @@ Item {
                 pendingUpload = null
                 onFileUploadDone(p)
             }
-        }, Math.max(200, lib.shareTimeoutMs))
+        }, waitMs)
     }
 
     function onFileUploadDone(p) {
@@ -7731,6 +8308,12 @@ Item {
             if (draft.chain) sharedWork.chain = draft.chain
             if (draft.name) sharedWork.name = draft.name
             if (draft.cover) sharedWork.cover = draft.cover
+            if (!coverFileOk[cid]) {
+                // In place, as checkCoverFile does; the rev tells the cards.
+                coverFileOk[cid] = true
+                if (!coverFileRevSoon.running)
+                    coverFileRevSoon.start()
+            }
             works = stampLocals(Catalog.keepShare(works, sharedWork))
             persistShelf()
             if (folderDone) {           // the list goes out once for many (sendHeldList)
@@ -7857,11 +8440,88 @@ Item {
         endShare()
     }
 
+    function startBatchShare(jobs) {
+        if (formSharing || !Array.isArray(jobs) || !jobs.length)
+            return false
+        batchSharing = true
+        _batchShareQueue = jobs.slice()
+        _batchSharePos = 0
+        _batchShareCurrentRow = -1
+        _batchShareCurrentPath = ""
+        batchShareTotal = jobs.length
+        batchShareIndex = 1
+        _batchSharedCount = 0
+        _batchFailedCount = 0
+        _batchAlreadyCount = 0
+        _batchAnyAnnounced = false
+        _runNextBatchShare()
+        return true
+    }
+
+    function _runNextBatchShare() {
+        if (!batchSharing) return
+        if (_batchSharePos >= _batchShareQueue.length) {
+            var sc = _batchSharedCount
+            var fc = _batchFailedCount
+            var ac = _batchAlreadyCount
+            var ann = _batchAnyAnnounced
+            _batchShareQueue = []
+            _batchSharePos = 0
+            _batchShareCurrentRow = -1
+            _batchShareCurrentPath = ""
+            batchShareIndex = 0
+            batchShareTotal = 0
+            batchSharing = false
+            batchShareFinished(sc, fc, ann, ac)
+            return
+        }
+        var cur = _batchShareQueue[_batchSharePos]
+        _batchShareCurrentRow = cur.rowIndex
+        _batchShareCurrentPath = String(cur.path || "")
+        batchShareIndex = _batchSharePos + 1
+        batchRowStarted(cur.rowIndex, _batchSharePos + 1, batchShareTotal)
+        share(cur.title, cur.author, cur.path, null)
+    }
+
+    function _completeBatchStep(ok, err) {
+        if (!batchSharing) return
+        var rowIdx = _batchShareCurrentRow
+        var curPath = _batchShareCurrentPath
+        _batchShareCurrentRow = -1
+        _batchShareCurrentPath = ""
+        if (ok) {
+            forgetBatchStagedPath(curPath)
+            _batchSharedCount++
+            if (deliveryState === "running") _batchAnyAnnounced = true
+        } else if (String(err || "") === Catalog.ALREADY_ON_SHELF) {
+            // Already on the shelf: done, not a failure. Its new download stays staged so that
+            // Done/Cancel deletes it (no second copy of the book).
+            _batchAlreadyCount++
+        } else {
+            _batchFailedCount++
+        }
+        batchRowFinished(rowIdx, !!ok, ok ? "" : String(err || "The upload failed."))
+        _batchSharePos++
+        Qt.callLater(_runNextBatchShare)
+    }
+
+    function cancelBatchShare() {
+        batchSharing = false
+        _batchShareQueue = []
+        _batchSharePos = 0
+        _batchShareCurrentRow = -1
+        _batchShareCurrentPath = ""
+        batchShareIndex = 0
+        batchShareTotal = 0
+        if (sharing) cancelShare()
+    }
+
     function failShare(why) {
         if (!sharing) return
+        var msg = plainShareError(why)
         shareProgress = 0
         endShare()
-        shareEnded("", false, plainShareError(why))
+        shareEnded("", false, msg)
     }
 
     function endShare() {
@@ -8001,22 +8661,52 @@ Item {
             writeThenUpload()
         }
 
-        if (ext === "pdf" && typeof files.renderPageDataUrl === "function") {
-            files.renderPageDataUrl(bookCid, 0, 400, function (dataUrl) {
+        function coverFromBook() {
+            if (ext === "pdf" && typeof files.renderPageDataUrl === "function") {
+                files.renderPageDataUrl(bookCid, 0, 400, function (dataUrl) {
+                    if (gen !== shareGen || !sharing) return
+                    uploadCover(Catalog.pngFromDataUrl(dataUrl))
+                })
+                return
+            }
+            if (ext === "epub" && typeof files.epubInfo === "function") {
+                files.epubInfo(bookCid, function (info) {
+                    if (gen !== shareGen || !sharing) return
+                    var dataUrl = (info && info.coverDataUrl) ? String(info.coverDataUrl) : ""
+                    uploadCover(Catalog.rasterFromDataUrl(dataUrl))
+                })
+                return
+            }
+            finish("")
+        }
+
+        // An Internet Archive book shares the cover JPEG archive.org keeps for it;
+        // a tiny, blank, or broken placeholder falls back to the book's own cover.
+        var archiveId = (draft && draft.archiveId) ? String(draft.archiveId) : ""
+        if (archiveId) {
+            iaCover(archiveId, function (dataUrl) {
                 if (gen !== shareGen || !sharing) return
-                uploadCover(Catalog.pngFromDataUrl(dataUrl))
+                var iaBytes = Catalog.rasterFromDataUrl(dataUrl)
+                var decision = Catalog.iaCoverDecision(dataUrl)
+                if (decision === "use" && iaBytes) {
+                    uploadCover(iaBytes)
+                    return
+                }
+                if (decision === "probe" && iaBytes && typeof coverShrink.probe === "function") {
+                    coverShrink.probe(dataUrl, function (verdict) {
+                        if (gen !== shareGen || !sharing) return
+                        if (Catalog.iaCoverDecision(dataUrl, verdict) === "use")
+                            uploadCover(iaBytes)
+                        else
+                            coverFromBook()
+                    })
+                    return
+                }
+                coverFromBook()
             })
             return
         }
-        if (ext === "epub" && typeof files.epubInfo === "function") {
-            files.epubInfo(bookCid, function (info) {
-                if (gen !== shareGen || !sharing) return
-                var dataUrl = (info && info.coverDataUrl) ? String(info.coverDataUrl) : ""
-                uploadCover(Catalog.rasterFromDataUrl(dataUrl))
-            })
-            return
-        }
-        finish("")
+        coverFromBook()
     }
 
     // Real sizes by CID, as Storage gives them. A cover file of another size
@@ -8033,6 +8723,25 @@ Item {
             var n = cover && storedSizes[cover] && files ? files.fileSize(coverDestPath(cover)) : 0
             if (n >= 24 && !coverWhole(cover, n)) fetchCatalogCover(cover, function () {})
         }
+    }
+
+    function pumpCoverFetches() {
+        if (shareActive || !pendingCoverQueue.length) return
+        var now = Date.now()
+        if (bgStorageSlot && !Catalog.isBgSlotBusy(bgStorageSlot, now))
+            bgStorageSlot = null
+        if (!Catalog.canStartBackgroundStorage({
+                storageRunning: storageState === "running",
+                shareActive: shareActive,
+                hasJob: !!job,
+                bgSlot: bgStorageSlot,
+                now: now
+            }))
+            return
+        var nextCover = pendingCoverQueue[0]
+        pendingCoverQueue = pendingCoverQueue.slice(1)
+        if (nextCover && typeof nextCover.run === "function")
+            nextCover.run()
     }
 
     function fetchCatalogCover(coverCid, done) {
@@ -8065,17 +8774,26 @@ Item {
         next[coverCid] = rec
         coverFetches = next
         var coverSettled = false
+        var coverSlotClaimed = false
 
         // fresh: the cover was just downloaded. One already on disk is not
         // news: announcing it made every card ask again, find it again, and
-        // announce it again, without end.
-        function settle(path, fresh) {
+        // announce it again, without end. timedOut: Storage did not answer,
+        // so the one background Storage slot stays held for a while.
+        function settle(path, fresh, timedOut) {
             if (coverSettled)
                 return
             coverSettled = true
             var cur = coverFetches[coverCid]
             var waiters = (cur && cur.waiters) ? cur.waiters.slice(0) : []
             coverFetches = Catalog.without(coverFetches, coverCid)
+            if (coverSlotClaimed) {
+                coverSlotClaimed = false
+                if (timedOut)
+                    markBgStorageTimedOut(coverCid)
+                else
+                    releaseBgStorageSlot(coverCid)
+            }
             if (path) {
                 clearCoverRetry(coverCid)
                 if (fresh) {
@@ -8093,14 +8811,14 @@ Item {
 
         function ready(n, fresh) {
             if (coverWhole(coverCid, n)) {
-                settle(dest, !!fresh)
+                settle(dest, !!fresh, false)
                 return true
             }
             return false
         }
 
-        function failCover() {
-            settle("")
+        function failCover(timedOut) {
+            settle("", false, !!timedOut)
             scheduleCoverRetry(coverCid)
         }
 
@@ -8109,6 +8827,11 @@ Item {
         function pollUntil(t0, before) {
             if (coverSettled)
                 return
+            if (shareActive) {
+                // Pause disk polling while a share is active; resume via retry after share ends.
+                failCover(false)
+                return
+            }
             files.coreFileSize(dest, function (r) {
                 var n = Number(r && r.ok ? r.value : -1)
                 if ((storedSizes[coverCid] || n === before) && coverWhole(coverCid, n)) {
@@ -8119,7 +8842,7 @@ Item {
                 if (n > before)
                     t0 = Date.now()
                 if (Date.now() - t0 >= lib.coverTimeoutMs) {
-                    failCover()
+                    failCover(true)
                     return
                 }
                 afterMs(400, function () { pollUntil(t0, n) })
@@ -8146,14 +8869,38 @@ Item {
                 return
             }
             function go() {
+                if (coverSettled) return
+                if (!Catalog.canStartBackgroundStorage({
+                        storageRunning: storageState === "running",
+                        shareActive: shareActive,
+                        hasJob: !!job,
+                        bgSlot: bgStorageSlot,
+                        now: Date.now()
+                    })) {
+                    pendingCoverQueue = pendingCoverQueue.concat([{ cid: coverCid, run: go }])
+                    return
+                }
+                if (!claimBgStorageSlot("cover", coverCid)) {
+                    pendingCoverQueue = pendingCoverQueue.concat([{ cid: coverCid, run: go }])
+                    return
+                }
+                coverSlotClaimed = true
                 stampLog("Fetching a cover for " + bookPhraseForCid(coverCid) + ".")
                 call("storage_module", "downloadToUrl",
                      [coverCid, dest, false, Catalog.BLOCK, false, true], function (accepted) {
-                    if (accepted && (accepted.ok || Catalog.alreadyInitialized(accepted.error)))
+                    if (coverSettled)
+                        return
+                    if (accepted && (accepted.ok || Catalog.alreadyInitialized(accepted.error))) {
                         pollUntil(Date.now(), -1)
-                    else if (!coverSettled)
-                        failCover()
+                        return
+                    }
+                    var err = accepted && accepted.error ? String(accepted.error) : ""
+                    failCover(Catalog.isTimeoutError(err) || Catalog.isNoAnswerError(err))
                 }, Math.max(200, lib.coverTimeoutMs + 2000))
+            }
+            if (shareActive) {
+                pendingCoverQueue = pendingCoverQueue.concat([{ cid: coverCid, run: startDownload }])
+                return
             }
             if (typeof files.ensureDir === "function") {
                 files.ensureDir(dest, function () { go() })
@@ -8169,6 +8916,11 @@ Item {
         function checkDisk(t0) {
             if (coverSettled)
                 return
+            // A share is running: no background disk or Storage work until it ends.
+            if (shareActive) {
+                pendingCoverQueue = pendingCoverQueue.concat([{ cid: coverCid, run: function () { checkDisk(Date.now()) } }])
+                return
+            }
             if (ready(files.fileSize(dest))) return
             if (typeof files.coreFileSize !== "function") {
                 if (typeof files.probe === "function") {
@@ -8341,8 +9093,9 @@ Item {
         announce(true)
         if (forThisShare) {
             var title = draft ? draft.title : ""
+            forgetArchiveIdForPath(fileSource)
             endShare()
-            fetchedForAdd = ""
+            if (!batchSharing) fetchedForAdd = ""
             shareEnded(title, deliveryState === "running", "")
         }
         if (catalogStale) {
@@ -8377,8 +9130,9 @@ Item {
                 failShare("Logos Storage did not answer. Try again.")
             } else {
                 var title = draft ? draft.title : ""
+                forgetArchiveIdForPath(fileSource)
                 endShare()
-                fetchedForAdd = ""
+                if (!batchSharing) fetchedForAdd = ""
                 shareEnded(title, false, "")
             }
         } else if (retryForShare) {
@@ -8770,7 +9524,13 @@ Item {
                 try { url = String(coverShrinkCanvas.toDataURL("image/png") || "") } catch (e2) { url = "" }
                 bytes = Catalog.rasterFromDataUrl(url)
             }
-            if (bytes && Catalog.isJpeg(bytes) && Catalog.inlineCoverLooksBlank(Catalog.b64encode(bytes))) {
+            var b64 = bytes ? Catalog.b64encode(bytes) : ""
+            // Small for its size: look at the pixels just drawn. The size rule
+            // alone missed small white ones (an 867-byte white JPEG at 1x) and
+            // cannot tell a plain cover from a white one.
+            if (b64 && Catalog.inlineCoverMaybeBlank(b64))
+                Catalog.rememberInlineCoverPixels(b64, canvasVerdict())
+            if (b64 && Catalog.inlineCoverLooksBlank(b64)) {
                 if (thumbJob.viaUrl) {
                     giveUpBlank()
                     return
@@ -8791,6 +9551,129 @@ Item {
             if (typeof cb === "function")
                 cb(bytes && bytes.length <= Catalog.COVER_PNG_MAX ? url : "")
             Qt.callLater(nextJob)
+        }
+
+        // What the shrink canvas holds now. It is filled white before the
+        // picture is drawn, so a picture that did not draw reads as blank too
+        // (and is tried once more through the URL route).
+        function canvasVerdict() {
+            try {
+                var ctx = coverShrinkCanvas.getContext("2d")
+                var img = ctx ? ctx.getImageData(0, 0, coverShrinkCanvas.width, coverShrinkCanvas.height) : null
+                return Catalog.coverPixelVerdict(img ? img.data : null)
+            } catch (e) {
+                return "unknown"
+            }
+        }
+
+        // ---- Pixel look at a finished small cover -----------------------
+        // probe(dataUrl, done): draws the picture on a small canvas filled
+        // magenta first and calls done("blank" | "picture" | "unknown").
+        // "unknown" when it did not draw (magenta left) or in time.
+        property var probeJobs: []
+        property var probeJob: null
+
+        Canvas {
+            id: coverProbeCanvas
+            width: 48
+            height: 72
+            renderTarget: Canvas.Image
+            renderStrategy: Canvas.Immediate
+            property bool armed: false
+            onImageLoaded: {
+                var job = coverShrink.probeJob
+                if (!job || armed)
+                    return
+                if (isImageError(job.url)) {
+                    coverShrink.endProbe("unknown")
+                    return
+                }
+                if (isImageLoaded(job.url)) {
+                    armed = true
+                    requestPaint()
+                }
+            }
+            onPaint: {
+                var job = coverShrink.probeJob
+                if (!armed || !job)
+                    return
+                var ctx = getContext("2d")
+                if (!ctx)
+                    return
+                ctx.reset()
+                ctx.fillStyle = "#ff00ff"
+                ctx.fillRect(0, 0, width, height)
+                ctx.drawImage(job.url, 0, 0, width, height)
+                job.drawn = true
+            }
+            onPainted: {
+                var job = coverShrink.probeJob
+                if (job && job.drawn)
+                    Qt.callLater(coverShrink.readProbe)
+            }
+        }
+
+        Timer {
+            id: probeGuard
+            interval: 3000
+            onTriggered: coverShrink.endProbe("unknown")
+        }
+
+        function probe(dataUrl, done) {
+            if (typeof done !== "function")
+                done = function () {}
+            var url = String(dataUrl || "")
+            if (!url) {
+                done("unknown")
+                return
+            }
+            probeJobs.push({ url: url, done: done, drawn: false })
+            if (!probeJob)
+                nextProbe()
+        }
+
+        function nextProbe() {
+            if (probeJob || !probeJobs.length)
+                return
+            probeJob = probeJobs.shift()
+            coverProbeCanvas.armed = false
+            probeGuard.restart()
+            coverProbeCanvas.loadImage(probeJob.url)
+            if (coverProbeCanvas.isImageError(probeJob.url)) {
+                endProbe("unknown")
+                return
+            }
+            if (coverProbeCanvas.isImageLoaded(probeJob.url)) {
+                coverProbeCanvas.armed = true
+                coverProbeCanvas.requestPaint()
+            }
+        }
+
+        function readProbe() {
+            var job = probeJob
+            if (!job || !job.drawn)
+                return
+            var verdict = "unknown"
+            try {
+                var ctx = coverProbeCanvas.getContext("2d")
+                var img = ctx.getImageData(0, 0, coverProbeCanvas.width, coverProbeCanvas.height)
+                verdict = Catalog.coverPixelVerdict(img ? img.data : null, [255, 0, 255])
+            } catch (e) {
+                verdict = "unknown"
+            }
+            endProbe(verdict)
+        }
+
+        function endProbe(verdict) {
+            var job = probeJob
+            if (!job)
+                return
+            probeGuard.stop()
+            probeJob = null
+            coverProbeCanvas.armed = false
+            try { coverProbeCanvas.unloadImage(job.url) } catch (e) {}
+            try { job.done(verdict) } catch (e2) {}
+            Qt.callLater(nextProbe)
         }
     }
 

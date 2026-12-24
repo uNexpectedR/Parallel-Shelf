@@ -1047,24 +1047,152 @@ function inlineCoverLooksBlank(raw) {
 
 function inlineCoverLooksBlankUncached(raw) {
     var b64 = cleanInlineCover(raw)
-    if (!b64 || b64.length > 12000) return false
-    var bytes = b64decode(b64.replace(/[^A-Za-z0-9+/]/g, ""))
-    if (!isJpeg(bytes)) return false
-    var i = 2
-    while (i + 9 < bytes.length) {
-        if (bytes.charCodeAt(i) !== 0xFF) { i++; continue }
-        var m = bytes.charCodeAt(i + 1)
-        if (m === 0xD8 || m === 0x01 || (m >= 0xD0 && m <= 0xD7) || m === 0xFF) { i += (m === 0xFF ? 1 : 2); continue }
-        var len = (bytes.charCodeAt(i + 2) << 8) | bytes.charCodeAt(i + 3)
-        if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC) {
-            var h = (bytes.charCodeAt(i + 5) << 8) | bytes.charCodeAt(i + 6)
-            var w = (bytes.charCodeAt(i + 7) << 8) | bytes.charCodeAt(i + 8)
-            if (!(w > 32 && h > 32)) return false
-            return bytes.length / (w * h) < 0.05
-        }
-        i += 2 + len
+    if (!b64) return false
+    // What its pixels said wins over its size: a plain one-colour cover can
+    // be as small as a white one, and a white one can be bigger than the rule.
+    var seen = _pixelVerdicts[b64]
+    if (seen === "blank") return true
+    if (seen === "picture") return false
+    if (b64.length > 12000) return false
+    var size = inlineCoverSize(b64)
+    if (!size || size.kind !== "jpeg") return false
+    return size.bytes / (size.width * size.height) < INLINE_BLANK_RATIO
+}
+
+// Bytes a pixel under which a small JPEG is called blank by its size alone.
+var INLINE_BLANK_RATIO = 0.05
+// Bytes a pixel under which a small cover may be blank and its pixels are
+// looked at before it is kept or sent. A white JPEG drawn at 1x (96 px wide)
+// is ~0.06 bytes a pixel, above INLINE_BLANK_RATIO; so is a tiny plain cover.
+var INLINE_MAYBE_BLANK_RATIO = 0.16
+// A pixel with a channel darker than this is ink; a blank cover has (almost) none.
+var INLINE_INK_LEVEL = 235
+
+// { kind: "jpeg" | "png", width, height, bytes } from raw JPEG/PNG bytes;
+// null when the header is missing or dimensions are out of bounds.
+function rasterImageSize(bytes) {
+    if (!bytes || typeof bytes !== "string" || bytes.length < 24) return null
+    var w = 0
+    var h = 0
+    var kind = ""
+    var u32 = function (at) {
+        return ((bytes.charCodeAt(at) << 24) >>> 0) + (bytes.charCodeAt(at + 1) << 16)
+            + (bytes.charCodeAt(at + 2) << 8) + bytes.charCodeAt(at + 3)
     }
-    return false
+    if (isPng(bytes) && bytes.length >= 24) {
+        kind = "png"
+        w = u32(16)
+        h = u32(20)
+    } else if (isJpeg(bytes)) {
+        var i = 2
+        while (i + 9 < bytes.length) {
+            if (bytes.charCodeAt(i) !== 0xFF) { i++; continue }
+            var m = bytes.charCodeAt(i + 1)
+            if (m === 0xD8 || m === 0x01 || (m >= 0xD0 && m <= 0xD7) || m === 0xFF) { i += (m === 0xFF ? 1 : 2); continue }
+            var len = (bytes.charCodeAt(i + 2) << 8) | bytes.charCodeAt(i + 3)
+            if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC) {
+                kind = "jpeg"
+                h = (bytes.charCodeAt(i + 5) << 8) | bytes.charCodeAt(i + 6)
+                w = (bytes.charCodeAt(i + 7) << 8) | bytes.charCodeAt(i + 8)
+                break
+            }
+            i += 2 + len
+        }
+    }
+    if (!kind || !(w > 0 && h > 0) || w > 4096 || h > 4096) return null
+    return { kind: kind, width: w, height: h, bytes: bytes.length }
+}
+
+// { kind: "jpeg" | "png", width, height, bytes } of a small inline cover,
+// read from its header; null when it is not one or its size is unknown.
+function inlineCoverSize(raw) {
+    var b64 = cleanInlineCover(raw)
+    if (!b64 || b64.length > COVER_INLINE_MAX) return null
+    var bytes = b64decode(b64.replace(/[^A-Za-z0-9+/]/g, ""))
+    var size = rasterImageSize(bytes)
+    if (!size || !(size.width > 32 && size.height > 32)) return null
+    return size
+}
+
+// Cheap first filter: true when a small cover is small enough for its size
+// that it may be blank, so its pixels should be looked at. False for most
+// real pictures, which then need no pixel look at all.
+function inlineCoverMaybeBlank(raw) {
+    var size = inlineCoverSize(raw)
+    if (!size) return false
+    return size.bytes / (size.width * size.height) < INLINE_MAYBE_BLANK_RATIO
+}
+
+// What the pixels of a drawn cover say. `data` is RGBA bytes, as Canvas
+// getImageData().data gives them. `unpainted` is an optional [r, g, b] the
+// canvas was filled with before the picture was drawn on it: pixels still that
+// colour mean the picture did not draw, and the answer is "unknown" when they
+// are most of it. Otherwise "blank" when (almost) no pixel has a channel darker
+// than INLINE_INK_LEVEL (white or near-white), else "picture". A dark cover is
+// all ink; a plain one (one flat colour, or white with a title) has plenty.
+function coverPixelVerdict(data, unpainted) {
+    var n = data ? Math.floor(Number(data.length) / 4) : 0
+    if (!(n > 0)) return "unknown"
+    var ink = 0
+    var left = 0
+    var bg = unpainted && unpainted.length >= 3 ? unpainted : null
+    var i
+    for (i = 0; i < n * 4; i += 4) {
+        var r = Number(data[i])
+        var g = Number(data[i + 1])
+        var b = Number(data[i + 2])
+        if (bg && Math.abs(r - bg[0]) <= 12 && Math.abs(g - bg[1]) <= 12 && Math.abs(b - bg[2]) <= 12) {
+            left++
+            continue
+        }
+        if (r < INLINE_INK_LEVEL || g < INLINE_INK_LEVEL || b < INLINE_INK_LEVEL)
+            ink++
+    }
+    if (bg && left * 2 > n) return "unknown"
+    // A few stray JPEG specks on white are still a blank page.
+    return ink <= Math.max(2, Math.floor(n * 0.004)) ? "blank" : "picture"
+}
+
+// Same, as a yes/no: true only when the pixels say "blank".
+function pixelsLookBlank(data, unpainted) {
+    return coverPixelVerdict(data, unpainted) === "blank"
+}
+
+// Pixel verdicts of small covers ("blank", "picture" or "unknown") by their
+// base64 text, as the app found them by drawing the picture. Kept apart from
+// the answer memo so a memo reset does not forget them. inlineCoverLooksBlank
+// follows a "blank" or "picture" verdict over the size rule.
+var _pixelVerdicts = {}
+var _pixelVerdictCount = 0
+
+function rememberInlineCoverPixels(raw, verdict) {
+    var b64 = cleanInlineCover(raw)
+    if (!b64 || (verdict !== "blank" && verdict !== "picture" && verdict !== "unknown"))
+        return
+    if (_pixelVerdicts[b64] === undefined && ++_pixelVerdictCount > 4000) {
+        _pixelVerdicts = {}
+        _pixelVerdictCount = 1
+    }
+    _pixelVerdicts[b64] = verdict
+    // Answers remembered before this verdict may be wrong now.
+    _blankMemo = {}
+    _blankCount = 0
+}
+
+// "blank", "picture", "unknown" or "" (never looked at).
+function inlineCoverPixelVerdict(raw) {
+    var b64 = cleanInlineCover(raw)
+    return b64 && _pixelVerdicts[b64] ? _pixelVerdicts[b64] : ""
+}
+
+// True when a small cover still needs a look at its pixels before it is kept
+// or sent: its size says it may be blank (the size rule is only the first
+// filter: a plain or dark cover can be as small as a white one) and nobody has
+// looked at its pixels yet.
+function inlineCoverNeedsPixelLook(raw) {
+    var b64 = cleanInlineCover(raw)
+    if (!b64 || _pixelVerdicts[b64]) return false
+    return inlineCoverMaybeBlank(b64)
 }
 
 // Same list with EPUB books moved after everything else, order kept.
@@ -1282,8 +1410,12 @@ function takeWork(map, order, work, keepSource, shared) {
         }
         var inCover = cleanText(work.cover, 200)
         if (inCover && !existing.cover) mine().cover = inCover
+        // A blank white thumbnail is no thumbnail: it never takes the place
+        // of a real one, and a real one that comes later replaces it.
         var inPng = cleanInlineCover(work.coverPng)
-        if (inPng && !existing.coverPng) mine().coverPng = inPng
+        if (inPng && !inlineCoverLooksBlank(inPng)
+                && (!existing.coverPng || inlineCoverLooksBlank(existing.coverPng)))
+            mine().coverPng = inPng
         return
     }
     if (order.length >= WORKS_MAX) return
@@ -1312,7 +1444,7 @@ function takeWork(map, order, work, keepSource, shared) {
     var cover = cleanText(work.cover, 200)
     if (cover) item.cover = cover
     var png = cleanInlineCover(work.coverPng)
-    if (png) item.coverPng = png
+    if (png && !inlineCoverLooksBlank(png)) item.coverPng = png
     if (shared && sameCleanWork(item, work)) {
         item = work
         shared.add(item)
@@ -1358,9 +1490,12 @@ function catalogUpdate(existing, w, now, deliveredAt) {
         (up = up || {}).addedAt = addedAt
     var inCover = cleanText(w.cover, 200)
     if (inCover && !existing.cover) (up = up || {}).cover = inCover
-    if (w.coverPng && !existing.coverPng) {
+    // A blank white thumbnail is no thumbnail (as in takeWork): it never
+    // takes the place of a real one, and a real one replaces it.
+    if (w.coverPng && (!existing.coverPng || inlineCoverLooksBlank(existing.coverPng))) {
         var inPng = cleanInlineCover(w.coverPng)
-        if (inPng) (up = up || {}).coverPng = inPng
+        if (inPng && inPng !== existing.coverPng && !inlineCoverLooksBlank(inPng))
+            (up = up || {}).coverPng = inPng
     }
     return up
 }
@@ -2287,7 +2422,8 @@ function packInlineCovers(pointer, byCid, cap, turn) {
     var i
     for (i = picked.length - 1; i >= 0; i--) {
         var has = byCid[cleanText(picked[i] && picked[i].cid, 200)]
-        if (has && cleanInlineCover(has.coverPng))
+        var hasPng = has ? cleanInlineCover(has.coverPng) : ""
+        if (hasPng && !inlineCoverLooksBlank(hasPng))
             order.push(i)
     }
     var start = order.length ? (Math.max(0, Math.floor(Number(turn) || 0)) % order.length) : 0
@@ -2297,7 +2433,8 @@ function packInlineCovers(pointer, byCid, cap, turn) {
         i = order[j]
         var src = byCid[cleanText(picked[i] && picked[i].cid, 200)]
         var png = src ? cleanInlineCover(src.coverPng) : ""
-        if (!png)
+        // A blank white thumbnail is never sent: others would show a white card.
+        if (!png || inlineCoverLooksBlank(png))
             continue
         var withPng = {}
         var k
@@ -3684,6 +3821,45 @@ var FREE_BOOKS_CREDIT = "Books from Project Gutenberg, public domain in the USA.
 var FREE_DOI_NO_COPY = "No free copy of this paper was found."
 var FREE_DOI_CREDIT = "Papers found through OpenAlex. Only free, legal copies are listed."
 var FREE_BOOK_BYTES_MAX = 314572800 // 300 MiB
+var FREE_LARGE_BOOK_BYTES = 20000000 // 20 MB warning threshold
+
+function freeBookFormatOf(format, pathOrName, contentType) {
+    var f = String(format || "").replace(/^\s+|\s+$/g, "").toLowerCase()
+    if (f === "epub" || f === "pdf" || f === "txt") return f
+    var ct = String(contentType || "").toLowerCase()
+    if (ct.indexOf("epub") >= 0) return "epub"
+    if (ct.indexOf("pdf") >= 0) return "pdf"
+    if (ct.indexOf("text/plain") >= 0) return "txt"
+    var name = String(pathOrName || "").replace(/^\s+|\s+$/g, "").toLowerCase()
+    if (/\.epub$/.test(name)) return "epub"
+    if (/\.pdf$/.test(name)) return "pdf"
+    if (/\.txt$/.test(name)) return "txt"
+    return ""
+}
+
+function freeBookFormatLabel(format, pathOrName, contentType) {
+    var f = freeBookFormatOf(format, pathOrName, contentType)
+    if (f === "epub") return "EPUB"
+    if (f === "pdf") return "PDF"
+    if (f === "txt") return "TXT"
+    return ""
+}
+
+function freeBookSizeLabel(bytes) {
+    var n = Number(bytes)
+    if (!isFinite(n) || n <= 0) return ""
+    if (n < 100000) return sizeLabel(n)
+    if (n < 10000000) return (Math.round(n / 100000) / 10) + " MB"
+    var whole = Math.round(n / 1000000)
+    if (n > FREE_LARGE_BOOK_BYTES && whole <= Math.round(FREE_LARGE_BOOK_BYTES / 1000000))
+        return (Math.round(n / 100000) / 10) + " MB"
+    return whole + " MB"
+}
+
+function isLargeFreeBook(bytes) {
+    var n = Number(bytes)
+    return isFinite(n) && n > FREE_LARGE_BOOK_BYTES
+}
 
 function normalizeDoiInput(raw) {
     if (typeof raw !== "string") return ""
@@ -3849,15 +4025,957 @@ function readFreeBookFile(result, defaultSource) {
             || !isSha256Hex(sha) || !(size > 0) || size > FREE_BOOK_BYTES_MAX) {
         return { ok: false, error: "Could not save the downloaded file.", landingUrl: "" }
     }
+    var ct = String(val.contentType || val.content_type || "").replace(/^\s+|\s+$/g, "")
+    var fname = String(val.filename || "").replace(/^\s+|\s+$/g, "")
     return {
         ok: true,
         path: path,
         size: size,
         sha256: sha,
-        contentType: String(val.contentType || val.content_type || "").replace(/^\s+|\s+$/g, ""),
-        filename: String(val.filename || "").replace(/^\s+|\s+$/g, ""),
+        contentType: ct,
+        filename: fname,
+        format: freeBookFormatOf(val.format, fname || path, ct),
         source: String(val.source || fallbackSource).replace(/^\s+|\s+$/g, ""),
         error: "",
         landingUrl: ""
     }
+}
+
+// ---- Free books from the Internet Archive ---------------------------------
+
+var FREE_GUTENBERG_SOURCE = "Project Gutenberg"
+var FREE_IA_SOURCE = "Internet Archive"
+var FREE_IA_EMPTY = "No free book on the Internet Archive matches that."
+var FREE_IA_ROWS = 30
+var FREE_IA_EPUB_OCR_NOTE = "The text was read by machine from a scan, so small slips happen."
+
+// Books are public domain in the USA from 1 January of the 96th year after publication
+// (1930 and earlier in 2026). The core searches with the same year.
+function iaCutoffYear(now) {
+    var d = (now && typeof now.getFullYear === "function") ? now : new Date()
+    return d.getFullYear() - 96
+}
+
+function iaCreditLine(cutoff) {
+    var y = Math.floor(Number(cutoff) || 0)
+    if (!(y > 0)) y = iaCutoffYear()
+    return "Books from the Internet Archive (archive.org). Only books published " + y
+        + " or earlier that are free to download."
+}
+
+function freeBooksCreditLine(cutoff) {
+    var y = Math.floor(Number(cutoff) || 0)
+    if (!(y > 0)) y = iaCutoffYear()
+    return "Books from Project Gutenberg (public domain in the USA) and the Internet Archive (archive.org, only books published "
+        + y + " or earlier that are free to download). Check the law where you live."
+}
+
+function iaReviewYearNote(cutoff) {
+    var y = Math.floor(Number(cutoff) || 0)
+    if (!(y > 0)) y = iaCutoffYear()
+    return "Year from archive.org, which is often wrong. Share it only if you know it was first published in "
+        + y + " or earlier."
+}
+
+function isArchiveId(raw) {
+    var s = typeof raw === "string" ? raw : ""
+    return /^[A-Za-z0-9._-]{1,100}$/.test(s) && s !== "." && s !== ".."
+}
+
+function readIaFiles(result) {
+    if (!result || !result.ok) {
+        var err = result && result.error ? String(result.error) : ""
+        if (isNoAnswerError(err))
+            return { ok: false, id: "", picked: null, tooBig: false, oversizedBytes: 0, note: "", error: "The Internet Archive did not answer in time. Try again." }
+        return { ok: false, id: "", picked: null, tooBig: false, oversizedBytes: 0, note: "", error: err || "Could not read this book's details from the Internet Archive." }
+    }
+    var val = unwrapJson(result.value)
+    if (!val || typeof val !== "object") {
+        return { ok: false, id: "", picked: null, tooBig: false, oversizedBytes: 0, note: "", error: "Could not read this book's details from the Internet Archive." }
+    }
+    var picked = null
+    if (val.picked && typeof val.picked === "object") {
+        var pf = freeBookFormatOf(val.picked.format, val.picked.name)
+        var ps = Number(val.picked.size)
+        if (pf === "epub" || pf === "pdf") {
+            picked = {
+                format: pf,
+                name: cleanText(val.picked.name, 512),
+                size: (isFinite(ps) && ps > 0) ? Math.floor(ps) : 0
+            }
+        }
+    }
+    var oversized = Number(val.oversizedBytes)
+    return {
+        ok: true,
+        id: cleanText(val.id, 100),
+        picked: picked,
+        tooBig: val.tooBig === true,
+        oversizedBytes: (isFinite(oversized) && oversized > 0) ? Math.floor(oversized) : 0,
+        note: cleanText(val.note, 240),
+        error: ""
+    }
+}
+
+function iaRowSizePreview(info) {
+    if (!info || info.state === "loading")
+        return { text: "Checking size…", large: false, unusable: false }
+    if (info.state === "error")
+        return { text: "Size unknown", large: false, unusable: false }
+    if (info.state === "ready" && info.usable === false) {
+        return {
+            text: cleanText(info.note, 240) || "This book has no EPUB or PDF copy on the Internet Archive.",
+            large: false,
+            unusable: true
+        }
+    }
+    var fmt = freeBookFormatLabel(info.format)
+    var sz = freeBookSizeLabel(info.size)
+    var large = isLargeFreeBook(info.size)
+    var parts = []
+    if (fmt) parts.push(fmt)
+    if (sz) parts.push(sz)
+    if (large) parts.push("large")
+    return {
+        text: parts.length ? parts.join(" · ") : "Size unknown",
+        large: large,
+        unusable: false
+    }
+}
+
+function freeSelectionSummary(selectedBooks, iaFileInfo) {
+    var list = Array.isArray(selectedBooks) ? selectedBooks : []
+    var infos = (iaFileInfo && typeof iaFileInfo === "object") ? iaFileInfo : {}
+    var count = list.length
+    var knownBytes = 0
+    var knownCount = 0
+    var unknownCount = 0
+    var largeCount = 0
+    var i
+    for (i = 0; i < list.length; i++) {
+        var it = list[i]
+        if (!it) continue
+        var bytes = 0
+        if (it.source === "archive") {
+            var info = infos[String(it.id)]
+            if (info && info.state === "ready" && info.usable !== false && Number(info.size) > 0)
+                bytes = Number(info.size)
+        } else if (Number(it.size) > 0) {
+            bytes = Number(it.size)
+        }
+        if (bytes > 0) {
+            knownBytes += bytes
+            knownCount++
+            if (isLargeFreeBook(bytes))
+                largeCount++
+        } else {
+            unknownCount++
+        }
+    }
+    var totalLabel = freeBookSizeLabel(knownBytes)
+    var countText = count + " selected"
+    if (totalLabel)
+        countText += " · about " + totalLabel
+    var largeWarning = ""
+    if (largeCount > 0) {
+        var limitMb = Math.round(FREE_LARGE_BOOK_BYTES / 1000000)
+        largeWarning = (largeCount === 1
+            ? "1 of the picked books is"
+            : (largeCount + " of the picked books are"))
+            + " over " + limitMb + " MB (total about " + totalLabel + ")."
+    }
+    return {
+        count: count,
+        knownBytes: knownBytes,
+        knownCount: knownCount,
+        unknownCount: unknownCount,
+        largeCount: largeCount,
+        countText: countText,
+        largeWarning: largeWarning
+    }
+}
+
+function isArchiveUnusableError(err) {
+    var s = String(err || "").toLowerCase()
+    if (!s) return false
+    return s.indexOf("too big to get") >= 0
+        || s.indexOf("larger than 300 mb") >= 0
+        || s.indexOf("no epub or pdf copy") >= 0
+        || s.indexOf("no epub copy") >= 0
+        || s.indexOf("no pdf copy") >= 0
+        || s.indexOf("no usable") >= 0
+        || s.indexOf("lending-only") >= 0
+        || s.indexOf("not available on the internet archive") >= 0
+        || s.indexOf("no book with this identifier") >= 0
+        || s.indexOf("cannot be checked as free to share") >= 0
+        || s.indexOf("may not be free to share") >= 0
+        || s.indexOf("lists no checksum") >= 0
+}
+
+function isReviewArchiveItem(item) {
+    if (!item || typeof item !== "object") return false
+    return item.source === "archive" || String(item.sourceLabel || "") === FREE_IA_SOURCE
+}
+
+function reviewRowMeta(item) {
+    if (!item || typeof item !== "object") return "from " + FREE_GUTENBERG_SOURCE
+    var parts = []
+    var fmt = freeBookFormatLabel(item.format, item.path, item.contentType)
+    if (fmt) parts.push(fmt)
+    var sz = freeBookSizeLabel(Number(item.size || 0))
+    if (sz) parts.push(sz)
+    var src = item.sourceLabel ? String(item.sourceLabel) : FREE_GUTENBERG_SOURCE
+    parts.push("from " + src)
+    return parts.join(" · ")
+}
+
+function reviewRowOcrNote(item) {
+    if (!isReviewArchiveItem(item)) return ""
+    return freeBookFormatOf(item.format, item.path, item.contentType) === "epub"
+        ? FREE_IA_EPUB_OCR_NOTE : ""
+}
+
+function reviewRowYearNote(item, cutoff) {
+    if (!isReviewArchiveItem(item)) return ""
+    return iaReviewYearNote(cutoff)
+}
+
+// Rows keep the archive.org identifier as a string id.
+function readIaSearch(result) {
+    if (!result || !result.ok) {
+        var err = result && result.error ? String(result.error) : ""
+        if (isNoAnswerError(err))
+            return { ok: false, rows: [], error: "The Internet Archive did not answer in time. Try again." }
+        return { ok: false, rows: [], error: err || "Could not search the Internet Archive." }
+    }
+    var val = unwrapJson(result.value)
+    if (!Array.isArray(val)) {
+        return { ok: false, rows: [], error: "Could not read search results." }
+    }
+    var out = []
+    var seen = {}
+    var i
+    for (i = 0; i < val.length; i++) {
+        var item = val[i]
+        if (!item || typeof item !== "object") continue
+        var id = typeof item.id === "string" ? item.id : ""
+        if (!isArchiveId(id) || seen[id]) continue
+        var title = cleanText(item.title, 200)
+        if (!title) continue
+        var year = Number(item.year)
+        var downloads = Number(item.downloads)
+        var fmt = (item.format === "epub" || item.format === "pdf") ? item.format : ""
+        seen[id] = true
+        out.push({
+            id: id,
+            title: title,
+            authors: cleanText(item.authors, 200),
+            year: (isFinite(year) && year >= 1000 && year <= 9999) ? Math.floor(year) : 0,
+            language: cleanText(item.language, 24),
+            downloads: (isFinite(downloads) && downloads > 0) ? Math.floor(downloads) : 0,
+            format: fmt
+        })
+    }
+    return { ok: true, rows: out, error: "" }
+}
+
+// A cover from iaCover: a JPEG or PNG data URL, or "".
+function readIaCover(result) {
+    if (!result || !result.ok) return ""
+    var val = unwrapJson(result.value)
+    var url = (val && typeof val === "object") ? String(val.dataUrl || "") : String(val || "")
+    if (!url || url.length > 600000) return ""
+    if (!/^data:image\/(jpeg|png);base64,[A-Za-z0-9+\/]+=*$/.test(url)) return ""
+    return url
+}
+
+var IA_COVER_MIN_BYTES = 1024
+var IA_COVER_MAX_BYTES = 400000
+var IA_COVER_MIN_SIDE = 64
+
+// Decide whether an Internet Archive cover JPEG/PNG should be shared ("use"),
+// checked by its pixels ("probe"), or replaced by the book's own cover
+// ("fallback"). archive.org serves a tiny or blank placeholder for items with
+// no cover of their own.
+function iaCoverDecision(dataUrl, pixelVerdict) {
+    var bytes = rasterFromDataUrl(dataUrl)
+    if (!bytes || bytes.length < IA_COVER_MIN_BYTES || bytes.length > IA_COVER_MAX_BYTES)
+        return "fallback"
+    var size = rasterImageSize(bytes)
+    if (!size || size.width < IA_COVER_MIN_SIDE || size.height < IA_COVER_MIN_SIDE)
+        return "fallback"
+    var verdict = String(pixelVerdict || "")
+    if (verdict === "blank" || verdict === "unknown")
+        return "fallback"
+    if (verdict === "picture")
+        return "use"
+    if (inlineCoverMaybeBlank(dataUrl)
+            || (size.bytes / (size.width * size.height) < INLINE_MAYBE_BLANK_RATIO))
+        return "probe"
+    return "use"
+}
+
+// archive.org writes English as "eng" or "English"; like Gutenberg rows, only other languages get a tag.
+function iaLanguageTag(lang) {
+    var s = cleanText(lang, 24)
+    var low = s.toLowerCase()
+    if (!s || low === "en" || low === "eng" || low === "english") return ""
+    return s
+}
+
+function iaRowMeta(row) {
+    if (!row) return ""
+    var parts = []
+    var authors = cleanText(row.authors, 200)
+    if (authors) parts.push(authors)
+    var year = Number(row.year)
+    if (isFinite(year) && year > 0) parts.push(String(Math.floor(year)))
+    return parts.join(" · ")
+}
+
+function freeRowLanguageTag(row) {
+    if (!row) return ""
+    return row.source === "archive" ? iaLanguageTag(row.language) : showLanguageTag(row.language)
+}
+
+function freeRowSourceMeta(row) {
+    var label = (row && row.source === "archive") ? FREE_IA_SOURCE : FREE_GUTENBERG_SOURCE
+    var year = row ? Number(row.year) : 0
+    if (isFinite(year) && year > 0)
+        return String(Math.floor(year)) + " · " + label
+    return label
+}
+
+// Combine Project Gutenberg rows first, then Internet Archive rows, tagging each with its source.
+function mergeFreeBookRows(pgRows, iaRows) {
+    var out = []
+    var i, r
+    var pg = Array.isArray(pgRows) ? pgRows : []
+    for (i = 0; i < pg.length; i++) {
+        r = pg[i]
+        if (!r || r.id === undefined || r.id === null) continue
+        out.push({
+            id: r.id,
+            source: "gutenberg",
+            sourceLabel: FREE_GUTENBERG_SOURCE,
+            title: cleanText(r.title, 200),
+            authors: cleanText(r.authors, 200),
+            language: cleanText(r.language, 24),
+            issued: cleanText(r.issued, 32),
+            year: 0,
+            format: "epub"
+        })
+    }
+    var ia = Array.isArray(iaRows) ? iaRows : []
+    for (i = 0; i < ia.length; i++) {
+        r = ia[i]
+        if (!r || r.id === undefined || r.id === null) continue
+        var year = Number(r.year)
+        var downloads = Number(r.downloads)
+        out.push({
+            id: String(r.id),
+            source: "archive",
+            sourceLabel: FREE_IA_SOURCE,
+            title: cleanText(r.title, 200),
+            authors: cleanText(r.authors, 200),
+            language: cleanText(r.language, 24),
+            issued: "",
+            year: (isFinite(year) && year >= 1000 && year <= 9999) ? Math.floor(year) : 0,
+            downloads: (isFinite(downloads) && downloads > 0) ? Math.floor(downloads) : 0,
+            format: (r.format === "epub" || r.format === "pdf") ? r.format : ""
+        })
+    }
+    return out
+}
+
+function freeSearchStatus(query, pgState, iaState) {
+    var pg = pgState || { done: false, ok: false, count: 0, error: "" }
+    var ia = iaState || { done: false, ok: false, count: 0, error: "" }
+    if (!pg.done || !ia.done)
+        return "Searching Project Gutenberg and the Internet Archive…"
+    var q = cleanText(query, 160)
+    var pgCount = pg.ok ? Math.max(0, Math.floor(Number(pg.count) || 0)) : 0
+    var iaCount = ia.ok ? Math.max(0, Math.floor(Number(ia.count) || 0)) : 0
+    var total = pgCount + iaCount
+    if (pg.ok && ia.ok) {
+        if (total === 0)
+            return "No free books found for “" + q + "”."
+        var head = total === 1 ? "1 book found" : (total + " books found")
+        return head + " (" + pgCount + " from Project Gutenberg, " + iaCount + " from the Internet Archive)"
+    }
+    if (pg.ok && !ia.ok) {
+        if (pgCount > 0) {
+            return (pgCount === 1 ? "1 book found" : (pgCount + " books found"))
+                + ". The Internet Archive did not answer; showing Project Gutenberg only."
+        }
+        return "No books found on Project Gutenberg for “" + q + "”. The Internet Archive did not answer."
+    }
+    if (!pg.ok && ia.ok) {
+        if (iaCount > 0) {
+            return (iaCount === 1 ? "1 book found" : (iaCount + " books found"))
+                + ". Project Gutenberg did not answer; showing the Internet Archive only."
+        }
+        return "No books found on the Internet Archive for “" + q + "”. Project Gutenberg did not answer."
+    }
+    return "Neither Project Gutenberg nor the Internet Archive answered. Try again."
+}
+
+// ---- Multi-book free batch (Gutenberg + Internet Archive + OpenAlex DOI) --
+
+var FREE_BATCH_MAX = 20
+var FREE_BATCH_CAP_MSG = "You can pick up to 20 books at a time."
+
+function batchRowKey(id, source) {
+    var idStr = String(id === null || id === undefined ? "" : id)
+    if (!idStr) return ""
+    var src = cleanText(source, 32)
+    return src ? (src + ":" + idStr) : idStr
+}
+
+function isBatchSelected(selected, id, source) {
+    var want = String(id === null || id === undefined ? "" : id)
+    if (!want || !Array.isArray(selected)) return false
+    var wantSrc = cleanText(source, 32)
+    var i
+    for (i = 0; i < selected.length; i++) {
+        var it = selected[i]
+        if (!it || String(it.id) !== want) continue
+        if (!wantSrc || cleanText(it.source, 32) === wantSrc) return true
+    }
+    return false
+}
+
+function hasArchiveSelection(selected) {
+    if (!Array.isArray(selected)) return false
+    var i
+    for (i = 0; i < selected.length; i++) {
+        if (selected[i] && selected[i].source === "archive") return true
+    }
+    return false
+}
+
+function toggleBatchSelection(selected, row, cap) {
+    var limit = Math.max(1, Math.floor(Number(cap) || FREE_BATCH_MAX))
+    var list = Array.isArray(selected) ? selected.slice() : []
+    var id = row && row.id !== undefined && row.id !== null ? String(row.id) : ""
+    if (!id) return { selected: list, changed: false, capped: false, message: "" }
+    var src = row && row.source ? cleanText(row.source, 32) : ""
+    var i
+    for (i = 0; i < list.length; i++) {
+        if (!list[i] || String(list[i].id) !== id) continue
+        if (!src || cleanText(list[i].source, 32) === src) {
+            list.splice(i, 1)
+            return { selected: list, changed: true, capped: false, message: "" }
+        }
+    }
+    if (list.length >= limit) {
+        return { selected: list, changed: false, capped: true, message: FREE_BATCH_CAP_MSG }
+    }
+    var entry = {
+        id: row.id,
+        title: cleanText(row.title, 200),
+        authors: cleanText(row.authors, 200),
+        language: cleanText(row.language, 24),
+        issued: cleanText(row.issued, 32)
+    }
+    if (src) entry.source = src
+    var year = Number(row.year)
+    if (isFinite(year) && year > 0) entry.year = Math.floor(year)
+    var sz = Number(row.size)
+    if (isFinite(sz) && sz > 0) entry.size = Math.floor(sz)
+    list.push(entry)
+    return { selected: list, changed: true, capped: false, message: "" }
+}
+
+function removeBatchSelection(selected, id, source) {
+    var list = Array.isArray(selected) ? selected.slice() : []
+    var want = String(id === null || id === undefined ? "" : id)
+    if (!want) return list
+    var wantSrc = cleanText(source, 32)
+    var out = []
+    var i
+    for (i = 0; i < list.length; i++) {
+        var it = list[i]
+        if (!it) continue
+        if (String(it.id) === want && (!wantSrc || cleanText(it.source, 32) === wantSrc))
+            continue
+        out.push(it)
+    }
+    return out
+}
+
+function createBatchGetPlan(rows, cap) {
+    var limit = Math.max(1, Math.floor(Number(cap) || FREE_BATCH_MAX))
+    var out = []
+    var seen = {}
+    var capped = false
+    var list = Array.isArray(rows) ? rows : []
+    var i
+    for (i = 0; i < list.length; i++) {
+        var r = list[i]
+        if (!r || r.id === undefined || r.id === null) continue
+        var src = r.source ? cleanText(r.source, 32) : ""
+        var key = batchRowKey(r.id, src)
+        if (!key || seen[key]) continue
+        if (out.length >= limit) {
+            capped = true
+            break
+        }
+        seen[key] = true
+        var item = {
+            id: r.id,
+            title: cleanText(r.title, 200),
+            authors: cleanText(r.authors, 200),
+            language: cleanText(r.language, 24),
+            issued: cleanText(r.issued, 32)
+        }
+        if (src) item.source = src
+        var year = Number(r.year)
+        if (isFinite(year) && year > 0) item.year = Math.floor(year)
+        out.push(item)
+    }
+    return { items: out, capped: capped, message: capped ? FREE_BATCH_CAP_MSG : "" }
+}
+
+function parseDoiLines(raw, cap) {
+    var limit = Math.max(1, Math.floor(Number(cap) || FREE_BATCH_MAX))
+    var lines = String(raw || "").split(/\r?\n/)
+    var entries = []
+    var seen = {}
+    var capped = false
+    var i
+    for (i = 0; i < lines.length; i++) {
+        var trimmed = lines[i].replace(/^\s+|\s+$/g, "")
+        if (!trimmed) continue
+        var norm = normalizeDoiInput(trimmed)
+        var dedupKey = norm || ("raw:" + trimmed.toLowerCase())
+        if (seen[dedupKey]) continue
+        if (entries.length >= limit) {
+            capped = true
+            break
+        }
+        seen[dedupKey] = true
+        entries.push({ raw: trimmed, doi: norm, valid: !!norm })
+    }
+    return {
+        entries: entries,
+        capped: capped,
+        message: capped ? ("You can look up up to " + limit + " DOIs at a time.") : ""
+    }
+}
+
+// True when raw is one or more valid DOIs (or doi.org links) and no other words.
+// Accepts one DOI per line (via parseDoiLines) or whitespace-separated DOIs on one line.
+function parseDoiQuery(raw, cap) {
+    var text = String(raw || "").replace(/^\s+|\s+$/g, "")
+    if (!text) return { isDoi: false, entries: [], capped: false, message: "" }
+    var limit = Math.max(1, Math.floor(Number(cap) || FREE_BATCH_MAX))
+    var rawLines = text.split(/\r?\n/)
+    var allLines = parseDoiLines(text, Math.max(limit, rawLines.length + 1))
+    if (allLines.entries.length > 0) {
+        var allValid = true
+        var i
+        for (i = 0; i < allLines.entries.length; i++) {
+            if (!allLines.entries[i].valid) { allValid = false; break }
+        }
+        if (allValid) {
+            var res = parseDoiLines(text, limit)
+            return { isDoi: true, entries: res.entries, capped: res.capped, message: res.message }
+        }
+    }
+    var parts = text.split(/\s+/)
+    var tokens = []
+    var t
+    for (t = 0; t < parts.length; t++) {
+        if (!parts[t]) continue
+        if (parts[t].toLowerCase() === "doi:" && t + 1 < parts.length && parts[t + 1]) {
+            tokens.push(parts[t] + parts[t + 1])
+            t++
+        } else {
+            tokens.push(parts[t])
+        }
+    }
+    if (!tokens.length) return { isDoi: false, entries: [], capped: false, message: "" }
+    for (t = 0; t < tokens.length; t++) {
+        if (!normalizeDoiInput(tokens[t]))
+            return { isDoi: false, entries: [], capped: false, message: "" }
+    }
+    var joined = parseDoiLines(tokens.join("\n"), limit)
+    return { isDoi: joined.entries.length > 0, entries: joined.entries, capped: joined.capped, message: joined.message }
+}
+
+function isDoiOnlyInput(raw) {
+    return parseDoiQuery(raw).isDoi
+}
+
+function batchGetButtonLabel(count) {
+    var n = Math.max(0, Math.floor(Number(count) || 0))
+    return n === 1 ? "Get 1 book" : ("Get " + n + " books")
+}
+
+function batchShareButtonLabel(count) {
+    var n = Math.max(0, Math.floor(Number(count) || 0))
+    return n === 1 ? "Share 1 book" : ("Share " + n + " books")
+}
+
+function batchProgressText(verb, stepNum, total, title) {
+    var v = cleanText(verb, 32) || "Working"
+    var n = Math.max(1, Math.floor(Number(stepNum) || 1))
+    var t = Math.max(n, Math.floor(Number(total) || n))
+    var label = cleanText(title, 120)
+    if (label) return v + " " + n + " of " + t + ": " + label + "…"
+    return v + " " + n + " of " + t + "…"
+}
+
+function createBatchGetState(planItems) {
+    var list = Array.isArray(planItems) ? planItems.slice() : []
+    return {
+        queue: list,
+        index: 0,
+        fetched: [],
+        errors: {},
+        sourceErrors: {}
+    }
+}
+
+function recordBatchGetResult(state, ok, payload) {
+    if (!state || !Array.isArray(state.queue)) return state
+    var cur = state.queue[state.index]
+    var nextFetched = (state.fetched || []).slice()
+    var nextErrors = {}
+    var nextSourceErrors = {}
+    var k
+    for (k in (state.errors || {})) nextErrors[k] = state.errors[k]
+    for (k in (state.sourceErrors || {})) nextSourceErrors[k] = state.sourceErrors[k]
+    if (cur) {
+        var idKey = String(cur.id !== undefined ? cur.id : state.index)
+        var srcKey = batchRowKey(idKey, cur.source)
+        var fallbackSource = cur.source === "archive" ? FREE_IA_SOURCE : FREE_GUTENBERG_SOURCE
+        if (ok && payload && payload.path) {
+            nextErrors = without(nextErrors, idKey)
+            nextSourceErrors = without(nextSourceErrors, srcKey)
+            nextFetched.push({
+                key: srcKey + ":" + nextFetched.length,
+                id: cur.id,
+                source: cur.source || (fallbackSource === FREE_IA_SOURCE ? "archive" : ""),
+                format: freeBookFormatOf(payload.format, payload.path, payload.contentType),
+                path: String(payload.path),
+                size: Math.max(0, Math.floor(Number(payload.size) || 0)),
+                title: cleanText(payload.title || cur.title || titleFromFilename(payload.path), TITLE_MAX),
+                author: cleanText(payload.author !== undefined ? payload.author : cur.authors, AUTHOR_MAX),
+                sourceLabel: cleanText(payload.sourceLabel || fallbackSource, 80),
+                status: "ready",
+                error: ""
+            })
+        } else {
+            var errMsg = cleanText(
+                (payload && payload.error) ? payload.error : (typeof payload === "string" ? payload : ""),
+                200
+            ) || "Could not download this book."
+            nextErrors[idKey] = errMsg
+            nextSourceErrors[srcKey] = errMsg
+        }
+    }
+    var nextIdx = state.index + 1
+    return {
+        queue: state.queue,
+        index: nextIdx,
+        done: nextIdx >= state.queue.length,
+        fetched: nextFetched,
+        errors: nextErrors,
+        sourceErrors: nextSourceErrors
+    }
+}
+
+function reviewItemsToShare(items, retryOnlyFailed) {
+    var list = Array.isArray(items) ? items : []
+    var jobs = []
+    var i
+    for (i = 0; i < list.length; i++) {
+        var it = list[i]
+        if (!it || !it.path) continue
+        if (retryOnlyFailed) {
+            if (it.status !== "failed") continue
+        } else {
+            if (it.status === "shared" || it.status === "already") continue
+        }
+        jobs.push({
+            rowIndex: i,
+            title: String(it.title || ""),
+            author: String(it.author || ""),
+            path: String(it.path)
+        })
+    }
+    return jobs
+}
+
+function removeReviewItem(items, index) {
+    var list = Array.isArray(items) ? items.slice() : []
+    if (index < 0 || index >= list.length)
+        return { items: list, removed: null, discardPath: "" }
+    var removed = list.splice(index, 1)[0]
+    var discardPath = (removed && removed.path && removed.status !== "shared") ? String(removed.path) : ""
+    return { items: list, removed: removed, discardPath: discardPath }
+}
+
+function unsharedStagedPaths(items) {
+    var list = Array.isArray(items) ? items : []
+    var out = []
+    var seen = {}
+    var i
+    for (i = 0; i < list.length; i++) {
+        var it = list[i]
+        if (!it || !it.path || it.status === "shared") continue
+        var p = String(it.path)
+        if (!seen[p]) {
+            seen[p] = true
+            out.push(p)
+        }
+    }
+    return out
+}
+
+// A batch row ends "shared", "already" (the book is already on the shelf: done, nothing to retry)
+// or "failed" (Try again can help).
+function batchRowStatusFor(ok, error) {
+    if (ok) return "shared"
+    if (String(error || "") === ALREADY_ON_SHELF) return "already"
+    return "failed"
+}
+
+function batchShareCounts(items) {
+    var list = Array.isArray(items) ? items : []
+    var shared = 0, failed = 0, pending = 0, sharingCount = 0, already = 0
+    var i
+    for (i = 0; i < list.length; i++) {
+        var st = list[i] ? list[i].status : ""
+        if (st === "shared") shared++
+        else if (st === "already") already++
+        else if (st === "failed") failed++
+        else if (st === "sharing") sharingCount++
+        else pending++
+    }
+    return {
+        total: list.length,
+        shared: shared,
+        failed: failed,
+        pending: pending,
+        sharing: sharingCount,
+        already: already,
+        // Nothing left to share: every row is shared or already on the shelf.
+        allShared: list.length > 0 && shared + already === list.length
+    }
+}
+
+// ---- Background Storage pacing & backoff ----------------------------------
+
+var BG_RETRY_BASE_MS = 30000
+var BG_RETRY_MAX_MS = 600000    // 10 minutes
+var BG_STORAGE_HOLD_MS = 120000 // > ~95s Storage FFI manifest hang
+
+function bgRetryBackoffMs(failures, baseMs, maxMs) {
+    var n = Math.max(1, Math.floor(Number(failures) || 1))
+    var base = Math.max(10, Number(baseMs) || BG_RETRY_BASE_MS)
+    var cap = Math.max(base, Number(maxMs) || BG_RETRY_MAX_MS)
+    var ms = base * Math.pow(2, Math.min(20, n - 1))
+    return Math.min(cap, Math.round(ms))
+}
+
+function isBgSlotBusy(slot, now) {
+    if (!slot || !slot.cid) return false
+    var t = Number(now)
+    if (!isFinite(t)) return true
+    var holdUntil = Number(slot.holdUntil)
+    if (isFinite(holdUntil) && holdUntil > 0)
+        return t < holdUntil
+    return true
+}
+
+function canStartBackgroundStorage(state) {
+    if (!state || typeof state !== "object") return false
+    if (!state.storageRunning) return false
+    if (state.shareActive) return false
+    if (state.hasJob) return false
+    if (isBgSlotBusy(state.bgSlot, state.now)) return false
+    return true
+}
+
+function canStartBackgroundCheck(state) {
+    if (!state || typeof state !== "object") return false
+    return !state.shareActive
+}
+
+function pickDueBgRetry(records, now, maxTries) {
+    if (!records || typeof records !== "object")
+        return { cid: "", expired: [] }
+    var t = Number(now) || 0
+    var cap = Math.max(1, Math.floor(Number(maxTries) || 12))
+    var keys = Object.keys(records)
+    var expired = []
+    var bestCid = ""
+    var bestAt = Infinity
+    var i
+    for (i = 0; i < keys.length; i++) {
+        var cid = keys[i]
+        var rec = records[cid]
+        if (!rec || Number(rec.tries || 0) >= cap) {
+            expired.push(cid)
+            continue
+        }
+        var nextAt = Number(rec.nextAt || 0)
+        if (nextAt > t) continue
+        if (nextAt < bestAt) {
+            bestAt = nextAt
+            bestCid = cid
+        }
+    }
+    return { cid: bestCid, expired: expired }
+}
+
+function shareWatchIntervalMs(stage, shareTimeoutMs, shareWaitTimeoutMs) {
+    var base = Math.max(200, Number(shareTimeoutMs) || 60000)
+    if (stage === "waiting") {
+        var waitMs = Math.max(200, Number(shareWaitTimeoutMs) || 180000)
+        return Math.max(base, waitMs)
+    }
+    return base
+}
+
+var SHELF_VIEW_COVERS = "covers"
+var SHELF_VIEW_SPINES = "spines"
+var SPINE_WIDTH_MIN = 30
+var SPINE_WIDTH_MAX = 52
+var SPINE_HEIGHT_MIN = 0.88
+var SPINE_HEIGHT_MAX = 1.0
+
+function normalizeShelfView(mode) {
+    return String(mode || "").trim().toLowerCase() === SHELF_VIEW_SPINES
+        ? SHELF_VIEW_SPINES
+        : SHELF_VIEW_COVERS
+}
+
+// Deterministic 32-bit FNV-1a hash using exact 32-bit arithmetic so QML V4 and
+// Node V8 always produce identical results for the same CID.
+function spineHash(key) {
+    var s = String(key || "")
+    var h = 2166136261 >>> 0
+    for (var i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i)
+        var lo = (h & 0xffff) * 16777619
+        var hi = (((h >>> 16) * 16777619) & 0xffff) << 16
+        h = (lo + hi) >>> 0
+    }
+    return h >>> 0
+}
+
+function spineKey(work) {
+    if (!work || typeof work !== "object") return ""
+    var cid = cleanText(work.cid, 200)
+    if (cid) return cid
+    var id = cleanText(work.id, 200)
+    if (id) return id
+    return cleanText(work.title, TITLE_MAX) + "|" + cleanText(work.author, AUTHOR_MAX)
+}
+
+function spinePageCount(work) {
+    if (!work || typeof work !== "object") return 0
+    var n = Number(work.pageCount)
+    if (isFinite(n) && n > 0) return Math.floor(n)
+    if (typeof work.pages === "number" && isFinite(work.pages) && work.pages > 0)
+        return Math.floor(work.pages)
+    return 0
+}
+
+function spineWidth(work) {
+    var span = SPINE_WIDTH_MAX - SPINE_WIDTH_MIN
+    var pages = spinePageCount(work)
+    if (pages > 0) {
+        var tp = (Math.log(Math.max(10, pages)) - Math.log(30)) / (Math.log(1200) - Math.log(30))
+        tp = Math.max(0, Math.min(1, tp))
+        return Math.max(SPINE_WIDTH_MIN, Math.min(SPINE_WIDTH_MAX, Math.round(SPINE_WIDTH_MIN + tp * span)))
+    }
+    var bytes = work && typeof work === "object" ? Number(work.size) : 0
+    if (isFinite(bytes) && bytes > 0) {
+        var tb = (Math.log(Math.max(1024, bytes)) - Math.log(10000)) / (Math.log(50000000) - Math.log(10000))
+        tb = Math.max(0, Math.min(1, tb))
+        return Math.max(SPINE_WIDTH_MIN, Math.min(SPINE_WIDTH_MAX, Math.round(SPINE_WIDTH_MIN + tb * span)))
+    }
+    var h = spineHash(spineKey(work) + ":w")
+    return SPINE_WIDTH_MIN + (h % (span + 1))
+}
+
+function spineHeightRatio(work) {
+    var h = spineHash(spineKey(work) + ":h")
+    var steps = Math.round((SPINE_HEIGHT_MAX - SPINE_HEIGHT_MIN) * 100)
+    var ratio = SPINE_HEIGHT_MIN + ((h % (steps + 1)) / 100)
+    return Math.max(SPINE_HEIGHT_MIN, Math.min(SPINE_HEIGHT_MAX, Math.round(ratio * 100) / 100))
+}
+
+function spineClothColor(work, clothList) {
+    var list = Array.isArray(clothList) && clothList.length ? clothList : ["#6b272c"]
+    var h = spineHash(spineKey(work))
+    return String(list[h % list.length] || "#6b272c")
+}
+
+function spineAuthorLabel(author) {
+    var raw = cleanText(author, AUTHOR_MAX)
+    if (!raw) return ""
+    // A placeholder is not a name: "Unknown author" must not print "author" on the spine.
+    if (/^(?:unknown(?:\s+author)?|author|n\/?a|-+)$/i.test(raw)) return ""
+    var semi = raw.indexOf(";")
+    if (semi >= 0) raw = raw.slice(0, semi).trim()
+    var amp = raw.search(/\s+(?:and|&)\s+/i)
+    if (amp > 0) raw = raw.slice(0, amp).trim()
+    var comma = raw.indexOf(",")
+    if (comma > 0) {
+        var before = raw.slice(0, comma).trim()
+        var beforeWords = before.split(/\s+/).filter(Boolean)
+        // "Austen, Jane" -> "Austen"; "Jarrad Hope, Peter Ludlow" -> "Hope"
+        if (beforeWords.length === 1) return beforeWords[0]
+        raw = before
+    }
+    var words = raw.split(/\s+/).filter(Boolean)
+    while (words.length > 1 && /^(?:jr\.?|sr\.?|ii|iii|iv|phd|md|esq\.?)$/i.test(words[words.length - 1]))
+        words.pop()
+    return words.length ? words[words.length - 1] : ""
+}
+
+function spineAccessibleName(work) {
+    if (!work || typeof work !== "object") return ""
+    var t = cleanText(work.title, TITLE_MAX) || cleanText(work.filename, 120)
+    var a = cleanText(work.author, AUTHOR_MAX)
+    if (t && a) return t + ", " + a
+    return t || a
+}
+
+function packSpineRows(works, rowWidth, gap) {
+    var list = Array.isArray(works) ? works : []
+    if (!list.length) return []
+    var maxW = Math.max(SPINE_WIDTH_MAX, Math.floor(Number(rowWidth) || 0))
+    var sp = Math.max(0, Math.floor(Number(gap === undefined ? 2 : gap) || 0))
+    var rows = []
+    var cur = []
+    var used = 0
+    for (var i = 0; i < list.length; i++) {
+        var w = list[i]
+        if (!w || typeof w !== "object") continue
+        var cid = cleanText(w.cid, 200)
+        var sw = spineWidth(w)
+        var nextUsed = cur.length ? (used + sp + sw) : sw
+        if (cur.length && nextUsed > maxW) {
+            rows.push(cur)
+            cur = []
+            used = 0
+            nextUsed = sw
+        }
+        cur.push({
+            cid: cid,
+            width: sw,
+            heightRatio: spineHeightRatio(w),
+            work: w
+        })
+        used = nextUsed
+    }
+    if (cur.length) rows.push(cur)
+    return rows
 }

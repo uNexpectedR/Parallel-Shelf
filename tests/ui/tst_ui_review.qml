@@ -19,18 +19,30 @@ Item {
         name: "UiReview"
         when: windowShown
         property var network: null
+        property var memory: null
+
+        function initTestCase() {
+            Qt.application.organization = "parallel-shelf-tests"
+            Qt.application.domain = "parallel-shelf.test"
+            memory = memoryMaker.createObject(bench)
+        }
 
         function forget() {
-            var m = memoryMaker.createObject(bench)
             var k = ["catalog", "shelf", "locals", "holds", "epoch", "downloaded", "readingPositions",
-                     "overrides", "withdrawn", "kept"]
-            for (var i = 0; i < k.length; i++) m.setValue(k[i], "")
-            m.sync()
+                     "overrides", "withdrawn", "hiddenCards", "kept", "dests", "drawnCovers",
+                     "topicOverride"]
+            for (var i = 0; i < k.length; i++) memory.setValue(k[i], "")
+            memory.setValue("textFontSize", 17)
+            memory.sync()
         }
 
         function init() {
             forget()
             network = createTemporaryObject(networkMaker, bench)
+        }
+
+        function cleanup() {
+            compare(network.mistakes, [], "calls the real modules would refuse")
         }
 
         function install(options) {
@@ -127,6 +139,7 @@ Item {
             var d = dash.mapToItem(a.shelf, 0, 0)
             verify(d.x >= 0 && d.x + dash.width <= a.shelf.width, "Dashboard is inside the window")
             a.shelf.dashClickReadyAt = 0   // the view ignores Dashboard clicks for 5 s after start
+            waitForRendering(dash)
             mouseClick(dash)
             verify(a.shelf.dashboardOpen, "Dashboard opens from the narrow layout")
         }
@@ -227,6 +240,7 @@ Item {
             verify(!up.chainInput.visible, "LNS field folded on open")
             var more = a.shelf.findNamed(up, "shelf.add.moreWays")
             verify(more && more.visible)
+            waitForRendering(more)
             mouseClick(more)
             verify(up.pathInput.visible && up.chainInput.visible, "More ways shows both")
             up.reset()

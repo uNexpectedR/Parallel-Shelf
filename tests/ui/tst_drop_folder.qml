@@ -218,6 +218,40 @@ Item {
             compare(told.length, 1)
         }
 
+        // A batch of free books shared while a folder book is on its way waits for
+        // it, and each answer goes to the right one. Cancelling leaves the folder's.
+        function test_a_batch_waits_for_the_folder_book() {
+            put("Folder One.txt")
+            put("Folder Two.txt")
+            var jobs = [], written = 0
+            for (var i = 0; i < 2; i++) {
+                jobs.push({ rowIndex: i, title: "Batch " + i, author: "Me", path: dir + "/batch " + i + ".txt" })
+                Bytes.writeFile(jobs[i].path, "batch text " + i, function () { written++ })
+            }
+            tryVerify(function () { return written === 2 }, 5000)
+            var ana = install(), lib = ana.shelf.library, drop = lib.dropFolder, rows = [], ended = [], told = 0
+            lib.batchRowFinished.connect(function (row, ok, why) { rows.push(row + ":" + ok + ":" + why) })
+            lib.batchShareFinished.connect(function (n, failed) { ended.push(n + "/" + failed) })
+            lib.shared.connect(function () { told++ })
+            lib.shareFailed.connect(function () { told++ })
+            ana.shelf.openAdd()
+            ana.shelf.adding = false
+            drop.setOn(true)
+            tryVerify(function () { return lib.sharing }, 8000)
+            ana.shelf.openAdd()
+            verify(lib.startBatchShare(jobs))
+            lib.cancelBatchShare()
+            verify(!lib.formSharing && lib.sharing, "only the batch is cancelled")
+            verify(lib.startBatchShare(jobs))
+            tryVerify(function () { return ended.length === 1 }, 15000)
+            compare(rows, ["0:true:", "1:true:"])
+            compare(ended, ["2/0"])
+            compare(titles(ana), ["Batch 0", "Batch 1", "Folder One"])
+            ana.shelf.adding = false
+            tryVerify(function () { return drop.added === 2 }, 10000)
+            compare(told, 0, "neither the folder nor the batch speaks as a single add")
+        }
+
         function test_an_open_add_window_is_left_alone() {
             put("Folder Book.txt")
             var ana = install(), lib = ana.shelf.library, drop = lib.dropFolder

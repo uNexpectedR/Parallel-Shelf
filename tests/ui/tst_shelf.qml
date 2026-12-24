@@ -335,6 +335,38 @@ Item {
             compare(ana.basecamp.downloads, 0, "no catalog was fetched")
         }
 
+        function test_slow_open_says_the_sharer_may_be_offline() {
+            var ana = install({ hangDownloadToUrl: true })
+            running(ana)
+            ana.shelf.openSlowHintMs = 300
+            // A book from someone who is not online: Storage never answers.
+            var stranger = {
+                id: "far-away-1",
+                title: "Far Away Book",
+                author: "Someone Else",
+                kind: "book",
+                filename: "far-away.pdf",
+                cid: "zDvZRwzmAHbMdm6WVMmCnwKBYz2DRgD7zxRkiNfdBQkTLqqmSdFX",
+                size: 123456,
+                addedAt: Date.now()
+            }
+            ana.shelf.open(stranger)
+            compare(ana.shelf.readingNote, "Opening…", "first the plain wait")
+            tryVerify(function () { return ana.basecamp.lastDownloadToUrlDest.length > 0 }, 5000,
+                      "the download has started")
+            tryVerify(function () { return ana.shelf.readingNote === ana.shelf.openSlowNote }, 3000,
+                      "a slow open says the sharer may be offline")
+            verify(ana.shelf.readerPanel.fetching, "the wait bar stays up")
+            ana.shelf.closeReader()
+            // Your own book never gets the hint.
+            share(ana, "Near Book", "Ana", "file://" + file("near.txt", Bytes.utf8("Right here at home.")))
+            has(ana, 1)
+            ana.shelf.open(ana.shelf.library.works[0])
+            wait(700)
+            verify(ana.shelf.readingNote !== ana.shelf.openSlowNote, "no offline hint for your own book")
+            ana.shelf.closeReader()
+        }
+
         function test_a_book_reaches_someone_else() {
             var ana = install()
             var ben = install()
@@ -3110,6 +3142,20 @@ Item {
             return n
         }
 
+        function scrollView(person) {
+            var loader = person.shelf.readerPanel.pdfScroll
+            return loader && loader.status === Loader.Ready ? loader.item : null
+        }
+
+        function pageDrawn(ps, index) {
+            var item = ps ? ps.itemAtIndex(index) : null
+            return !!(item && item.drawn && String(item.url).indexOf("image://sandbox-media/") === 0)
+        }
+
+        function scrollToPage(ps, index) {
+            ps.contentY = ps.originY + ps.stride * index
+        }
+
         function test_sandbox_images_cover_reader_cache_and_releases() {
             var proof = dir + "/farewell-to-westphalia-foss-edition.pdf"
             var ana = install({ sandboxImagesEnabled: true })
@@ -3138,80 +3184,54 @@ Item {
             verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(coverUrl) < 0, "the cover's url is kept")
             src0 = ana.basecamp.sandboxImages.sourceForCount
 
-            // Open page 0. The card shows the book's saved cover (drawn:<cid>,
-            // cheaper than a page render), so the reader renders page 0 itself.
+            // The PDF scrolls like a document: page 1 is drawn, page 2 is drawn
+            // ahead, and the single-page view is not used.
             ana.shelf.open(work)
             tryVerify(function () { return openedPdf(ana) }, 20000, "Open loads Farewell")
+            var ps = null
             tryVerify(function () {
-                var item = ana.shelf.readerPanel.pdfEngine.item
-                var img = item ? findChild(item, "pdfImage") : null
-                return String(ana.shelf.readingPdfUrl).indexOf("image://sandbox-media/") === 0
-                        && item && item.status === Image.Ready
-                        && img && img.status === Image.Ready && img.paintedWidth > 100
-            }, 20000, "reader page 0 renders via a SandboxImages URL")
-            var page0Url = String(ana.shelf.readingPdfUrl)
+                ps = scrollView(ana)
+                return ps && ps.count === 381 && pageDrawn(ps, 0)
+            }, 20000, "the reader shows page 1 in the scrolling view")
+            compare(ana.shelf.readerPanel.scrollPdf, true)
+            compare(ana.shelf.readerPanel.pdfEngine.item, null, "no single-page view while scrolling")
+            tryVerify(function () { return pageDrawn(ps, 1) }, 20000, "page 2 is drawn before you reach it")
+            compare(ana.shelf.readingPdfUrl, "", "the scrolling view never uses the one-page url")
 
-            // Turn to page 1: renders new sandbox URL; cover still holds page 0.
-            goPdfPage(ana, 1)
-            tryVerify(function () {
-                var u = String(ana.shelf.readingPdfUrl)
-                var item = ana.shelf.readerPanel.pdfEngine.item
-                var img = item ? findChild(item, "pdfImage") : null
-                return u.indexOf("image://sandbox-media/") === 0
-                        && u !== coverUrl && u !== page0Url
-                        && item && item.status === Image.Ready
-                        && img && img.status === Image.Ready && img.paintedWidth > 100
-            }, 20000, "reader page 1 renders via SandboxImages URL")
-            var page1Url = String(ana.shelf.readingPdfUrl)
-            tryVerify(function () { return ana.basecamp.sandboxImages.activeCount() === 3 }, 20000,
-                      "held: the cover, this page and the one after it")
+            // Scrolling down moves the page number and draws the pages you reach.
+            scrollToPage(ps, 5)
+            tryVerify(function () { return ana.shelf.readerPanel.page === 5 }, 5000,
+                      "scrolling down moves the page number")
+            tryVerify(function () { return pageDrawn(ps, 5) && pageDrawn(ps, 6) }, 20000,
+                      "the pages scrolled to are drawn")
 
-            // Turn to page 2: releases page 1 on page change.
-            var relBeforePage2 = ana.basecamp.sandboxImages.releaseCount
-            goPdfPage(ana, 2)
-            tryVerify(function () {
-                var u = String(ana.shelf.readingPdfUrl)
-                var item = ana.shelf.readerPanel.pdfEngine.item
-                return u.indexOf("image://sandbox-media/") === 0
-                        && u !== page1Url && u !== coverUrl
-                        && item && item.status === Image.Ready
-            }, 20000, "reader page 2 renders via SandboxImages URL")
-            var page2Url = String(ana.shelf.readingPdfUrl)
-            verify(ana.basecamp.sandboxImages.releaseCount > relBeforePage2,
-                   "changing pages releases the previous page sandbox URL")
-            verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(page1Url) >= 0,
-                   "page 1 sandbox URL was released on page change")
+            // Far down the book: pages left far behind are let go.
+            scrollToPage(ps, 60)
+            tryVerify(function () { return pageDrawn(ps, 60) }, 20000, "page 61 is drawn")
+            tryVerify(function () { return !pageDrawn(ps, 0) && ps.itemAtIndex(0) === null }, 5000,
+                      "page 1 is off screen")
+            verify(Object.keys(ps._held).length <= ps.keepPages,
+                   "the reader keeps at most " + ps.keepPages + " drawn pages: " + Object.keys(ps._held).length)
+            verify(ana.basecamp.sandboxImages.activeCount() <= 1 + ps.keepPages,
+                   "only the cover and the kept pages hold images: " + ana.basecamp.sandboxImages.activeCount())
 
-            // Page back to page 0: releases page 2 and shows page 0 again.
-            goPdfPage(ana, 0)
+            // Next page and the page box still move a whole page.
+            ana.shelf.readerPanel.nextPage("")
             tryVerify(function () {
-                var u = String(ana.shelf.readingPdfUrl)
-                var item = ana.shelf.readerPanel.pdfEngine.item
-                return u.indexOf("image://sandbox-media/") === 0 && u !== page2Url
-                        && item && item.status === Image.Ready
-            }, 10000, "paging back to page 0 shows it again")
-            verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(page2Url) >= 0,
-                   "page 2 sandbox URL was released when paging back")
-            verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(coverUrl) < 0,
-                   "the card's cover url stays while the reader pages")
+                return ps.currentPage === 61
+                        && Math.abs(ps.contentY - (ps.originY + ps.stride * 61)) < 2
+            }, 5000, "Next page scrolls to the top of page 62")
+            ana.shelf.readerPanel.skipToPage("3")
+            tryVerify(function () {
+                return ps.currentPage === 2 && pageDrawn(ps, 2)
+            }, 20000, "typing a page number scrolls there")
 
-            // Turn to page 1 again, then close the reader: verifies release on close.
-            goPdfPage(ana, 1)
-            tryVerify(function () {
-                var u = String(ana.shelf.readingPdfUrl)
-                var item = ana.shelf.readerPanel.pdfEngine.item
-                return u.indexOf("image://sandbox-media/") === 0
-                        && u !== coverUrl
-                        && item && item.status === Image.Ready
-            }, 20000, "reader page 1 ready before close")
-            tryVerify(function () { return !ana.shelf.pageDrawing && ana.shelf.pageAheadUrl !== "" }, 20000)
-            var page1BeforeClose = String(ana.shelf.readingPdfUrl)
-            var relBeforeClose = ana.basecamp.sandboxImages.releaseCount
+            // Closing the reader lets go of every page; the cover stays.
             ana.shelf.closeReader()
             compare(ana.shelf.readingPdfUrl, "")
-            compare(ana.basecamp.sandboxImages.releaseCount, relBeforeClose + 2,
-                    "closing the reader releases this page and the one drawn ahead")
-            verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(page1BeforeClose) >= 0)
+            tryVerify(function () { return ana.basecamp.sandboxImages.activeCount() === 1 }, 5000,
+                      "closing the reader lets go of every page")
+            verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(coverUrl) < 0, "the cover's url is kept")
             compare(cover.status, Image.Ready, "cover remains Ready after closing reader")
 
             // Verify zero view-dir renderPage / legacy writes occurred.
@@ -3264,13 +3284,9 @@ Item {
                       "Open from core hold succeeds in sandbox mode without count-*.png")
             compare(ana.shelf.readingPages.length, 381)
             tryVerify(function () {
-                var u = String(ana.shelf.readingPdfUrl)
-                var item = ana.shelf.readerPanel.pdfEngine.item
-                var img = item ? findChild(item, "pdfImage") : null
-                return u.indexOf("image://sandbox-media/") === 0
-                        && item && item.status === Image.Ready
-                        && img && img.status === Image.Ready && img.paintedWidth > 100
-            }, 20000, "disk-opened PDF renders page 0 via SandboxImages")
+                var ps = scrollView(ana)
+                return ps && ps.count === 381 && pageDrawn(ps, 0)
+            }, 20000, "disk-opened PDF draws page 1 via SandboxImages")
 
             var i
             var countCalls = 0
@@ -3287,8 +3303,11 @@ Item {
             ana.shelf.closeReader()
         }
 
-        // The next page is drawn ahead, so Next shows it at once. Pressed many
-        // times in a row, the pages passed on the way are not drawn at all.
+        // With SandboxImages the PDF scrolls (PdfScroll.qml), one page drawn
+        // at a time, the one nearest the reader first. The next page is drawn
+        // before you reach it, so Next shows it at once. Pressed many times in
+        // a row, the pages passed on the way are not drawn, but for the one
+        // already being drawn.
         function test_next_page_is_ready_and_skipped_ones_are_not_drawn() {
             var ana = install({ sandboxImagesEnabled: true })
             running(ana)
@@ -3296,48 +3315,98 @@ Item {
                   dir + "/farewell-to-westphalia-foss-edition.pdf")
             var work = ana.shelf.shown[0]
             waitPersist(ana, work.cid, 2276462)
-            function shows() {
-                var item = ana.shelf.readerPanel.pdfEngine.item
-                return String(ana.shelf.readingPdfUrl).indexOf("image://sandbox-media/") === 0
-                        && item && item.status === Image.Ready
-            }
             ana.shelf.open(work)
-            tryVerify(function () { return openedPdf(ana) && shows() }, 20000, "page 1 is there")
-            function aheadReady() { return !ana.shelf.pageDrawing && ana.shelf.pageAheadUrl !== "" }
-            tryVerify(aheadReady, 20000, "page 2 is drawn ahead")
+            tryVerify(function () { return openedPdf(ana) }, 20000, "Open loads Farewell")
+            var ps = null
+            tryVerify(function () {
+                ps = scrollView(ana)
+                return ps && ps.count === 381 && pageDrawn(ps, 0)
+            }, 20000, "page 1 is there")
+            compare(ps.maxInFlight, 1, "one page is drawn at a time")
+            tryVerify(function () { return pageDrawn(ps, 1) }, 20000, "page 2 is drawn ahead")
+            tryVerify(function () { return ps._inFlight === 0 && !ana.shelf.pageDrawing }, 20000,
+                      "the pages near page 1 are drawn")
 
             ana.basecamp.holdRenderPage = true
             var before = ana.basecamp.calls.length
             verify(ana.shelf.readerPanel.nextPage(""))
-            tryVerify(shows, 1000, "Next shows page 2 while nothing can be drawn")
+            tryVerify(function () { return ps.currentPage === 1 && pageDrawn(ps, 1) }, 1000,
+                      "Next shows page 2 while nothing can be drawn")
             for (var i = 1; i < 12; i++) {
                 verify(ana.shelf.readerPanel.nextPage(""))
                 wait(20)
             }
             compare(ana.shelf.readerPanel.page, 12)
+            compare(ps.currentPage, 12)
+            verify(ps._inFlight <= 1, "never more than one page being drawn")
             ana.basecamp.holdRenderPage = false
             ana.basecamp.flushRenderPage()
-            tryVerify(function () { return shows() && aheadReady() }, 20000, "the page stopped on is drawn")
-            function drawn() {
-                return ana.basecamp.calls.slice(before).filter(function (c) {
-                    return c.method === "renderPageDataUrl" && c.args[0] === work.cid
-                }).map(function (c) { return c.args[1] }).join(" ")
+            tryVerify(function () { return pageDrawn(ps, 12) && pageDrawn(ps, 13) }, 20000,
+                      "the page stopped on and the one after it are drawn")
+            var pages = ana.basecamp.calls.slice(before).filter(function (c) {
+                return c.module === "parallel_shelf_core" && c.method === "renderPageDataUrl"
+                        && String(c.args[0]) === String(work.cid)
+            }).map(function (c) { return Number(c.args[1]) })
+            var passed = pages.filter(function (p) { return p >= 2 && p <= 8 })
+            verify(passed.length <= 1, "pages passed on the way are not drawn: " + pages.join(" "))
+            verify(pages.indexOf(12) >= 0 && pages.indexOf(12) <= 1,
+                   "the page stopped on comes first after the one being drawn: " + pages.join(" "))
+
+            // Closing lets go of every page drawn.
+            ana.shelf.closeReader()
+            tryVerify(function () { return ana.basecamp.sandboxImages.activeCount() <= 1 }, 5000,
+                      "nothing but the card's cover is held after closing")
+        }
+
+        function test_scrolling_reader_copies_a_hold_before_drawing() {
+            var proof = dir + "/farewell-to-westphalia-foss-edition.pdf"
+            var ana = install({ sandboxImagesEnabled: true })
+            running(ana)
+            share(ana, "Farewell to Westphalia", "Jarrad Hope and Peter Ludlow", proof)
+            var work = ana.shelf.shown[0]
+            waitPersist(ana, work.cid, 2276462)
+            // The hold is gone and the book opens from memory: the shared file (here a
+            // copy in the data folder, like the app's stage file; /tmp is never copied
+            // from) is copied into a new hold before any page is drawn.
+            var bytes = Bytes.readFile(proof)
+            compare(bytes.length, 2276462)
+            var holdPath = String(ana.basecamp.holdMap[work.cid] || "")
+            verify(holdPath.length > 0, "sharing made a hold")
+            var srcCopy = holdPath.substring(0, holdPath.lastIndexOf("/")) + "/farewell-stage-copy.pdf"
+            var wrote = false
+            Bytes.writeFile(srcCopy, bytes, function () { wrote = true })
+            tryVerify(function () { return wrote }, 5000)
+            compare(Bytes.readFile(srcCopy).length, 2276462)
+            var hints = {}
+            var hk
+            var oldHints = ana.shelf.library.lastShareFile || {}
+            for (hk in oldHints) hints[hk] = oldHints[hk]
+            hints[work.cid] = srcCopy
+            ana.shelf.library.lastShareFile = hints
+            wipeHold(ana, work.cid)
+            var calls0 = ana.basecamp.calls.length
+            ana.shelf.library.lastFetchFrom = "lastShare"
+            ana.shelf.reading = work
+            ana.shelf.library.bytesReady(work, bytes)
+            var ps = null
+            tryVerify(function () {
+                ps = scrollView(ana)
+                return ps && ps.count === 381 && pageDrawn(ps, 0)
+            }, 20000, "a PDF opened from memory gets a hold, then is drawn")
+            var held = String(ana.basecamp.holdMap[work.cid] || "")
+            verify(held.length > 0, "a hold was written for it")
+            compare(Bytes.readFile(held).length, 2276462, "the hold is the whole book")
+            // No page was asked for before the hold was in place.
+            var i
+            var firstWrite = -1
+            var firstDraw = -1
+            for (i = calls0; i < ana.basecamp.calls.length; i++) {
+                var c = ana.basecamp.calls[i]
+                if (firstWrite < 0 && c.module === "parallel_shelf_core" && c.method === "writeHold") firstWrite = i
+                if (firstDraw < 0 && c.module === "parallel_shelf_core" && c.method === "renderPageDataUrl"
+                        && String(c.args[0]) === String(work.cid) && Number(c.args[2]) > 640) firstDraw = i
             }
-            compare(drawn(), "2 12 13", "the page being drawn, the one stopped on and the one after it")
-
-            // Next while the page is still being drawn ahead: drawn once.
-            ana.basecamp.holdRenderPage = true
-            verify(ana.shelf.readerPanel.nextPage(""))
-            verify(ana.shelf.readerPanel.nextPage(""))
-            ana.basecamp.holdRenderPage = false
-            ana.basecamp.flushRenderPage()
-            tryVerify(function () { return shows() && aheadReady() }, 20000)
-            compare(drawn(), "2 12 13 14 15")
-
-            // Nothing is held after the last page, and nothing after closing.
-            ana.shelf.readerPanel.lastPage()
-            tryVerify(function () { return shows() && !ana.shelf.pageDrawing }, 20000)
-            compare(ana.shelf.pageAheadUrl, "", "no page after the last one")
+            verify(firstWrite >= 0 && firstDraw > firstWrite, "pages are drawn after the hold is written")
             ana.shelf.closeReader()
         }
 
@@ -3362,24 +3431,15 @@ Item {
             var coverUrl = String(cover.source)
             verify(ana.basecamp.sandboxImages.sourceForCount >= 1)
 
-            // Open page 0 (the card shows the saved cover, so the reader renders
-            // page 0 itself), then turn to page 1.
+            // Open the reader: the scrolling view draws pages 1 and 2 itself
+            // (the card shows the book's saved cover).
             ana.shelf.open(work)
             tryVerify(function () { return openedPdf(ana) }, 20000, "Open loads Farewell")
+            var ps = null
             tryVerify(function () {
-                var item = ana.shelf.readerPanel.pdfEngine.item
-                return String(ana.shelf.readingPdfUrl).indexOf("image://sandbox-media/") === 0
-                        && item && item.status === Image.Ready
-            }, 20000, "reader page 0 renders via a SandboxImages URL")
-
-            goPdfPage(ana, 1)
-            tryVerify(function () {
-                var u = String(ana.shelf.readingPdfUrl)
-                var item = ana.shelf.readerPanel.pdfEngine.item
-                return u.indexOf("image://sandbox-media/") === 0
-                        && u !== coverUrl
-                        && item && item.status === Image.Ready
-            }, 20000, "reader page 1 renders via SandboxImages URL")
+                ps = scrollView(ana)
+                return ps && pageDrawn(ps, 0) && pageDrawn(ps, 1)
+            }, 20000, "reader draws pages 1 and 2")
 
             // Trigger historyFallback (storeQuery of own announcement), an unrelated peer share
             // updating Parallel Shelf, and an override edit that rebuilds Your Shelf's delegates.
@@ -3400,13 +3460,14 @@ Item {
             verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(coverUrl) < 0,
                    "cover sandbox URL stays cached across historyFallback and shelf rebuilds")
 
-            // Paging back to page 0 shows it again after the refreshes.
-            goPdfPage(ana, 0)
-            tryVerify(function () {
-                var item = ana.shelf.readerPanel.pdfEngine.item
-                return String(ana.shelf.readingPdfUrl).indexOf("image://sandbox-media/") === 0
-                        && item && item.status === Image.Ready
-            }, 10000, "paging back to page 0 shows it again after refreshes")
+            // Scrolling back to page 1 reuses its kept drawing: no new render.
+            scrollToPage(ps, 3)
+            tryVerify(function () { return pageDrawn(ps, 3) }, 20000, "page 4 is drawn")
+            var dataCallsBeforeBack = dataUrlCalls(ana, work.cid, 0, 0)
+            scrollToPage(ps, 0)
+            tryVerify(function () { return pageDrawn(ps, 0) }, 10000, "scrolling back shows page 1")
+            compare(dataUrlCalls(ana, work.cid, 0, 0), dataCallsBeforeBack,
+                    "scrolling back to page 1 does not draw it again")
 
             // Closing reader and hiding the card still releases coverUrl with zero leak.
             ana.shelf.closeReader()
@@ -3454,6 +3515,127 @@ Item {
                       "Stop sharing removed only that book")
             compare(ana.shelf.shownMine[0].cid, keepWork.cid)
             tryVerify(farewellCoverReady, 5000, "Farewell cover stays after Stop sharing the other book")
+        }
+
+        function countCoreCalls(person, method, since) {
+            var n = 0
+            var i
+            for (i = since || 0; i < person.basecamp.calls.length; i++) {
+                var c = person.basecamp.calls[i]
+                if (c.module === "parallel_shelf_core" && c.method === method)
+                    n++
+            }
+            return n
+        }
+
+        function clearHoldOnly(person, work) {
+            var lib = person.shelf.library
+            var cid = work.cid
+            lib.forgetHoldSetting(cid)
+            if (lib.byCid && lib.byCid[cid])
+                lib.byCid[cid].holdPath = ""
+            work.holdPath = ""
+            var i
+            for (i = 0; i < lib.works.length; i++) {
+                if (lib.works[i] && String(lib.works[i].cid) === String(cid))
+                    lib.works[i].holdPath = ""
+            }
+            delete person.basecamp.holdMap[cid]
+        }
+
+        function test_own_pdf_scroll_draws_before_hold_copy_and_reuses_hold() {
+            var proof = dir + "/farewell-to-westphalia-foss-edition.pdf"
+            var ana = install({ sandboxImagesEnabled: true })
+            running(ana)
+            share(ana, "Farewell to Westphalia", "Jarrad Hope and Peter Ludlow", proof)
+            var work = ana.shelf.shownMine[0]
+            verify(work && work.cid)
+            // Start with no hold recorded yet (only the staged source file exists).
+            clearHoldOnly(ana, work)
+            compare(ana.shelf.library.cardHold(work), "", "no hold before first open")
+
+            // First open: hold copyFile in flight; page 1 must draw before the copy ends.
+            ana.basecamp.holdCopyFile = true
+            var callsBeforeFirst = ana.basecamp.calls.length
+            ana.shelf.open(work)
+            tryVerify(function () { return openedPdf(ana) }, 20000, "first open loaded PDF")
+            tryVerify(function () {
+                return ana.basecamp.heldCopyFileSteps.length === 1
+            }, 8000, "first open started persistHold copyFile")
+            var ps = null
+            tryVerify(function () {
+                ps = scrollView(ana)
+                return ps && ps.count === 381 && pageDrawn(ps, 0)
+            }, 20000, "page 1 draws from source before persistHold copy finishes")
+            compare(ana.basecamp.heldCopyFileSteps.length, 1,
+                    "copyFile was still in flight when page 1 finished drawing")
+
+            // Finish the copy: the hold is remembered and becomes the reader's paint path.
+            ana.basecamp.holdCopyFile = false
+            ana.basecamp.flushCopyFile()
+            tryVerify(function () {
+                return ana.shelf.library.cardHold(work).length > 0
+            }, 8000, "hold path is remembered once copy finishes")
+            var holdPath = ana.shelf.library.cardHold(work)
+            compare(ana.shelf.readerPaintPath(work), holdPath, "reader switches to the hold")
+            compare(countCoreCalls(ana, "copyFile", callsBeforeFirst), 1, "first open made one copy")
+
+            // Second open of the same own PDF: no new copy, draws page 1 at once.
+            ana.shelf.closeReader()
+            wait(50)
+            ana.basecamp.holdCopyFile = true
+            var callsBeforeSecond = ana.basecamp.calls.length
+            ana.shelf.open(work)
+            tryVerify(function () { return openedPdf(ana) }, 20000, "second open loaded PDF")
+            tryVerify(function () {
+                ps = scrollView(ana)
+                return ps && ps.count === 381 && pageDrawn(ps, 0)
+            }, 20000, "second open draws page 1 without waiting for a copy")
+            compare(countCoreCalls(ana, "copyFile", callsBeforeSecond), 0,
+                    "second open makes no new hold copy")
+            compare(ana.basecamp.heldCopyFileSteps.length, 0,
+                    "no copyFile was queued on second open")
+
+            // Even when full PDF bytes are still in lastShare (like right after Share
+            // when bindHold already bound a hold), opening makes no new copy.
+            ana.shelf.closeReader()
+            wait(50)
+            ana.shelf.library.keepLastShare(work.cid, Bytes.readFile(proof))
+            var callsBeforeThird = ana.basecamp.calls.length
+            ana.shelf.open(work)
+            tryVerify(function () { return openedPdf(ana) }, 20000, "third open loaded PDF from lastShare")
+            tryVerify(function () {
+                ps = scrollView(ana)
+                return ps && ps.count === 381 && pageDrawn(ps, 0)
+            }, 20000, "open with existing hold and lastShare bytes draws immediately")
+            compare(countCoreCalls(ana, "copyFile", callsBeforeThird), 0,
+                    "existing hold skips persistHold even when bytes came from lastShare")
+            compare(ana.basecamp.heldCopyFileSteps.length, 0)
+        }
+
+        function test_own_pdf_scroll_failed_hold_copy_still_draws() {
+            var proof = dir + "/farewell-to-westphalia-foss-edition.pdf"
+            var ana = install({ sandboxImagesEnabled: true })
+            running(ana)
+            share(ana, "Farewell to Westphalia", "Jarrad Hope and Peter Ludlow", proof)
+            var work = ana.shelf.shownMine[0]
+            verify(work && work.cid)
+            clearHoldOnly(ana, work)
+            compare(ana.shelf.library.cardHold(work), "", "no hold before open")
+
+            ana.basecamp.copyFileFails = true
+            var callsBefore = ana.basecamp.calls.length
+            ana.shelf.open(work)
+            tryVerify(function () { return openedPdf(ana) }, 20000, "open loaded PDF")
+            tryVerify(function () {
+                return countCoreCalls(ana, "copyFile", callsBefore) >= 1
+            }, 8000, "persistHold tried to copy")
+            var ps = null
+            tryVerify(function () {
+                ps = scrollView(ana)
+                return ps && ps.count === 381 && pageDrawn(ps, 0)
+            }, 20000, "page 1 still draws when persistHold copy fails")
+            compare(ana.shelf.library.cardHold(work), "", "failed copy did not record a hold")
         }
     }
 }

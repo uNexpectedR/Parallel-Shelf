@@ -10,7 +10,15 @@ Rectangle {
     property var files: null
     property var library: null
     property bool busy: false
+    property string shareStage: ""
     property real progress: 0
+    property bool batchSharing: false
+    property int batchShareIndex: 0
+    property int batchShareTotal: 0
+    property var batchItems: []
+    property string batchNote: ""
+    readonly property bool batchMode: (batchItems || []).length > 0
+    readonly property var batchCounts: Catalog.batchShareCounts(batchItems)
     property bool fetchingChain: false
     property string chainStatus: ""
     property real chainProgress: 0
@@ -28,6 +36,8 @@ Rectangle {
                                           || chainSizeText.length > 0
 
     signal share(string title, string author, string source)
+    signal shareBatch(var jobs)
+    signal removeBatchItem(string stagedPath)
     signal cancel()
     signal pickRequested()
     signal fetchChainRequested(string query)
@@ -42,6 +52,10 @@ Rectangle {
     property alias shareButton: shareBtn
     property alias cancelButton: cancelBtn
     property alias chooseButton: choose
+    property alias batchListView: batchList
+    property alias batchShareButton: batchShareBtn
+    property alias batchCancelButton: batchCancelBtn
+    property alias batchNoteLabel: batchNoteText
     property alias pathInput: pathField
     property alias titleInput: titleField
     property alias authorInput: authorField
@@ -166,6 +180,57 @@ Rectangle {
         chosen = ""
         note = ""
         incomingNote = ""
+        panel.batchItems = []
+        panel.batchNote = ""
+    }
+
+    function setBatchItems(items, skippedCount) {
+        var list = Array.isArray(items) ? items.slice() : []
+        panel.batchItems = list
+        var skip = Math.max(0, Math.floor(Number(skippedCount) || 0))
+        if (skip > 0) {
+            panel.batchNote = skip === 1
+                ? "1 book could not be downloaded and was skipped."
+                : (skip + " books could not be downloaded and were skipped.")
+        } else {
+            panel.batchNote = ""
+        }
+    }
+
+    function updateBatchRow(index, status, error) {
+        var list = (panel.batchItems || []).slice()
+        if (index < 0 || index >= list.length) return
+        var cur = list[index]
+        list[index] = {
+            key: cur.key,
+            id: cur.id,
+            source: cur.source,
+            format: cur.format,
+            path: cur.path,
+            size: cur.size,
+            title: cur.title,
+            author: cur.author,
+            sourceLabel: cur.sourceLabel,
+            status: String(status || cur.status || "ready"),
+            error: String(error || "")
+        }
+        panel.batchItems = list
+    }
+
+    function removeBatchAt(index) {
+        if (panel.batchSharing || panel.busy) return
+        var res = Catalog.removeReviewItem(panel.batchItems, index)
+        panel.batchItems = res.items
+        if (res.discardPath)
+            panel.removeBatchItem(res.discardPath)
+    }
+
+    function triggerBatchShare(retryOnlyFailed) {
+        if (panel.batchSharing || panel.busy) return
+        var jobs = Catalog.reviewItemsToShare(panel.batchItems, !!retryOnlyFailed)
+        if (!jobs.length) return
+        panel.batchNote = ""
+        panel.shareBatch(jobs)
     }
 
     onVisibleChanged: {
@@ -308,10 +373,14 @@ Rectangle {
         panel.pickRequested()
     }
 
-    width: picking ? Math.min((parent ? parent.width : 592) - 32, 560)
-                   : Math.min((parent ? parent.width : 492) - 32, 460)
-    height: picking ? Math.max(240, (parent ? parent.height : 552) - 32)
-                    : form.height + 44
+    width: (picking || batchMode)
+           ? Math.min((parent ? parent.width : 592) - 32, 560)
+           : Math.min((parent ? parent.width : 492) - 32, 460)
+    height: picking
+            ? Math.max(240, (parent ? parent.height : 552) - 32)
+            : (batchMode
+               ? Math.max(300, Math.min((parent ? parent.height : 620) - 32, 560))
+               : form.height + 44)
     radius: 10
     color: pal.white
     border.color: pal.line
@@ -367,6 +436,263 @@ Rectangle {
             if (!panel.listsInView && panel.listFolder)
                 panel.listFolder(path, panel.fillList)
         }
+        function onBatchReady(items, failedCount) {
+            if (panel.library && typeof panel.library.discardStagedPath === "function"
+                    && panel.library.fetchedForAdd) {
+                panel.library.discardStagedPath(panel.library.fetchedForAdd)
+            }
+            panel.setBatchItems(items, failedCount)
+        }
+    }
+
+    // ---- Batch review & share mode ---------------------------------------
+    Item {
+        id: batchForm
+        z: 1
+        anchors.fill: parent
+        anchors.margins: 22
+        visible: !panel.picking && panel.batchMode
+
+        Column {
+            id: batchHeader
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            spacing: 8
+
+            Text {
+                text: "Add to the shelf"
+                color: panel.pal.ink
+                font.pixelSize: 20
+                font.family: "Georgia"
+            }
+
+            ShelfText {
+                objectName: "shelf.add.batchWarning"
+                width: parent.width
+                wrapMode: Text.WordWrap
+                color: panel.pal.mute
+                font.pixelSize: 12
+                text: "Only add a work you have the right to share. Everyone with Parallel Shelf can open it. You can stop sharing later, but copies people already downloaded stay with them."
+            }
+        }
+
+        ListView {
+            id: batchList
+            objectName: "shelf.add.batchList"
+            anchors.top: batchHeader.bottom
+            anchors.topMargin: 10
+            anchors.bottom: batchFooter.top
+            anchors.bottomMargin: 10
+            anchors.left: parent.left
+            anchors.right: parent.right
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            spacing: 8
+            model: panel.batchItems
+
+            delegate: Rectangle {
+                id: batchRow
+                objectName: "shelf.add.batchRow." + index
+                required property var modelData
+                required property int index
+
+                readonly property string rowStatus: modelData ? String(modelData.status || "ready") : "ready"
+                readonly property string rowError: modelData ? String(modelData.error || "") : ""
+                readonly property bool rowLocked: panel.batchSharing || panel.busy || rowStatus === "shared"
+
+                width: batchList.width
+                height: batchRowCol.implicitHeight + 16
+                radius: 6
+                color: panel.pal.paper
+                border.width: 1
+                border.color: panel.pal.line
+
+                Column {
+                    id: batchRowCol
+                    x: 10
+                    y: 8
+                    width: parent.width - 20
+                    spacing: 6
+
+                    Item {
+                        width: parent.width
+                        height: 38
+
+                        ShelfField {
+                            id: rowTitleField
+                            objectName: "shelf.add.batchTitle." + batchRow.index
+                            anchors.left: parent.left
+                            anchors.right: rowRemoveBtn.visible ? rowRemoveBtn.left : parent.right
+                            anchors.rightMargin: rowRemoveBtn.visible ? 6 : 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            pal: panel.pal
+                            enabled: !batchRow.rowLocked
+                            placeholder: "Title"
+                            maximumLength: Catalog.TITLE_MAX
+                            text: batchRow.modelData ? String(batchRow.modelData.title || "") : ""
+                            onTextChanged: {
+                                if (panel.batchItems && panel.batchItems[batchRow.index])
+                                    panel.batchItems[batchRow.index].title = text
+                            }
+                        }
+
+                        ShelfButton {
+                            id: rowRemoveBtn
+                            objectName: "shelf.add.batchRemove." + batchRow.index
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: batchRow.rowStatus !== "shared"
+                            enabled: !panel.batchSharing && !panel.busy
+                            pal: panel.pal
+                            compact: true
+                            text: "✕"
+                            onClicked: panel.removeBatchAt(batchRow.index)
+                        }
+                    }
+
+                    ShelfField {
+                        id: rowAuthorField
+                        objectName: "shelf.add.batchAuthor." + batchRow.index
+                        width: parent.width
+                        pal: panel.pal
+                        enabled: !batchRow.rowLocked
+                        placeholder: "Author"
+                        maximumLength: Catalog.AUTHOR_MAX
+                        text: batchRow.modelData ? String(batchRow.modelData.author || "") : ""
+                        onTextChanged: {
+                            if (panel.batchItems && panel.batchItems[batchRow.index])
+                                panel.batchItems[batchRow.index].author = text
+                        }
+                    }
+
+                    ShelfText {
+                        objectName: "shelf.add.batchMeta." + batchRow.index
+                        width: parent.width
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        color: panel.pal.mute
+                        font.pixelSize: 11
+                        text: Catalog.reviewRowMeta(batchRow.modelData)
+                    }
+
+                    ShelfText {
+                        objectName: "shelf.add.batchOcrNote." + batchRow.index
+                        visible: text.length > 0
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        color: panel.pal.mute
+                        font.pixelSize: 11
+                        text: Catalog.reviewRowOcrNote(batchRow.modelData)
+                    }
+
+                    ShelfText {
+                        objectName: "shelf.add.batchYearNote." + batchRow.index
+                        visible: text.length > 0
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        color: "#9a5b13"
+                        font.pixelSize: 11
+                        text: Catalog.reviewRowYearNote(batchRow.modelData)
+                    }
+
+                    ShelfText {
+                        objectName: "shelf.add.batchStatus." + batchRow.index
+                        visible: batchRow.rowStatus !== "ready"
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        color: batchRow.rowStatus === "failed" ? "#8f3224" : panel.pal.tealDeep
+                        font.pixelSize: 12
+                        text: {
+                            if (batchRow.rowStatus === "shared") return "Shared"
+                            if (batchRow.rowStatus === "already") return "Already on your shelf"
+                            if (batchRow.rowStatus === "sharing")
+                                return panel.shareStage === "waiting" ? "Waiting for Logos Storage…" : "Sharing…"
+                            if (batchRow.rowStatus === "failed")
+                                return batchRow.rowError || "Could not share this book."
+                            return ""
+                        }
+                    }
+                }
+            }
+        }
+
+        Column {
+            id: batchFooter
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            spacing: 8
+
+            Rectangle {
+                width: parent.width
+                height: 4
+                radius: 2
+                color: panel.pal.paperDeep
+                visible: panel.batchSharing
+
+                Rectangle {
+                    width: parent.width * Math.max(0.03, Math.min(1, panel.progress))
+                    height: parent.height
+                    radius: 2
+                    color: panel.pal.teal
+                    Behavior on width {
+                        NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+                    }
+                }
+            }
+
+            ShelfText {
+                id: batchNoteText
+                objectName: "shelf.add.batchNote"
+                width: parent.width
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                color: panel.pal.tealDeep
+                font.pixelSize: 12
+                visible: text.length > 0
+                text: panel.batchSharing
+                      ? (Catalog.batchProgressText("Sharing", panel.batchShareIndex, panel.batchShareTotal, "")
+                         + (panel.shareStage === "waiting" ? " Waiting for Logos Storage…" : ""))
+                      : panel.batchNote
+            }
+
+            Item {
+                width: parent.width
+                height: 44
+
+                ShelfButton {
+                    id: batchCancelBtn
+                    objectName: "shelf.add.batchCancel"
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    pal: panel.pal
+                    text: (!panel.batchSharing && panel.batchCounts.allShared) ? "Done" : "Cancel"
+                    onClicked: panel.cancel()
+                }
+
+                ShelfButton {
+                    id: batchShareBtn
+                    objectName: "shelf.add.batchShare"
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    pal: panel.pal
+                    primary: true
+                    visible: !panel.batchCounts.allShared || panel.batchSharing
+                    enabled: !panel.batchSharing && !panel.busy
+                             && (panel.batchCounts.pending > 0 || panel.batchCounts.failed > 0)
+                    text: panel.batchSharing
+                          ? "Sharing…"
+                          : (panel.batchCounts.pending > 0
+                             ? Catalog.batchShareButtonLabel(panel.batchCounts.pending)
+                             : "Try again")
+                    onClicked: panel.triggerBatchShare(panel.batchCounts.pending === 0 && panel.batchCounts.failed > 0)
+                }
+            }
+        }
     }
 
     Column {
@@ -376,7 +702,7 @@ Rectangle {
         y: 22
         width: parent.width - 44
         spacing: 10
-        visible: !panel.picking
+        visible: !panel.picking && !panel.batchMode
 
         Text {
             text: "Add to the shelf"
@@ -593,7 +919,11 @@ Rectangle {
             font.pixelSize: 12
             visible: text.length > 0
             text: panel.busy
-                  ? (panel.chainCid ? "Adding it to the shelf from LEZ…" : "Putting it on Logos Storage…")
+                  ? (panel.chainCid
+                     ? "Adding it to the shelf from LEZ…"
+                     : (panel.shareStage === "waiting"
+                        ? "Waiting for Logos Storage…"
+                        : "Putting it on Logos Storage…"))
                   : (panel.fetchingChain ? (panel.chainStatus || "Fetching…") : panel.note)
         }
 

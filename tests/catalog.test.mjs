@@ -2350,6 +2350,190 @@ test("an all-white inline thumbnail counts as blank, a real picture does not", (
   assert.equal(c.inlineCoverLooksBlank(""), false)
 })
 
+// A JPEG with a real SOF0 header (width x height) padded to `total` bytes.
+// Only the header matters to the size checks.
+function sizedJpeg(width, height, total) {
+  const head = Buffer.from([
+    0xff, 0xd8,
+    0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 255, width >> 8, width & 255,
+    0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+  ])
+  const tail = Buffer.from([0xff, 0xd9])
+  return Buffer.concat([head, Buffer.alloc(Math.max(0, total - head.length - tail.length), 0x55), tail])
+}
+
+// RGBA pixels, as Canvas getImageData().data gives them.
+function pixels(width, height, paint) {
+  const data = new Uint8ClampedArray(width * height * 4)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const [r, g, b] = paint(x, y)
+      const at = (y * width + x) * 4
+      data[at] = r; data[at + 1] = g; data[at + 2] = b; data[at + 3] = 255
+    }
+  }
+  return data
+}
+
+test("inline cover size comes from the JPEG or PNG header", () => {
+  const jpeg = sizedJpeg(192, 284, 1491).toString("base64")
+  same(c.inlineCoverSize(jpeg), { kind: "jpeg", width: 192, height: 284, bytes: 1491 })
+  same(c.inlineCoverSize("data:image/jpeg;base64," + jpeg), { kind: "jpeg", width: 192, height: 284, bytes: 1491 })
+  const png = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.from("0000000d4948445200000060000000900802000000", "hex"),
+    Buffer.alloc(200, 1),
+  ])
+  same(c.inlineCoverSize(png.toString("base64")), { kind: "png", width: 96, height: 144, bytes: png.length })
+  assert.equal(c.inlineCoverSize(""), null)
+  assert.equal(c.inlineCoverSize(sizedJpeg(20, 20, 400).toString("base64")), null, "too small to judge")
+  assert.equal(c.inlineCoverSize(Buffer.from("not a picture at all, just words").toString("base64")), null)
+})
+
+test("a small white thumbnail the size rule misses is still flagged for a pixel look", () => {
+  // The real blank ones (Retina, 192 px wide) and the test one (1x, 96 px wide).
+  const retinaBlank = sizedJpeg(192, 284, 1491).toString("base64")
+  const smallBlank = sizedJpeg(96, 142, 867).toString("base64")
+  assert.equal(c.inlineCoverLooksBlank(retinaBlank), true, "size rule flags the Retina blank")
+  assert.equal(c.inlineCoverMaybeBlank(retinaBlank), true)
+  assert.equal(c.inlineCoverLooksBlank(smallBlank), false, "size rule alone misses the 867-byte blank")
+  assert.equal(c.inlineCoverMaybeBlank(smallBlank), true, "the first filter sends it to a pixel look")
+  // The old fixture still counts as blank by size.
+  const fixture = readFileSync(new URL("./fixtures/blank-thumb.jpg", import.meta.url)).toString("base64")
+  assert.equal(c.inlineCoverLooksBlank(fixture), true)
+  assert.equal(c.inlineCoverMaybeBlank(fixture), true)
+  // A real picture at thumbnail size is too big for its size to be blank: no pixel look.
+  const picture = sizedJpeg(192, 290, 9000).toString("base64")
+  assert.equal(c.inlineCoverLooksBlank(picture), false)
+  assert.equal(c.inlineCoverMaybeBlank(picture), false)
+  const picture1x = sizedJpeg(96, 142, 4000).toString("base64")
+  assert.equal(c.inlineCoverMaybeBlank(picture1x), false)
+  assert.equal(c.inlineCoverMaybeBlank(""), false)
+  assert.equal(c.inlineCoverMaybeBlank("not a picture"), false)
+})
+
+test("pixels: blank and near-white are blank; real dark and plain covers are pictures", () => {
+  const w = 96
+  const h = 142
+  // Pure white.
+  assert.equal(c.coverPixelVerdict(pixels(w, h, () => [255, 255, 255])), "blank")
+  assert.equal(c.pixelsLookBlank(pixels(w, h, () => [255, 255, 255])), true)
+  // Near-white: faint grey paper and a few stray JPEG specks.
+  const nearWhite = pixels(w, h, (x, y) => ((x * 7 + y * 13) % 997 === 0 ? [90, 90, 90] : [242, 240, 238]))
+  assert.equal(c.coverPixelVerdict(nearWhite), "blank")
+  // A real dark cover: navy with a light title band.
+  const dark = pixels(w, h, (x, y) => (y > 20 && y < 40 ? [230, 220, 200] : [20, 30, 70]))
+  assert.equal(c.coverPixelVerdict(dark), "picture")
+  assert.equal(c.pixelsLookBlank(dark), false)
+  // A real plain cover: one flat colour, no picture at all (tiny as a JPEG).
+  const flat = pixels(w, h, () => [176, 48, 40])
+  assert.equal(c.coverPixelVerdict(flat), "picture")
+  // A plain light-grey cover is not white either.
+  assert.equal(c.coverPixelVerdict(pixels(w, h, () => [210, 210, 210])), "picture")
+  // A plain white cover with only a title on it.
+  const titled = pixels(w, h, (x, y) => (y >= 60 && y < 70 && x >= 10 && x < 86 && (x + y) % 3 ? [10, 10, 10] : [255, 255, 255]))
+  assert.equal(c.coverPixelVerdict(titled), "picture")
+  // Nothing to look at.
+  assert.equal(c.coverPixelVerdict(null), "unknown")
+  assert.equal(c.coverPixelVerdict([]), "unknown")
+  // Plain arrays work too (QML hands over a CanvasPixelArray).
+  assert.equal(c.coverPixelVerdict(Array.from(pixels(4, 4, () => [255, 255, 255]))), "blank")
+})
+
+test("pixels: a picture that did not draw is unknown, not blank", () => {
+  const w = 48
+  const h = 72
+  const magenta = [255, 0, 255]
+  // The canvas was filled magenta and nothing drew over it.
+  assert.equal(c.coverPixelVerdict(pixels(w, h, () => magenta), magenta), "unknown")
+  assert.equal(c.pixelsLookBlank(pixels(w, h, () => magenta), magenta), false)
+  // A white picture drew over all of it: blank.
+  assert.equal(c.coverPixelVerdict(pixels(w, h, () => [255, 255, 255]), magenta), "blank")
+  // A real picture drew over it.
+  assert.equal(c.coverPixelVerdict(pixels(w, h, (x) => (x < 24 ? [30, 60, 120] : [250, 250, 250])), magenta), "picture")
+})
+
+test("a blank small cover is never packed into an announcement", () => {
+  const blank = sizedJpeg(192, 284, 1491).toString("base64")
+  const real = sizedJpeg(192, 290, 9000).toString("base64")
+  const blankWork = { ...river, id: "w1", cid: "zDvBlankCover", title: "Blank", coverPng: blank, mine: true }
+  const realWork = { ...river, id: "w2", cid: "zDvRealCover", title: "Real", coverPng: real, mine: true, addedAt: 5 }
+  const ann = c.readAnnouncement(c.catalogPointer("zDvCat", [blankWork, realWork], {}))
+  const byCid = Object.fromEntries(ann.works.map((w) => [w.cid, w]))
+  assert.equal(byCid.zDvBlankCover.coverPng, undefined, "the blank thumbnail stays home")
+  assert.equal(byCid.zDvRealCover.coverPng, real, "a real thumbnail still rides along")
+})
+
+test("pixel verdicts: a white one the size rule missed is blank everywhere after a look", () => {
+  const k = loadCatalog(true)
+  const smallBlank = sizedJpeg(96, 142, 867).toString("base64")
+  assert.equal(k.inlineCoverLooksBlank(smallBlank), false, "size alone misses it")
+  assert.equal(k.inlineCoverNeedsPixelLook(smallBlank), true)
+  assert.equal(k.inlineCoverPixelVerdict(smallBlank), "")
+  k.rememberInlineCoverPixels(smallBlank, k.coverPixelVerdict(pixels(96, 142, () => [255, 255, 255])))
+  assert.equal(k.inlineCoverPixelVerdict(smallBlank), "blank")
+  assert.equal(k.inlineCoverLooksBlank(smallBlank), true, "the earlier answer is not reused")
+  assert.equal(k.inlineCoverLooksBlank("data:image/jpeg;base64," + smallBlank), true)
+  assert.equal(k.inlineCoverNeedsPixelLook(smallBlank), false, "looked at once is enough")
+  // So it is never sent.
+  const work = { ...river, id: "w1", cid: "zDvSmallBlank", coverPng: smallBlank, mine: true }
+  const ann = k.readAnnouncement(k.catalogPointer("zDvCat", [work], {}))
+  assert.equal(ann.works[0].coverPng, undefined)
+})
+
+test("pixel verdicts: a plain or dark cover the size rule calls blank is kept after a look", () => {
+  const k = loadCatalog(true)
+  // A flat red cover compresses as small as a white one.
+  const plain = sizedJpeg(192, 284, 1400).toString("base64")
+  assert.equal(k.inlineCoverLooksBlank(plain), true, "size alone calls it blank")
+  assert.equal(k.inlineCoverNeedsPixelLook(plain), true, "size is only the first filter")
+  k.rememberInlineCoverPixels(plain, k.coverPixelVerdict(pixels(48, 72, () => [176, 48, 40])))
+  assert.equal(k.inlineCoverLooksBlank(plain), false, "its pixels say it is a picture")
+  const dark = sizedJpeg(96, 142, 900).toString("base64")
+  k.rememberInlineCoverPixels(dark, k.coverPixelVerdict(pixels(48, 72, (x, y) => (y < 10 ? [240, 240, 240] : [15, 15, 30]))))
+  assert.equal(k.inlineCoverLooksBlank(dark), false)
+  // A look that could not see the picture changes nothing, but is not repeated.
+  const unseen = sizedJpeg(96, 142, 870).toString("base64")
+  k.rememberInlineCoverPixels(unseen, "unknown")
+  assert.equal(k.inlineCoverLooksBlank(unseen), false)
+  assert.equal(k.inlineCoverNeedsPixelLook(unseen), false)
+  assert.equal(k.inlineCoverPixelVerdict(unseen), "unknown")
+  // Junk is ignored.
+  k.rememberInlineCoverPixels("not a picture", "blank")
+  k.rememberInlineCoverPixels(unseen, "maybe")
+  assert.equal(k.inlineCoverPixelVerdict(unseen), "unknown")
+  assert.equal(k.inlineCoverPixelVerdict(""), "")
+})
+
+test("a received blank thumbnail never takes the place of a real one", () => {
+  const blank = sizedJpeg(192, 284, 1491).toString("base64")
+  const real = sizedJpeg(192, 290, 9000).toString("base64")
+  const book = { ...river, id: "w1", cid: "zDvShared", title: "Shared" }
+  // A blank one first, a real one later: the real one wins.
+  let merged = c.merge([], [{ ...book, coverPng: blank }])
+  assert.equal(merged[0].coverPng, undefined, "a blank one is not kept")
+  merged = c.merge([{ ...book, coverPng: blank }], [{ ...book, coverPng: real }])
+  assert.equal(merged[0].coverPng, real, "a real one replaces a blank one")
+  // A real one first: a later blank one does not replace it.
+  merged = c.merge([{ ...book, coverPng: real }], [{ ...book, coverPng: blank }])
+  assert.equal(merged[0].coverPng, real)
+  // The same rules when a catalog is merged onto the shelf (0.3.17's indexed path).
+  const onto = (shelf, listed) => c.mergeCatalogOnto(shelf, listed, c.shelfIndex(shelf))
+  let r = onto([], [{ ...book, coverPng: blank }])
+  assert.equal(r.list[0].coverPng, undefined, "a blank one is not kept")
+  const withBlank = [{ ...book, coverPng: blank }]
+  r = onto(withBlank, [{ ...book, coverPng: real }])
+  assert.equal(r.changed, true)
+  assert.equal(r.list[0].coverPng, real, "a real one replaces a blank one")
+  assert.equal(c.catalogChangesNothing(c.shelfIndex(withBlank), [{ ...book, coverPng: blank }]), true,
+    "a blank one again changes nothing")
+  const withReal = [{ ...book, coverPng: real }]
+  assert.equal(c.catalogChangesNothing(c.shelfIndex(withReal), [{ ...book, coverPng: blank }]), true)
+  r = onto(withReal, [{ ...book, coverPng: blank }])
+  assert.equal(r.changed, false)
+  assert.equal(r.list[0].coverPng, real, "a later blank one does not replace a real one")
+})
+
 test("EPUB books stand after the PDFs, each group in its own order", () => {
   const list = [
     { cid: "a", filename: "a.epub" }, { cid: "b", filename: "b.pdf" },
@@ -2480,4 +2664,683 @@ test("an old key is replaced: books are re-signed with the new key, Stop sharing
   const withRetracts = c.readAnnouncement(c.catalogPointer("zDvRekeyCat2", [], {},
     { identity: claimed, ownedCids: {}, retracts: oldEvents.concat([newEvent]) }))
   same(withRetracts.retracts.map((r) => r.pub), [old.pub, claimed.pub])
+})
+
+test("free batch selection enforces cap of 20, toggles cleanly, and preserves order", () => {
+  assert.equal(c.FREE_BATCH_MAX, 20)
+  let sel = []
+  for (let i = 1; i <= 20; i++) {
+    const res = c.toggleBatchSelection(sel, { id: i, title: "Book " + i, authors: "Author " + i })
+    assert.equal(res.changed, true)
+    assert.equal(res.capped, false)
+    assert.equal(res.message, "")
+    sel = res.selected
+  }
+  assert.equal(sel.length, 20)
+  assert.equal(c.isBatchSelected(sel, 1), true)
+  assert.equal(c.isBatchSelected(sel, "20"), true)
+  assert.equal(c.isBatchSelected(sel, 21), false)
+
+  // 21st book hits the cap with a plain message
+  const over = c.toggleBatchSelection(sel, { id: 21, title: "Book 21", authors: "Author 21" })
+  assert.equal(over.changed, false)
+  assert.equal(over.capped, true)
+  assert.equal(over.message, c.FREE_BATCH_CAP_MSG)
+  assert.equal(over.selected.length, 20)
+
+  // Unchecking works even when at the cap, and preserves order of remaining items
+  const removed = c.toggleBatchSelection(sel, { id: 2, title: "Book 2" })
+  assert.equal(removed.changed, true)
+  assert.equal(removed.capped, false)
+  assert.equal(removed.selected.length, 19)
+  assert.equal(removed.selected[0].id, 1)
+  assert.equal(removed.selected[1].id, 3)
+
+  // Plan deduplicates and caps at 20
+  const duped = Array.from({ length: 25 }, (_, i) => ({ id: i < 2 ? 1 : i, title: "T" + i }))
+  const plan = c.createBatchGetPlan(duped)
+  assert.equal(plan.items.length, 20)
+  assert.equal(plan.capped, true)
+  assert.equal(plan.items[0].id, 1)
+  assert.equal(plan.items[1].id, 2)
+
+  // Labels & progress strings
+  assert.equal(c.batchGetButtonLabel(1), "Get 1 book")
+  assert.equal(c.batchGetButtonLabel(5), "Get 5 books")
+  assert.equal(c.batchShareButtonLabel(1), "Share 1 book")
+  assert.equal(c.batchShareButtonLabel(3), "Share 3 books")
+  assert.equal(c.batchProgressText("Getting", 2, 5, "Pride and Prejudice"), "Getting 2 of 5: Pride and Prejudice…")
+  assert.equal(c.batchProgressText("Sharing", 2, 5, ""), "Sharing 2 of 5…")
+})
+
+test("batch get state machine advances sequentially and skips failed books without stopping", () => {
+  const plan = c.createBatchGetPlan([
+    { id: 10, title: "First", authors: "A" },
+    { id: 20, title: "Broken", authors: "B" },
+    { id: 30, title: "Third", authors: "C" },
+  ])
+  let st = c.createBatchGetState(plan.items)
+  assert.equal(st.index, 0)
+
+  st = c.recordBatchGetResult(st, true, { path: "/data/stage-1/first.epub", size: 1000, title: "First", author: "A" })
+  assert.equal(st.index, 1)
+  assert.equal(st.done, false)
+  assert.equal(st.fetched.length, 1)
+
+  // Second fails: recorded in errors, does not stop the batch
+  st = c.recordBatchGetResult(st, false, { error: "Could not reach Project Gutenberg." })
+  assert.equal(st.index, 2)
+  assert.equal(st.done, false)
+  assert.equal(st.fetched.length, 1)
+  assert.equal(st.errors["20"], "Could not reach Project Gutenberg.")
+
+  // Third still succeeds
+  st = c.recordBatchGetResult(st, true, { path: "/data/stage-3/third.epub", size: 2000, title: "Third", author: "C" })
+  assert.equal(st.index, 3)
+  assert.equal(st.done, true)
+  assert.equal(st.fetched.length, 2)
+  same(st.fetched.map((x) => x.id), [10, 30])
+  assert.equal(st.fetched[0].status, "ready")
+  assert.equal(st.fetched[1].status, "ready")
+})
+
+test("review list handles retry-only-failed, removal discard, and Cancel unshared paths", () => {
+  const items = [
+    { key: "1", path: "/data/stage-1/a.epub", title: "A", author: "AA", status: "shared", error: "" },
+    { key: "2", path: "/data/stage-2/b.epub", title: "B", author: "BB", status: "failed", error: "Logos Storage did not answer." },
+    { key: "3", path: "/data/stage-3/c.epub", title: "C", author: "CC", status: "ready", error: "" },
+  ]
+
+  // Normal share skips already-shared items
+  same(c.reviewItemsToShare(items, false).map((j) => j.rowIndex), [1, 2])
+  // Retry-only-failed selects ONLY failed rows and reuses their staged path
+  const retry = c.reviewItemsToShare(items, true)
+  same(retry, [{ rowIndex: 1, title: "B", author: "BB", path: "/data/stage-2/b.epub" }])
+
+  // Cancel collects only unshared staged paths (never shared ones)
+  same(c.unsharedStagedPaths(items), ["/data/stage-2/b.epub", "/data/stage-3/c.epub"])
+
+  // Removing an unshared row yields its discardPath; removing a shared row never discards
+  const rmUnshared = c.removeReviewItem(items, 2)
+  assert.equal(rmUnshared.items.length, 2)
+  assert.equal(rmUnshared.discardPath, "/data/stage-3/c.epub")
+  const rmShared = c.removeReviewItem(items, 0)
+  assert.equal(rmShared.discardPath, "")
+
+  // Counts
+  same(c.batchShareCounts(items), { total: 3, shared: 1, failed: 1, pending: 1, sharing: 0, already: 0, allShared: false })
+  same(c.batchShareCounts([{ status: "shared" }, { status: "shared" }]),
+       { total: 2, shared: 2, failed: 0, pending: 0, sharing: 0, already: 0, allShared: true })
+})
+
+test("a book already on the shelf ends its batch row as done, not failed", () => {
+  assert.equal(c.batchRowStatusFor(true, ""), "shared")
+  assert.equal(c.batchRowStatusFor(false, c.ALREADY_ON_SHELF), "already")
+  assert.equal(c.batchRowStatusFor(false, "Logos Storage did not answer. Try again."), "failed")
+  const items = [
+    { key: "1", path: "/data/stage-1/a.epub", title: "A", status: "shared" },
+    { key: "2", path: "/data/stage-2/b.epub", title: "B", status: "already", error: c.ALREADY_ON_SHELF },
+  ]
+  // Nothing left to share: Done, no Try again
+  same(c.batchShareCounts(items), { total: 2, shared: 1, failed: 0, pending: 0, sharing: 0, already: 1, allShared: true })
+  same(c.reviewItemsToShare(items, false), [])
+  same(c.reviewItemsToShare(items, true), [])
+  // Its duplicate download is deleted on Done/Cancel
+  same(c.unsharedStagedPaths(items), ["/data/stage-2/b.epub"])
+})
+
+test("parseDoiLines accepts one DOI per line, deduplicates, flags invalid lines, and caps at 20", () => {
+  const parsed = c.parseDoiLines("  https://doi.org/10.1038/a1 \n\n10.1038/A1\nnot-a-doi\n10.1145/b2\n")
+  assert.equal(parsed.capped, false)
+  assert.equal(parsed.entries.length, 3)
+  same(parsed.entries[0], { raw: "https://doi.org/10.1038/a1", doi: "10.1038/a1", valid: true })
+  same(parsed.entries[1], { raw: "not-a-doi", doi: "", valid: false })
+  same(parsed.entries[2], { raw: "10.1145/b2", doi: "10.1145/b2", valid: true })
+
+  const many = Array.from({ length: 25 }, (_, i) => "10.1038/paper" + i).join("\n")
+  const capped = c.parseDoiLines(many)
+  assert.equal(capped.capped, true)
+  assert.equal(capped.entries.length, 20)
+  assert.match(capped.message, /20/)
+})
+
+test("background Storage pacing: no lookups while sharing, single in-flight slot even after Shelf timeout, and backoff up to 10 min", () => {
+  // Exponential backoff doubles from 30s and caps at 10 minutes (600000 ms)
+  assert.equal(c.bgRetryBackoffMs(1), 30000)
+  assert.equal(c.bgRetryBackoffMs(2), 60000)
+  assert.equal(c.bgRetryBackoffMs(3), 120000)
+  assert.equal(c.bgRetryBackoffMs(4), 240000)
+  assert.equal(c.bgRetryBackoffMs(5), 480000)
+  assert.equal(c.bgRetryBackoffMs(6), 600000)
+  assert.equal(c.bgRetryBackoffMs(12), 600000)
+
+  // No background lookup or size check while sharing
+  assert.equal(c.canStartBackgroundStorage({ storageRunning: true, shareActive: true, hasJob: false, bgSlot: null, now: 1000 }), false)
+  assert.equal(c.canStartBackgroundStorage({ storageRunning: true, shareActive: false, hasJob: false, bgSlot: null, now: 1000 }), true)
+  assert.equal(c.canStartBackgroundStorage({ storageRunning: false, shareActive: false, hasJob: false, bgSlot: null, now: 1000 }), false)
+  assert.equal(c.canStartBackgroundStorage({ storageRunning: true, shareActive: false, hasJob: true, bgSlot: null, now: 1000 }), false)
+  assert.equal(c.canStartBackgroundCheck({ shareActive: true }), false)
+  assert.equal(c.canStartBackgroundCheck({ shareActive: false }), true)
+
+  // Stale in-flight slot (Shelf stopped waiting at t=15s, Storage may still run until t=120s) blocks any new bg lookup
+  const timedOutSlot = { cid: "zDvSlow", kind: "manifest", startedAt: 1000, timedOut: true, holdUntil: 121000 }
+  assert.equal(c.isBgSlotBusy(timedOutSlot, 16000), true)
+  assert.equal(c.canStartBackgroundStorage({ storageRunning: true, shareActive: false, hasJob: false, bgSlot: timedOutSlot, now: 35000 }), false)
+  assert.equal(c.canStartBackgroundStorage({ storageRunning: true, shareActive: false, hasJob: false, bgSlot: timedOutSlot, now: 121000 }), true)
+
+  // pickDueBgRetry skips backed-off CIDs and picks due ones, reporting expired CIDs
+  const records = {
+    zDvSlow: { tries: 2, nextAt: 90000 },
+    zDvDone: { tries: 12, nextAt: 0 },
+    zDvReady: { tries: 1, nextAt: 40000 },
+    zDvFresh: { tries: 0, nextAt: 0 },
+  }
+  const pick1 = c.pickDueBgRetry(records, 50000, 12)
+  assert.equal(pick1.cid, "zDvFresh")
+  same(pick1.expired, ["zDvDone"])
+  const pick2 = c.pickDueBgRetry({ zDvSlow: records.zDvSlow, zDvReady: records.zDvReady }, 50000, 12)
+  assert.equal(pick2.cid, "zDvReady")
+  const pickNone = c.pickDueBgRetry({ zDvSlow: records.zDvSlow }, 50000, 12)
+  assert.equal(pickNone.cid, "")
+
+  // Share watchdog uses longer wait limit before Storage accepts upload, normal limit after
+  assert.equal(c.shareWatchIntervalMs("waiting", 60000, 180000), 180000)
+  assert.equal(c.shareWatchIntervalMs("upload", 60000, 180000), 60000)
+  assert.equal(c.shareWatchIntervalMs("waiting", 400, 180000), 180000)
+  assert.equal(c.shareWatchIntervalMs("upload", 400, 180000), 400)
+})
+
+test("Internet Archive rows, covers, cutoff and credit line", () => {
+  assert.equal(c.iaCutoffYear(new Date(2026, 5, 1)), 1930)
+  assert.equal(c.iaCutoffYear(new Date(2031, 0, 1)), 1935)
+  assert.equal(c.iaCreditLine(1930),
+    "Books from the Internet Archive (archive.org). Only books published 1930 or earlier that are free to download.")
+  assert.match(c.iaCreditLine(), /published \d{4} or earlier/)
+  assert.equal(c.FREE_IA_SOURCE, "Internet Archive")
+
+  assert.equal(c.isArchiveId("prideprejudice00aust"), true)
+  assert.equal(c.isArchiveId("bwb_KS-179-237"), true)
+  assert.equal(c.isArchiveId("a".repeat(100)), true)
+  assert.equal(c.isArchiveId("a".repeat(101)), false)
+  assert.equal(c.isArchiveId("../etc"), false)
+  assert.equal(c.isArchiveId(".."), false)
+  assert.equal(c.isArchiveId("a b"), false)
+  assert.equal(c.isArchiveId(1342), false)
+
+  // The core answer for the saved "pride and prejudice" search (tests/fixtures/ia/search-pride.json).
+  const sr = c.readIaSearch({
+    ok: true,
+    value: [
+      { id: "prideprejudice00aust", title: "Pride and prejudice", authors: "Austen, Jane, 1775-1817; Thomson, Hugh, 1860-1920, ill", year: 1894, language: "eng", downloads: 322410 },
+      { id: "../etc", title: "Bad id" },
+      { id: 1342, title: "Number id" },
+      { id: "prideprejudice00aust", title: "Duplicate" },
+      { id: "notitle", title: "" },
+      { id: "prideprejudiceno00austuoft", title: "Pride and prejudice : a novel", authors: "Austen, Jane, 1775-1817", year: "1833", language: "eng", downloads: 28510 },
+    ],
+  })
+  assert.equal(sr.ok, true)
+  assert.equal(sr.rows.length, 2)
+  assert.equal(sr.rows[0].id, "prideprejudice00aust")
+  assert.equal(sr.rows[0].year, 1894)
+  assert.equal(sr.rows[1].year, 1833)
+  assert.equal(c.iaRowMeta(sr.rows[1]), "Austen, Jane, 1775-1817 · 1833")
+  assert.equal(c.iaRowMeta({ authors: "", year: 0 }), "")
+  assert.equal(c.iaLanguageTag("eng"), "")
+  assert.equal(c.iaLanguageTag("English"), "")
+  assert.equal(c.iaLanguageTag("fre"), "fre")
+
+  // Errors pass through plainly; a timeout says so.
+  assert.equal(c.readIaSearch({ ok: false, error: "The Internet Archive is busy; try again in a minute." }).error,
+    "The Internet Archive is busy; try again in a minute.")
+  assert.match(c.readIaSearch({ ok: false, error: "timeout" }).error, /did not answer in time/)
+  assert.equal(c.readIaSearch({ ok: true, value: { nope: 1 } }).ok, false)
+
+  const jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ=="
+  assert.equal(c.readIaCover({ ok: true, value: { dataUrl: jpeg } }), jpeg)
+  assert.equal(c.readIaCover({ ok: true, value: { dataUrl: "data:text/html;base64,PGh0bWw+" } }), "")
+  assert.equal(c.readIaCover({ ok: true, value: { dataUrl: "https://archive.org/services/img/x" } }), "")
+  assert.equal(c.readIaCover({ ok: false, error: "boom" }), "")
+  assert.equal(c.FREE_IA_EPUB_OCR_NOTE, "The text was read by machine from a scan, so small slips happen.")
+
+  // An IA download goes through the same file reader as Gutenberg's, with its own source label.
+  const fb = c.readFreeBookFile({
+    ok: true,
+    value: {
+      path: "/Users/x/Library/parallel-shelf-stage-1/Pride and prejudice - prideprejudice00aust.epub",
+      size: 2252529,
+      sha256: "6814f64427f035faaf789ebe6e7754cd6d06f9b61cf250c4649b1d53036ae58a",
+      filename: "Pride and prejudice - prideprejudice00aust.epub",
+      contentType: "application/epub+zip",
+      source: "Internet Archive",
+    },
+  }, "Internet Archive")
+  assert.equal(fb.ok, true)
+  assert.equal(fb.source, "Internet Archive")
+
+  // String ids work in the batch selection and plan.
+  const sel = c.toggleBatchSelection([], sr.rows[0], c.FREE_BATCH_MAX)
+  assert.equal(c.isBatchSelected(sel.selected, "prideprejudice00aust"), true)
+  const plan = c.createBatchGetPlan(sel.selected, c.FREE_BATCH_MAX)
+  assert.equal(plan.items[0].id, "prideprejudice00aust")
+  const st = c.recordBatchGetResult(c.createBatchGetState(plan.items), true,
+    { path: "/a/b.epub", size: 10, title: "Pride and prejudice", author: "Austen", sourceLabel: "Internet Archive" })
+  assert.equal(st.fetched[0].sourceLabel, "Internet Archive")
+})
+
+test("iaCoverDecision: rejects missing, tiny, corrupt, blank or unloaded IA covers; keeps real ones", () => {
+  const realB64 = readFileSync(new URL("./fixtures/real-thumb.jpg", import.meta.url)).toString("base64")
+  const blankB64 = readFileSync(new URL("./fixtures/blank-thumb.jpg", import.meta.url)).toString("base64")
+  const realUrl = "data:image/jpeg;base64," + realB64
+  const blankUrl = "data:image/jpeg;base64," + blankB64
+
+  // Missing / non-image / tiny byte size -> fallback.
+  assert.equal(c.iaCoverDecision(""), "fallback")
+  assert.equal(c.iaCoverDecision("data:text/plain;base64,aGVsbG8="), "fallback")
+  assert.equal(c.iaCoverDecision("data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ=="), "fallback")
+
+  // Small dimensions (32x32 PNG padded past 1 KB) -> fallback.
+  const tinyPng = Buffer.alloc(1500, 0)
+  Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]).copy(tinyPng, 0)
+  tinyPng.writeUInt32BE(32, 16)
+  tinyPng.writeUInt32BE(32, 20)
+  assert.equal(c.iaCoverDecision("data:image/png;base64," + tinyPng.toString("base64")), "fallback")
+
+  // Large blank placeholder above COVER_INLINE_MAX (400x600 JPEG of 20 KB -> 0.083 B/px < 0.16) -> probe.
+  const bigBlankJpg = Buffer.alloc(20000, 0)
+  Buffer.from([0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08]).copy(bigBlankJpg, 0)
+  bigBlankJpg.writeUInt16BE(600, 7)
+  bigBlankJpg.writeUInt16BE(400, 9)
+  const bigBlankUrl = "data:image/jpeg;base64," + bigBlankJpg.toString("base64")
+  assert.equal(c.iaCoverDecision(bigBlankUrl), "probe")
+  assert.equal(c.iaCoverDecision(bigBlankUrl, "blank"), "fallback")
+  assert.equal(c.iaCoverDecision(bigBlankUrl, "unknown"), "fallback")
+  assert.equal(c.iaCoverDecision(bigBlankUrl, "picture"), "use")
+
+  // Real blank fixture -> probe first, then blank/unknown -> fallback, picture -> use.
+  assert.equal(c.iaCoverDecision(blankUrl), "probe")
+  assert.equal(c.iaCoverDecision(blankUrl, "blank"), "fallback")
+  assert.equal(c.iaCoverDecision(blankUrl, "unknown"), "fallback")
+  assert.equal(c.iaCoverDecision(blankUrl, "picture"), "use")
+
+  // Real cover fixture -> use directly (unless pixels explicitly say blank/unknown).
+  assert.equal(c.iaCoverDecision(realUrl), "use")
+  assert.equal(c.iaCoverDecision(realUrl, "picture"), "use")
+  assert.equal(c.iaCoverDecision(realUrl, "blank"), "fallback")
+  assert.equal(c.iaCoverDecision(realUrl, "unknown"), "fallback")
+})
+
+test("parseDoiQuery / isDoiOnlyInput: routes only-DOI text to DOI flow and rejects mixed text", () => {
+  // Single DOI variants
+  assert.equal(c.isDoiOnlyInput("10.1038/nature12373"), true)
+  assert.equal(c.isDoiOnlyInput("  https://doi.org/10.1038/nature12373  "), true)
+  assert.equal(c.isDoiOnlyInput("http://dx.doi.org/10.1145/12345"), true)
+  assert.equal(c.isDoiOnlyInput("doi:10.1038/nature12373"), true)
+  assert.equal(c.isDoiOnlyInput("doi: 10.1038/nature12373"), true)
+
+  // Multi-line DOIs (deduplicated)
+  const multi = c.parseDoiQuery("10.1038/a1\n\nhttps://doi.org/10.1038/b2\n10.1038/A1")
+  assert.equal(multi.isDoi, true)
+  assert.equal(multi.entries.length, 2)
+  assert.equal(multi.entries[0].doi, "10.1038/a1")
+  assert.equal(multi.entries[1].doi, "10.1038/b2")
+
+  // Space-separated DOIs on one line (e.g. pasted into a one-line search box)
+  const spaced = c.parseDoiQuery("10.1038/a1 https://doi.org/10.1145/b2")
+  assert.equal(spaced.isDoi, true)
+  assert.equal(spaced.entries.length, 2)
+  assert.equal(spaced.entries[0].doi, "10.1038/a1")
+  assert.equal(spaced.entries[1].doi, "10.1145/b2")
+
+  // Non-DOI or mixed queries must NOT be treated as DOI-only
+  assert.equal(c.isDoiOnlyInput(""), false)
+  assert.equal(c.isDoiOnlyInput("   \n  "), false)
+  assert.equal(c.isDoiOnlyInput("Pride and Prejudice"), false)
+  assert.equal(c.isDoiOnlyInput("10.1038/a1 pride"), false)
+  assert.equal(c.isDoiOnlyInput("10.1038/a1\nnot-a-doi"), false)
+  assert.equal(c.isDoiOnlyInput("10.1038/a1\n10.1145/b2\nAusten"), false)
+
+  // Capped at FREE_BATCH_MAX when all lines are valid, but still rejects invalid line past the cap
+  const manyValid = Array.from({ length: 25 }, (_, i) => "10.1038/p" + i).join("\n")
+  const capped = c.parseDoiQuery(manyValid)
+  assert.equal(capped.isDoi, true)
+  assert.equal(capped.capped, true)
+  assert.equal(capped.entries.length, c.FREE_BATCH_MAX)
+
+  const invalidAfterCap = manyValid + "\nnot-a-doi"
+  assert.equal(c.parseDoiQuery(invalidAfterCap).isDoi, false)
+})
+
+test("unified free books helpers: merge order, source labels, search status, credit and mixed selection", () => {
+  const pg = [{ id: 1342, title: "Pride and Prejudice", authors: "Austen, Jane", language: "en", issued: "1998-06-01" }]
+  const ia = [
+    { id: "prideprejudice00aust", title: "Pride and prejudice", authors: "Austen, Jane", year: 1894, language: "eng", downloads: 100 },
+    { id: "1342", title: "Archive Colliding Id", authors: "Someone", year: 1901, language: "fre", downloads: 10 },
+  ]
+  const merged = c.mergeFreeBookRows(pg, ia)
+  assert.equal(merged.length, 3)
+  assert.equal(merged[0].source, "gutenberg")
+  assert.equal(merged[0].sourceLabel, "Project Gutenberg")
+  assert.equal(merged[1].source, "archive")
+  assert.equal(merged[1].sourceLabel, "Internet Archive")
+  assert.equal(c.freeRowSourceMeta(merged[0]), "Project Gutenberg")
+  assert.equal(c.freeRowSourceMeta(merged[1]), "1894 · Internet Archive")
+  assert.equal(c.freeRowSourceMeta({ source: "archive", year: 0 }), "Internet Archive")
+  assert.equal(c.freeRowLanguageTag(merged[0]), "")
+  assert.equal(c.freeRowLanguageTag(merged[1]), "")
+  assert.equal(c.freeRowLanguageTag(merged[2]), "fre")
+
+  // Search status strings
+  assert.equal(
+    c.freeSearchStatus("pride", { done: false }, { done: false }),
+    "Searching Project Gutenberg and the Internet Archive…"
+  )
+  assert.equal(
+    c.freeSearchStatus("pride", { done: true, ok: true, count: 1 }, { done: false }),
+    "Searching Project Gutenberg and the Internet Archive…"
+  )
+  assert.equal(
+    c.freeSearchStatus("pride", { done: true, ok: true, count: 2 }, { done: true, ok: true, count: 3 }),
+    "5 books found (2 from Project Gutenberg, 3 from the Internet Archive)"
+  )
+  assert.equal(
+    c.freeSearchStatus("pride", { done: true, ok: true, count: 1 }, { done: true, ok: true, count: 0 }),
+    "1 book found (1 from Project Gutenberg, 0 from the Internet Archive)"
+  )
+  assert.equal(
+    c.freeSearchStatus("zzzz", { done: true, ok: true, count: 0 }, { done: true, ok: true, count: 0 }),
+    "No free books found for “zzzz”."
+  )
+  assert.equal(
+    c.freeSearchStatus("pride", { done: true, ok: true, count: 2 }, { done: true, ok: false, count: 0 }),
+    "2 books found. The Internet Archive did not answer; showing Project Gutenberg only."
+  )
+  assert.equal(
+    c.freeSearchStatus("pride", { done: true, ok: false, count: 0 }, { done: true, ok: true, count: 3 }),
+    "3 books found. Project Gutenberg did not answer; showing the Internet Archive only."
+  )
+  assert.match(
+    c.freeSearchStatus("pride", { done: true, ok: false, count: 0 }, { done: true, ok: false, count: 0 }),
+    /Neither Project Gutenberg nor the Internet Archive/
+  )
+
+  // Combined credit line mentions both sources clearly
+  const credit = c.freeBooksCreditLine(1930)
+  assert.match(credit, /Project Gutenberg/)
+  assert.match(credit, /Internet Archive/)
+  assert.match(credit, /1930 or earlier that are free to download/)
+
+  // Mixed selection keeps both sources separate even with matching id ("1342")
+  let sel = []
+  sel = c.toggleBatchSelection(sel, merged[0], c.FREE_BATCH_MAX).selected
+  assert.equal(c.hasArchiveSelection(sel), false)
+  assert.equal(c.isBatchSelected(sel, 1342, "gutenberg"), true)
+  assert.equal(c.isBatchSelected(sel, "1342", "archive"), false)
+
+  sel = c.toggleBatchSelection(sel, merged[2], c.FREE_BATCH_MAX).selected
+  assert.equal(sel.length, 2)
+  assert.equal(c.hasArchiveSelection(sel), true)
+  assert.equal(c.isBatchSelected(sel, 1342, "gutenberg"), true)
+  assert.equal(c.isBatchSelected(sel, "1342", "archive"), true)
+
+  const plan = c.createBatchGetPlan(sel, c.FREE_BATCH_MAX)
+  assert.equal(plan.items.length, 2)
+  assert.equal(plan.items[0].source, "gutenberg")
+  assert.equal(plan.items[1].source, "archive")
+
+  let st = c.createBatchGetState(plan.items)
+  st = c.recordBatchGetResult(st, true, { path: "/s/pg.epub", size: 100, title: "Pride", author: "Austen", sourceLabel: "Project Gutenberg" })
+  st = c.recordBatchGetResult(st, false, { error: "Lending only." })
+  assert.equal(st.fetched.length, 1)
+  assert.equal(st.sourceErrors["gutenberg:1342"], undefined)
+  assert.equal(st.sourceErrors["archive:1342"], "Lending only.")
+})
+
+test("Round 4 IA helpers: size preview, >20 MB warning, selection totals, unusable errors, and review notes", () => {
+  // Single named 20 MB threshold constant
+  assert.equal(c.FREE_LARGE_BOOK_BYTES, 20000000)
+  assert.equal(c.isLargeFreeBook(20000000), false)
+  assert.equal(c.isLargeFreeBook(20000001), true)
+  assert.equal(c.isLargeFreeBook(36016811), true)
+
+  // Format and size labels
+  assert.equal(c.freeBookSizeLabel(864127), "0.9 MB")
+  assert.equal(c.freeBookSizeLabel(2264137), "2.3 MB")
+  assert.equal(c.freeBookSizeLabel(20400000), "20.4 MB")
+  assert.equal(c.freeBookSizeLabel(36016811), "36 MB")
+  assert.equal(c.freeBookSizeLabel(864127 + 36016811), "37 MB")
+  assert.equal(c.freeBookSizeLabel(45000), "45 KB")
+  assert.equal(c.freeBookFormatLabel("epub", ""), "EPUB")
+  assert.equal(c.freeBookFormatLabel("pdf", ""), "PDF")
+  assert.equal(c.freeBookFormatLabel("", "/x/book.pdf"), "PDF")
+  assert.equal(c.freeBookFormatLabel("", "/x/book.epub"), "EPUB")
+
+  // readIaFiles unwraps picked file, too-big refusal, and errors
+  const okEpub = c.readIaFiles({
+    ok: true,
+    value: {
+      id: "hemingway_202012",
+      picked: { format: "epub", name: "hemingway.epub", size: 864127 },
+      note: "",
+    },
+  })
+  assert.equal(okEpub.ok, true)
+  same(okEpub.picked, { format: "epub", name: "hemingway.epub", size: 864127 })
+
+  const tooBig = c.readIaFiles({
+    ok: true,
+    value: {
+      id: "giantbook",
+      tooBig: true,
+      oversizedBytes: 503868692,
+      note: "This book is too big to get (504 MB).",
+    },
+  })
+  assert.equal(tooBig.ok, true)
+  assert.equal(tooBig.picked, null)
+  assert.equal(tooBig.tooBig, true)
+  assert.equal(tooBig.note, "This book is too big to get (504 MB).")
+
+  assert.match(c.readIaFiles({ ok: false, error: "timeout" }).error, /did not answer in time/)
+
+  // Row size preview states
+  same(c.iaRowSizePreview(null), { text: "Checking size…", large: false, unusable: false })
+  same(c.iaRowSizePreview({ state: "loading" }), { text: "Checking size…", large: false, unusable: false })
+  same(c.iaRowSizePreview({ state: "error" }), { text: "Size unknown", large: false, unusable: false })
+  same(c.iaRowSizePreview({ state: "ready", usable: true, format: "epub", size: 864127 }),
+       { text: "EPUB · 0.9 MB", large: false, unusable: false })
+  same(c.iaRowSizePreview({ state: "ready", usable: true, format: "pdf", size: 36016811 }),
+       { text: "PDF · 36 MB · large", large: true, unusable: false })
+  same(c.iaRowSizePreview({ state: "ready", usable: false, note: "This book is too big to get (504 MB)." }),
+       { text: "This book is too big to get (504 MB).", large: false, unusable: true })
+
+  // Selection bar totals and >20 MB warning
+  const infos = {
+    hemingway_202012: { state: "ready", usable: true, format: "epub", size: 864127 },
+    dli_book: { state: "ready", usable: true, format: "pdf", size: 36016811 },
+    dli_book2: { state: "ready", usable: true, format: "pdf", size: 37153489 },
+    err_book: { state: "error" },
+  }
+  const pgOnly = c.freeSelectionSummary([{ id: 1342, source: "gutenberg" }], infos)
+  assert.equal(pgOnly.countText, "1 selected")
+  assert.equal(pgOnly.largeWarning, "")
+
+  const pgWithSize = c.freeSelectionSummary([{ id: 1342, source: "gutenberg", size: 1500000 }], infos)
+  assert.equal(pgWithSize.countText, "1 selected · about 1.5 MB")
+  assert.equal(pgWithSize.largeWarning, "")
+
+  const mixedOneLarge = c.freeSelectionSummary([
+    { id: "hemingway_202012", source: "archive" },
+    { id: "dli_book", source: "archive" },
+  ], infos)
+  assert.equal(mixedOneLarge.countText, "2 selected · about 37 MB")
+  assert.equal(mixedOneLarge.largeCount, 1)
+  assert.equal(mixedOneLarge.largeWarning, "1 of the picked books is over 20 MB (total about 37 MB).")
+
+  const twoLarge = c.freeSelectionSummary([
+    { id: "dli_book", source: "archive" },
+    { id: "dli_book2", source: "archive" },
+    { id: 1342, source: "gutenberg" },
+  ], infos)
+  assert.equal(twoLarge.countText, "3 selected · about 73 MB")
+  assert.equal(twoLarge.largeCount, 2)
+  assert.equal(twoLarge.largeWarning, "2 of the picked books are over 20 MB (total about 73 MB).")
+
+  const onlyUnknown = c.freeSelectionSummary([{ id: "err_book", source: "archive" }], infos)
+  assert.equal(onlyUnknown.countText, "1 selected")
+  assert.equal(onlyUnknown.largeWarning, "")
+
+  // Unusable error classifier (permanent vs transient)
+  assert.equal(c.isArchiveUnusableError("This book is too big to get (504 MB)."), true)
+  assert.equal(c.isArchiveUnusableError("This book is lending-only on the Internet Archive, so it cannot be downloaded."), true)
+  assert.equal(c.isArchiveUnusableError("This book has no EPUB or PDF copy on the Internet Archive."), true)
+  assert.equal(c.isArchiveUnusableError("This book is not available on the Internet Archive."), true)
+  assert.equal(c.isArchiveUnusableError("The Internet Archive is busy; try again in a minute."), false)
+  assert.equal(c.isArchiveUnusableError("The download timed out. Try again."), false)
+
+  // removeBatchSelection clears only the matching (id, source)
+  const remaining = c.removeBatchSelection([
+    { id: "1342", source: "gutenberg" },
+    { id: "1342", source: "archive" },
+  ], "1342", "archive")
+  assert.equal(remaining.length, 1)
+  assert.equal(remaining[0].source, "gutenberg")
+
+  // Review list metadata, machine-read note (IA EPUB only), and year note (IA only)
+  const iaEpubRow = { source: "archive", sourceLabel: "Internet Archive", format: "epub", path: "/s/h.epub", size: 864127 }
+  const iaPdfRow = { source: "archive", sourceLabel: "Internet Archive", format: "pdf", path: "/s/d.pdf", size: 36016811 }
+  const pgEpubRow = { source: "gutenberg", sourceLabel: "Project Gutenberg", format: "epub", path: "/s/pg.epub", size: 500000 }
+  const doiPdfRow = { source: "", sourceLabel: "OpenAlex (open access)", format: "pdf", path: "/s/p.pdf", size: 2100000 }
+
+  assert.equal(c.reviewRowMeta(iaEpubRow), "EPUB · 0.9 MB · from Internet Archive")
+  assert.equal(c.reviewRowMeta(iaPdfRow), "PDF · 36 MB · from Internet Archive")
+  assert.equal(c.reviewRowMeta(pgEpubRow), "EPUB · 0.5 MB · from Project Gutenberg")
+  assert.equal(c.reviewRowMeta(doiPdfRow), "PDF · 2.1 MB · from OpenAlex (open access)")
+
+  assert.equal(c.reviewRowOcrNote(iaEpubRow), "The text was read by machine from a scan, so small slips happen.")
+  assert.equal(c.reviewRowOcrNote(iaPdfRow), "")
+  assert.equal(c.reviewRowOcrNote(pgEpubRow), "")
+  assert.equal(c.reviewRowOcrNote(doiPdfRow), "")
+
+  const wantYearNote = "Year from archive.org, which is often wrong. Share it only if you know it was first published in 1930 or earlier."
+  assert.equal(c.reviewRowYearNote(iaEpubRow, 1930), wantYearNote)
+  assert.equal(c.reviewRowYearNote(iaPdfRow, 1930), wantYearNote)
+  assert.equal(c.reviewRowYearNote(pgEpubRow, 1930), "")
+  assert.equal(c.reviewRowYearNote(doiPdfRow, 1930), "")
+})
+
+test("spine view: palette cloth colours, contrast ink, stable hash, width, height, author tag and row packing", () => {
+  const palSource = readFileSync(new URL("../src/qml/palette.js", import.meta.url), "utf8")
+  const pal = {}
+  vm.runInNewContext(palSource, pal)
+
+  // Named book-cloth palette (~10 muted colours) with readable contrast ink for every swatch.
+  assert.ok(Array.isArray(pal.SPINE_CLOTH) && pal.SPINE_CLOTH.length === 10)
+  const clothHex = pal.spineCloth()
+  assert.equal(clothHex.length, 10)
+  assert.deepEqual(pal.tokens().spineCloth, clothHex)
+  for (const entry of pal.SPINE_CLOTH) {
+    assert.ok(entry.name && /^#[0-9a-f]{6}$/i.test(entry.color), "valid swatch " + entry.name)
+    const ink = pal.contrastInk(entry.color)
+    assert.ok(ink === pal.SPINE_INK_LIGHT || ink === pal.SPINE_INK_DARK)
+    const ratio = pal.contrastRatio(entry.color, ink)
+    assert.ok(ratio >= 4.5, entry.name + " contrast ratio " + ratio.toFixed(2) + " >= 4.5")
+  }
+  assert.equal(pal.contrastInk("#6b272c"), pal.SPINE_INK_LIGHT, "oxblood gets light ink")
+  assert.equal(pal.contrastInk("#243850"), pal.SPINE_INK_LIGHT, "navy gets light ink")
+  assert.equal(pal.contrastInk("#c69f48"), pal.SPINE_INK_DARK, "mustard gets dark ink")
+  assert.equal(pal.contrastInk("#c4ab84"), pal.SPINE_INK_DARK, "tan gets dark ink")
+
+  // Shelf view mode normalization
+  assert.equal(c.normalizeShelfView(""), "covers")
+  assert.equal(c.normalizeShelfView(null), "covers")
+  assert.equal(c.normalizeShelfView("covers"), "covers")
+  assert.equal(c.normalizeShelfView("spines"), "spines")
+  assert.equal(c.normalizeShelfView(" SPINES "), "spines")
+  assert.equal(c.normalizeShelfView("unknown"), "covers")
+
+  // Stable hash, width (pageCount -> size -> cid hash), height ratio, cloth colour
+  const thinPages = { cid: "zSpineA", title: "Short Essay", author: "Ada", pageCount: 30, size: 9000000 }
+  const thickPages = { cid: "zSpineB", title: "Big Volume", author: "Bob", pageCount: 1100, size: 10000 }
+  assert.ok(c.spineWidth(thinPages) >= 30 && c.spineWidth(thinPages) <= 52)
+  assert.ok(c.spineWidth(thickPages) >= 30 && c.spineWidth(thickPages) <= 52)
+  assert.ok(c.spineWidth(thickPages) > c.spineWidth(thinPages), "page count drives spine width when present")
+
+  const smallFile = { cid: "zSpineC", title: "Note", author: "Cal", size: 12000 }
+  const largeFile = { cid: "zSpineD", title: "Atlas", author: "Dan", size: 45000000 }
+  assert.ok(c.spineWidth(smallFile) >= 30 && c.spineWidth(smallFile) <= 52)
+  assert.ok(c.spineWidth(largeFile) >= 30 && c.spineWidth(largeFile) <= 52)
+  assert.ok(c.spineWidth(largeFile) > c.spineWidth(smallFile), "file size drives spine width when page count absent")
+
+  // Stable fallback from cid hash when neither pageCount nor size is known
+  const hashOnly = { cid: "zSpineHashOnly12345", title: "Mystery", author: "Eve" }
+  const w1 = c.spineWidth(hashOnly)
+  const w2 = c.spineWidth({ cid: "zSpineHashOnly12345", title: "Other", author: "Other" })
+  assert.equal(w1, w2, "same cid always gets same width")
+  assert.ok(w1 >= 30 && w1 <= 52)
+
+  // Distribution across many CIDs stays strictly within bounds
+  const seenWidths = new Set()
+  const seenHeights = new Set()
+  const seenColors = new Set()
+  for (let i = 0; i < 60; i++) {
+    const work = { cid: "zSpineSampleCid-" + i, title: "Book " + i, author: "Author " + i }
+    const sw = c.spineWidth(work)
+    const sh = c.spineHeightRatio(work)
+    const sc = c.spineClothColor(work, clothHex)
+    assert.ok(sw >= 30 && sw <= 52, "width in 30..52: " + sw)
+    assert.ok(sh >= 0.88 && sh <= 1.0, "height ratio in 0.88..1.00: " + sh)
+    assert.ok(clothHex.includes(sc), "colour from spineCloth")
+    assert.equal(c.spineWidth(work), sw)
+    assert.equal(c.spineHeightRatio(work), sh)
+    assert.equal(c.spineClothColor(work, clothHex), sc)
+    seenWidths.add(sw)
+    seenHeights.add(sh)
+    seenColors.add(sc)
+  }
+  assert.ok(seenWidths.size >= 8, "hash fallback varies spine widths")
+  assert.ok(seenHeights.size >= 6, "hash varies spine heights")
+  assert.ok(seenColors.size >= 6, "hash varies spine cloth colours")
+
+  // Author surname / first author word extraction
+  assert.equal(c.spineAuthorLabel("Jane Austen"), "Austen")
+  assert.equal(c.spineAuthorLabel("Austen, Jane"), "Austen")
+  assert.equal(c.spineAuthorLabel("Jarrad Hope, Peter Ludlow"), "Hope")
+  assert.equal(c.spineAuthorLabel("J. R. R. Tolkien"), "Tolkien")
+  assert.equal(c.spineAuthorLabel("Homer"), "Homer")
+  assert.equal(c.spineAuthorLabel("Unknown author"), "")
+  assert.equal(c.spineAuthorLabel("unknown"), "")
+  assert.equal(c.spineAuthorLabel("author"), "")
+  assert.equal(c.spineAuthorLabel("Martin Luther King Jr."), "King")
+  assert.equal(c.spineAuthorLabel("Austen, Jane; Bronte, Charlotte"), "Austen")
+  assert.equal(c.spineAuthorLabel("Karl Marx and Friedrich Engels"), "Marx")
+  assert.equal(c.spineAuthorLabel(""), "")
+
+  // Accessible name
+  assert.equal(c.spineAccessibleName({ title: "Pride and Prejudice", author: "Jane Austen" }),
+               "Pride and Prejudice, Jane Austen")
+  assert.equal(c.spineAccessibleName({ title: "Beowulf", author: "" }), "Beowulf")
+
+  // Row packing: tight left-packed rows without overflowing rowWidth
+  const books = [
+    { cid: "zRow1", title: "One", size: 20000 },
+    { cid: "zRow2", title: "Two", size: 800000 },
+    { cid: "zRow3", title: "Three", size: 5000000 },
+    { cid: "zRow4", title: "Four", size: 30000000 },
+    { cid: "zRow5", title: "Five", size: 150000 },
+  ]
+  const rows = c.packSpineRows(books, 120, 2)
+  assert.ok(rows.length >= 2)
+  const flatCids = []
+  for (const row of rows) {
+    assert.ok(row.length >= 1)
+    let sum = 0
+    for (let j = 0; j < row.length; j++) {
+      sum += row[j].width + (j > 0 ? 2 : 0)
+      flatCids.push(row[j].cid)
+    }
+    assert.ok(sum <= 120 || row.length === 1, "row width " + sum + " fits 120")
+  }
+  assert.deepEqual(flatCids, books.map((b) => b.cid), "packing keeps exact order")
+  same(c.packSpineRows([], 400, 2), [])
 })

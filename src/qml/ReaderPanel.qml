@@ -108,7 +108,23 @@ Rectangle {
     property alias retryButton: retryBtn
     property bool canRetry: false
     property bool stoppingShare: false
-    readonly property bool pdfReady: pdfEngine.status === Loader.Ready
+    // Basecamp with SandboxImages (0.4.1+): a PDF scrolls like a document,
+    // every page one under the other (PdfScroll.qml). Main.qml is the host
+    // that has core draw each page. Older hosts keep one page at a time.
+    property var pageHost: null
+    property bool pageSourceReady: true
+    readonly property bool scrollPdf: panel.showingPdf && !panel.textMode
+            && panel.pageHost !== null && !!panel.pageHost.sandboxImagesActive
+    property alias pdfScroll: pdfScrollLoader
+    property bool _pageFromScroll: false
+    onScrollPdfChanged: panel.syncScrollView()
+    function syncScrollView() {
+        if (!panel.scrollPdf && pdfScrollLoader.item) {
+            try { pdfScrollLoader.item.shutDown() } catch (e) {}
+        }
+        pdfScrollLoader.active = panel.scrollPdf
+    }
+    readonly property bool pdfReady: panel.scrollPdf ? panel.pages.length > 0 : pdfEngine.status === Loader.Ready
             && pdfEngine.item
             && (pdfEngine.item.documentStatus === 1
                 || pdfEngine.item.documentStatus === 2
@@ -308,11 +324,29 @@ Rectangle {
     }
 
     // Up/Down arrow keys: scroll the page; at its top or bottom edge (or when
-    // the whole page fits) turn the page, as the mouse wheel does.
+    // the whole page fits) turn the page, as the mouse wheel does. The one
+    // place the reader's Up/Down go: the scrolling PDF view, the text column,
+    // or the one-page view.
     readonly property int arrowStep: 60
     function arrowScroll(dir) {
         if (!panel.visible || !panel.hasActiveContent)
             return
+        // A scrolling PDF is one long page: the arrows only scroll it.
+        var ps = panel.scrollPdf ? pdfScrollLoader.item : null
+        if (ps) {
+            ps.scrollBy(dir * panel.arrowStep)
+            return
+        }
+        // Text (EPUBs, PDF Text mode) scrolls as one column: two lines a
+        // press. At the top or end of the chapter the page turns, as above.
+        if (panel.inTextReader) {
+            var lines = Math.round(textReader.wheelStep * 2 / 3)
+            if (!textReader.scrollBy(dir * lines)) {
+                if (dir > 0) panel.nextPage("")
+                else panel.prevPage("")
+            }
+            return
+        }
         var f = null
         if (!panel.inTextReader) {
             if (paperPan.visible && paperPan.contentHeight > paperPan.height + 1)
@@ -447,6 +481,7 @@ Rectangle {
     }
 
     Component.onCompleted: {
+        panel.syncScrollView()
         if (panel.visible)
             panel.focusReader()
     }
@@ -512,6 +547,20 @@ Rectangle {
         }
         if (mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
             return
+        // Scrolling PDF: Page Up/Down and Space move down the page; Left and
+        // Right still go a whole page. Up/Down go through arrowScroll.
+        var ps = panel.scrollPdf ? pdfScrollLoader.item : null
+        if (ps) {
+            var stepY = 0
+            if (event.key === Qt.Key_PageDown) stepY = ps.height * 0.9
+            else if (event.key === Qt.Key_PageUp) stepY = -ps.height * 0.9
+            else if (event.key === Qt.Key_Space) stepY = (mods & Qt.ShiftModifier) ? -ps.height * 0.9 : ps.height * 0.9
+            if (stepY !== 0) {
+                ps.scrollBy(stepY)
+                event.accepted = true
+                return
+            }
+        }
         if (event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
             panel.arrowScroll(event.key === Qt.Key_Down ? 1 : -1)
             event.accepted = true
@@ -1169,7 +1218,8 @@ Rectangle {
             anchors.fill: parent
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            interactive: panel.showingPdf && panel.zoom > 1.02
+            visible: !panel.scrollPdf
+            interactive: panel.showingPdf && !panel.scrollPdf && panel.zoom > 1.02
             contentWidth: width * Math.max(1, panel.zoom)
             contentHeight: height * Math.max(1, panel.zoom)
 
@@ -1178,7 +1228,7 @@ Rectangle {
                 objectName: "pdfEngine"
                 width: paperPan.contentWidth
                 height: paperPan.contentHeight
-                active: panel.showingPdf
+                active: panel.showingPdf && !panel.scrollPdf
                 source: Qt.resolvedUrl("PdfPages.qml")
                 visible: status === Loader.Ready
                 onLoaded: sizeItem()
@@ -1203,12 +1253,49 @@ Rectangle {
             }
         }
 
+        Loader {
+            id: pdfScrollLoader
+            objectName: "pdfScrollLoader"
+            anchors.fill: parent
+            // Switched in onScrollPdfChanged, so the pages are let go before
+            // the view is unloaded.
+            active: false
+            visible: active
+            source: Qt.resolvedUrl("PdfScroll.qml")
+            onLoaded: {
+                item.host = Qt.binding(function () { return panel.pageHost })
+                item.pageCount = Qt.binding(function () { return panel.pages.length })
+                item.zoom = Qt.binding(function () { return panel.zoom })
+                item.sourceReady = Qt.binding(function () { return panel.pageSourceReady })
+                Qt.callLater(function () {
+                    if (pdfScrollLoader.item) pdfScrollLoader.item.showPage(panel.page)
+                })
+            }
+            onStatusChanged: {
+                if (status === Loader.Error)
+                    console.log("parallel-shelf: PdfScroll failed to load")
+            }
+        }
+
+        Connections {
+            target: pdfScrollLoader.item
+            ignoreUnknownSignals: true
+            function onPageShown(index) {
+                panel._pageFromScroll = true
+                panel.page = index
+                panel._pageFromScroll = false
+            }
+            function onFirstPageDrawn() {
+                panel.pdfPageReady()
+            }
+        }
+
         MouseArea {
             id: pdfWheelArea
             objectName: "pdfWheelArea"
             anchors.fill: parent
             z: 10
-            visible: panel.showingPdf && panel.pages.length > 0
+            visible: panel.showingPdf && !panel.scrollPdf && panel.pages.length > 0
             onPressed: function (mouse) {
                 panel.focusReader()
                 mouse.accepted = false
@@ -1224,6 +1311,8 @@ Rectangle {
         function onPageChanged() {
             if (pdfEngine.item)
                 pdfEngine.item.page = panel.page
+            if (!panel._pageFromScroll && pdfScrollLoader.item)
+                pdfScrollLoader.item.showPage(panel.page)
         }
         function onPdfUrlChanged() {
             if (pdfEngine.item && String(pdfEngine.item.source) !== String(panel.pdfUrl))
@@ -1330,8 +1419,11 @@ Rectangle {
                 panel.focusReader()
                 mouse.accepted = false
             }
+            // The text scrolls with the trackpad or wheel, line by line.
             onWheel: function (wheel) {
-                panel.handlePageWheel(wheel, null)
+                if (panel.visible && panel.inTextReader)
+                    textReader.wheelScroll(wheel)
+                wheel.accepted = true
             }
         }
     }

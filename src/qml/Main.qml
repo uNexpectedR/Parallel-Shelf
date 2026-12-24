@@ -34,6 +34,7 @@ Item {
         cloth: pal.cloth
     })
     property string query: ""
+    property string shelfView: library ? library.savedViewMode : "covers"
     property var shown: []
     property var shownMine: []
     property var coverShown: ({})
@@ -44,7 +45,7 @@ Item {
     property string notice: ""
 
     property bool adding: false
-    // The Add form was opened by Gutenberg Shelf: closing the search without a book closes it too.
+    // The Add form was opened by Public Domain Books: closing the search without a book closes it too.
     property bool addingFromSearch: false
     // Below this width the two bookcases stack and the header wraps.
     readonly property bool narrow: width < 700
@@ -451,6 +452,7 @@ Item {
     }
 
     function pumpShelfCovers() {
+        if (library && library.shareActive) return
         while (root.coverJobsActive < root.coverJobsMax && (root.coverJobs || []).length) {
             var jobs = root.coverJobs.slice()
             var pick = -1
@@ -789,6 +791,17 @@ Item {
         disk.renderPage(cid, 0, 640, function () {}, { pathFor: root.pathFor })
     }
 
+    function setShelfView(mode) {
+        var next = Catalog.normalizeShelfView(mode)
+        if (library && typeof library.setSavedShelfView === "function")
+            library.setSavedShelfView(next)
+        if (root.shelfView !== next) {
+            root.shelfView = next
+            if (next === "covers")
+                root.paintAllCovers()
+        }
+    }
+
     // Books already on the shelf at the last refresh. Their cards look for
     // their own covers (when built, on their retry timers, and when a cover
     // source arrives), so a refresh paints only books that are new since.
@@ -860,6 +873,7 @@ Item {
         // Page 1 as the reader drew it (older covers were that page).
         if (ext === "pdf")
             add(SandboxImg.lookupCachedSandboxImage(root.sandboxImageRegistry, SandboxImg.pageCacheKey(cid, 0, 640)))
+        add(SandboxImg.lookupCachedSandboxImage(root.sandboxImageRegistry, "drawn:" + cid))
         var coverCid = Catalog.cleanText(work.cover, 200)
         if (coverCid)
             add(SandboxImg.lookupCachedSandboxImage(root.sandboxImageRegistry, "cover:" + coverCid))
@@ -869,6 +883,12 @@ Item {
             add(SandboxImg.lookupCachedSandboxImage(root.sandboxImageRegistry,
                 Catalog.inlineCoverKey(inlinePng)))
         return urls
+    }
+
+    // The first cached cover picture for a book, or "" (the spine tooltip).
+    function cachedCoverUrlForWork(work) {
+        var urls = root.cachedCoverUrlsForWork(work)
+        return urls.length ? urls[0] : ""
     }
 
     // A card stays invisible until its cover picture has arrived. Do not
@@ -1092,7 +1112,8 @@ Item {
             root._dashInputs = dashInputs
             root.rebuildDashboard()
         }
-        root.paintAllCovers()
+        if (root.shelfView !== "spines")
+            root.paintAllCovers()
     }
 
     property var _dashInputs: null
@@ -1291,6 +1312,75 @@ Item {
 
     property int paintGen: 0
     property int paintTimeoutMs: 30000
+    // Scrolling PDF reader: true once core has a file to draw this book's
+    // pages from (a book that came from memory is saved to a hold first).
+    property bool readerSourceReady: false
+
+    // Someone else's book that is still "Opening…" after a while: say why it
+    // may be slow (Storage keeps looking for up to 30 s before it gives up).
+    property int openSlowHintMs: 8000
+    readonly property string openSlowNote: "Opening… still looking for this book. The person who shared it may be offline right now."
+    Timer {
+        id: openSlowHint
+        property var work: null
+        interval: root.openSlowHintMs
+        repeat: false
+        onTriggered: {
+            var w = openSlowHint.work
+            if (!w || !root.isOpen(root.reading, w) || root.isOwn(w))
+                return
+            // A private download says what the mixnet is doing instead.
+            if (library.privateFetches[w.cid] || library.isPrivate(w.cid))
+                return
+            if (root.readingNote !== "Opening…" || (Number(library.fetchProgress) || 0) > 0)
+                return
+            root.readingNote = root.openSlowNote
+        }
+    }
+
+    function readerScrolls() {
+        return !!(reader && reader.scrollPdf)
+    }
+
+    // The file core draws from: the saved hold first (written from bytes
+    // that were checked), then the download, then the book's own source file.
+    function readerPaintPath(work) {
+        var hold = (library && typeof library.cardHold === "function") ? (library.cardHold(work) || "") : ""
+        if (hold)
+            return hold
+        var dest = (library && typeof library.destPath === "function") ? (library.destPath(work) || "") : ""
+        if (dest)
+            return dest
+        var cid = work && Catalog.cleanText(work.cid, 200)
+        var staged = cid && library && library.lastShareFile ? (library.lastShareFile[cid] || "") : ""
+        if (staged)
+            return staged
+        return (library && typeof library.cardSource === "function") ? (library.cardSource(work) || "") : ""
+    }
+
+    // PdfScroll.qml asks for each page it is about to show.
+    function requestReaderPage(index, width, done) {
+        var work = root.reading
+        if (typeof done !== "function")
+            return
+        if (!work || !Catalog.isPdf(root.readingPdf)) {
+            done(root.noImage("Could not draw this page."))
+            return
+        }
+        disk.paintPdfCid = work.cid || ""
+        disk.paintPdfPath = root.readerPaintPath(work)
+        // One page is drawn at a time, as in the one-page view: PdfScroll asks
+        // for one page and then for the one nearest the reader, so pages
+        // scrolled or skipped past are never drawn.
+        root.pageDrawing = true
+        root.requestSandboxPage(work.cid, index, width, function (res) {
+            root.pageDrawing = false
+            var after = root.pageAfter
+            root.pageAfter = null
+            if (after) Qt.callLater(after)
+            done(res)
+        })
+    }
     property bool paintFailed: false
 
     Timer {
@@ -1455,6 +1545,12 @@ Item {
 
     function paintCorePage(work, page) {
         if (!work || !Catalog.isPdf(root.readingPdf)) return
+        // The scrolling reader asks core for its own pages.
+        if (root.readerScrolls()) {
+            paintWatch.stop()
+            paintWait.stop()
+            return
+        }
         var gen = ++root.paintGen
         root.paintFailed = false
         if (String(root.readingNote).indexOf("Could not draw") === 0)
@@ -1741,8 +1837,11 @@ Item {
             reading = work
             readingPages = []
             readingNote = "Opening…"
+            openSlowHint.work = work
+            openSlowHint.restart()
             readingFailed = false
             readingPdf = ""
+            readerSourceReady = false
             root.clearReaderPdfUrl()
             root.holdPageAhead("")
             readingPath = ""
@@ -1857,6 +1956,7 @@ Item {
     }
 
     function closeReader() {
+        openSlowHint.stop()
         if (reading && reading.cid && readingEpub && reader
                 && reader.textReader.screenCount > 0
                 && reader.textReader.layoutReady
@@ -1883,6 +1983,7 @@ Item {
         readingEpub = false
         readingPages = []
         readingPdf = ""
+        readerSourceReady = false
         root.clearReaderPdfUrl()
         root.holdPageAhead("")
         readingPath = ""
@@ -2061,15 +2162,21 @@ Item {
             upload.note = why
         }
 
+        onShareActiveChanged: {
+            if (!library.shareActive) root.pumpShelfCovers()
+        }
+
         onChainFetchReady: function (stagedPath, size, chainCid, lnsName, sourceLabel) {
             upload.applyChainFile(stagedPath, size, chainCid, lnsName, sourceLabel)
         }
 
         onChainFetchFailed: function (why) {
+            if (library.batchFreeBookGetting) return
             upload.note = why
         }
 
         onFreeBookReady: function (stagedPath, size, title, author, sourceLabel) {
+            if (library.batchFreeBookGetting) return
             root.addingFromSearch = false
             if (upload.picker && upload.picker.picking) upload.picker.close()
             upload.applyChainFile(stagedPath, size, "", "", sourceLabel)
@@ -2082,6 +2189,42 @@ Item {
             upload.titleAuto = false
             upload.authorAuto = false
             upload.autoFilled = false
+        }
+
+        onBatchRowStarted: function (rowIndex, stepNum, total) {
+            upload.updateBatchRow(rowIndex, "sharing", "")
+        }
+
+        onBatchRowFinished: function (rowIndex, ok, error) {
+            upload.updateBatchRow(rowIndex, Catalog.batchRowStatusFor(ok, error), ok ? "" : error)
+        }
+
+        onBatchShareFinished: function (sharedCount, failedCount, announced, alreadyCount) {
+            var already = Number(alreadyCount) || 0
+            var alreadyMsg = already === 0 ? ""
+                : (already === 1 ? "1 was already on your shelf." : (already + " were already on your shelf."))
+            if (failedCount === 0 && sharedCount > 0) {
+                upload.batchNote = (sharedCount === 1 ? "1 book shared." : (sharedCount + " books shared."))
+                    + (alreadyMsg ? " " + alreadyMsg : "")
+                root.notice = announced
+                    ? (sharedCount === 1 ? "1 book is on the shelf." : (sharedCount + " books are on the shelf."))
+                    : (sharedCount === 1
+                       ? "1 book is on your shelf. Other people will see it once Logos Delivery is running and the list has been sent."
+                       : (sharedCount + " books are on your shelf. Other people will see them once Logos Delivery is running and the list has been sent."))
+            } else if (failedCount === 0 && already > 0) {
+                upload.batchNote = already === 1
+                    ? "That book is already on your shelf."
+                    : ("These " + already + " books are already on your shelf.")
+            } else if (failedCount > 0) {
+                var failMsg = failedCount === 1
+                    ? "1 book could not be shared. Press Try again to retry it."
+                    : (failedCount + " books could not be shared. Press Try again to retry them.")
+                upload.batchNote = (sharedCount > 0 ? (sharedCount + " shared. ") : "") + failMsg
+                    + (alreadyMsg ? " " + alreadyMsg : "")
+                if (sharedCount > 0) {
+                    root.notice = sharedCount === 1 ? "1 book is on the shelf." : (sharedCount + " books are on the shelf.")
+                }
+            }
         }
 
         onIncomingItemReady: function (source, title) {
@@ -2127,6 +2270,83 @@ Item {
             }
             root.readingNote = ""
             if (!Catalog.isPdf(pdf)) return
+            if (root.readerScrolls()) {
+                // Only your own books and kept ones get a hold (as in keepWork).
+                var from = String(library.lastFetchFrom || "")
+                var fromMemory = from === "lastShare" || from === "ram" || from === "memory"
+                var needHold = !Catalog.isPageStub(pdf)
+                        && (library.isMine(work) || (fromMemory && library.isKept(work)))
+                if (needHold && typeof disk.persistHold === "function") {
+                    var existingHold = (library && typeof library.cardHold === "function")
+                            ? (library.cardHold(work) || "") : ""
+                    var hint = library && library.lastShareFile ? library.lastShareFile[work.cid] : ""
+                    var fallbackSource = root.readerPaintPath(work)
+                    var hasDrawSource = !!(existingHold || (fallbackSource
+                            && fallbackSource.charAt(0) === "/"
+                            && !Catalog.isGlobalTmp(fallbackSource)
+                            && fallbackSource.indexOf("/Downloads/") < 0))
+                    function runPersistHold() {
+                        disk.persistHold(work.cid, pdf, function (ok, holdPath) {
+                            if (ok && holdPath && !library.isMine(work) && !library.isKept(work)) {
+                                // Removed while the copy was made: as in keepWork,
+                                // a late hold must not bring its record back.
+                                if (typeof disk.forgetHold === "function")
+                                    disk.forgetHold(work.cid, function () {})
+                            } else if (ok && holdPath) {
+                                library.rememberHold(work.cid, holdPath)
+                                library.dropCachedBytes(work.cid)
+                            } else {
+                                console.log("parallel-shelf: reader could not save " + work.cid + " for drawing")
+                            }
+                            if (root.isOpen(root.reading, work)) {
+                                if (!root.readerSourceReady)
+                                    root.readerSourceReady = true
+                                else if (ok && holdPath && root.readerPanel && root.readerPanel.pdfScroll
+                                         && root.readerPanel.pdfScroll.item
+                                         && typeof root.readerPanel.pdfScroll.item.sourceUpdated === "function")
+                                    root.readerPanel.pdfScroll.item.sourceUpdated()
+                            }
+                        }, hint)
+                    }
+                    if (existingHold) {
+                        // This book already has a hold recorded: if it is on disk, draw at
+                        // once without copying again. If its file is missing/truncated on
+                        // disk, repair the hold first so core never tries to draw the broken
+                        // hold path.
+                        if (typeof disk.fileSize === "function" && disk.fileSize(existingHold) > 4) {
+                            root.readerSourceReady = true
+                            library.dropCachedBytes(work.cid)
+                        } else if (typeof disk.probe === "function") {
+                            root.readerSourceReady = false
+                            disk.probe(existingHold, function (n) {
+                                if (n > 4) {
+                                    library.dropCachedBytes(work.cid)
+                                    if (root.isOpen(root.reading, work))
+                                        root.readerSourceReady = true
+                                } else {
+                                    runPersistHold()
+                                }
+                            })
+                        } else {
+                            root.readerSourceReady = false
+                            runPersistHold()
+                        }
+                    } else if (library.isMine(work)) {
+                        // No hold yet for an own PDF: draw from the source file while
+                        // the copy runs, then switch to the hold once it lands.
+                        root.readerSourceReady = true
+                        runPersistHold()
+                    } else {
+                        root.readerSourceReady = hasDrawSource
+                        runPersistHold()
+                    }
+                } else {
+                    root.readerSourceReady = true
+                }
+                if (root.hasSandboxImagesApi())
+                    root.paintCover(work.cid)
+                return
+            }
             // Core copyFile of the Choose/stage PDF into the hold, then
             // QFile-writes page-<cid>-N.png to PdfPages.pathFor (this Loader
             // document). Image.source is that relative name. Never file://,
@@ -2376,6 +2596,7 @@ Item {
             app: root
             library: root.library
             works: root.shownMine
+            viewMode: root.shelfView
             revealBatch: root.shelfRevealBatch
             heading: "Your Shelf"
             loadingLine: "Loading your books…"
@@ -2402,6 +2623,7 @@ Item {
             app: root
             library: root.library
             works: root.shownOthers
+            viewMode: root.shelfView
             revealBatch: root.shelfRevealBatch
             heading: "Parallel Shelf"
             loadingLine: "Looking for books from others…"
@@ -2540,7 +2762,7 @@ Item {
             y: add.y + add.height
             pal: root.roomPal
             primary: true
-            text: "Gutenberg Shelf (Online search)"
+            text: "Public Domain Books"
             onClicked: root.openGutenberg()
         }
 
@@ -2616,17 +2838,55 @@ Item {
             objectName: "shelf.search"
             z: 9
             anchors.left: parent.left
-            anchors.right: parent.right
+            anchors.right: viewSwitch.left
             y: root.narrow ? (noticeText.visible ? noticeText.y + noticeText.height : gutenberg.y + gutenberg.height) + 10
                            : Math.max(96, gutenberg.y + gutenberg.height + 6,
                                       noticeText.visible ? noticeText.y + noticeText.height + 6 : 0)
             anchors.leftMargin: 18
-            anchors.rightMargin: 18
+            anchors.rightMargin: 8
             pal: root.roomPal
             placeholder: "Search titles and authors"
             onTextChanged: {
                 root.query = text
                 root.refresh()
+            }
+        }
+
+        // Covers | Spines, as two of the Logos buttons (the one shown is active).
+        Row {
+            id: viewSwitch
+            objectName: "shelf.viewSwitch"
+            z: 9
+            anchors.right: parent.right
+            anchors.rightMargin: 18
+            y: search.y
+            height: search.height
+            spacing: 4
+
+            ShelfButton {
+                id: coversBtn
+                objectName: "shelf.view.covers"
+                height: viewSwitch.height
+                pal: root.roomPal
+                compact: true
+                active: root.shelfView !== "spines"
+                text: "Covers"
+                Accessible.role: Accessible.Button
+                Accessible.name: "Covers"
+                onClicked: root.setShelfView("covers")
+            }
+
+            ShelfButton {
+                id: spinesBtn
+                objectName: "shelf.view.spines"
+                height: viewSwitch.height
+                pal: root.roomPal
+                compact: true
+                active: root.shelfView === "spines"
+                text: "Spines"
+                Accessible.role: Accessible.Button
+                Accessible.name: "Spines"
+                onClicked: root.setShelfView("spines")
             }
         }
 
@@ -2672,7 +2932,8 @@ Item {
         onPickingChanged: {
             if (picking || !root.addingFromSearch) return
             root.addingFromSearch = false
-            if (!chosen && !library.formSharing && !library.fetchingChain) {
+            // A batch of free books opens its review list here: keep the Add form open for it.
+            if (!chosen && !batchMode && !library.formSharing && !library.fetchingChain) {
                 library.discardFetchedForAdd()
                 root.adding = false
                 reset()
@@ -2685,7 +2946,11 @@ Item {
         files: disk
         library: library
         busy: library.formSharing
+        shareStage: library.shareStage
         progress: library.shareProgress
+        batchSharing: library.batchSharing
+        batchShareIndex: library.batchShareIndex
+        batchShareTotal: library.batchShareTotal
         fetchingChain: library.fetchingChain
         chainStatus: library.chainFetchStatus
         chainProgress: library.chainFetchProgress
@@ -2700,9 +2965,18 @@ Item {
                 : null
             library.share(title, author, source, meta)
         }
+        onShareBatch: function (jobs) {
+            library.startBatchShare(jobs)
+        }
+        onRemoveBatchItem: function (stagedPath) {
+            library.discardStagedPath(stagedPath)
+        }
         onCancel: {
+            if (library.batchSharing) library.cancelBatchShare()
             if (library.formSharing) library.cancelShare()
             if (library.fetchingChain) library.cancelChainFetch()
+            if (upload.batchMode)
+                library.discardStagedPaths(Catalog.unsharedStagedPaths(upload.batchItems))
             library.discardFetchedForAdd()
             root.addingFromSearch = false
             root.adding = false
@@ -2744,6 +3018,8 @@ Item {
         pdfBytes: root.readingPdf
         progress: library.fetchProgress
         pdfUrl: root.readingPdfUrl
+        pageHost: root
+        pageSourceReady: root.readerSourceReady
         showingEpub: root.readingEpub
         textMode: root.readingTextMode
         textChapters: (root.readingEpubInfo && root.readingEpubInfo.chapters) ? root.readingEpubInfo.chapters : []

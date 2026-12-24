@@ -74,9 +74,9 @@ Taking a file out of the folder does not stop sharing it. Use **Stop sharing** f
 
 ### Find a free book
 
-**Gutenberg Shelf** searches Project Gutenberg's public-domain books by title or author, and finds open-access papers by DOI. What you pick fills in the **Add to the shelf** window, so you can check it before you share it.
+**Public Domain Books** searches public-domain books on Project Gutenberg and the Internet Archive by title or author, and finds open-access papers by DOI. What you pick fills in the **Add to the shelf** window, so you can check it before you share it.
 
-Project Gutenberg's books are in the public domain in the USA. Check the law where you live.
+These books are in the public domain in the USA. Check the law where you live.
 
 ### Open and read
 

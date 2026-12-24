@@ -63,6 +63,11 @@ public:
     std::string fetchGutenbergToDir(const std::string& id);
     std::string openAccessByDoi(const std::string& doi);
     std::string fetchPdfUrlToDir(const std::string& url, const std::string& title);
+    // Free public-domain scanned books from the Internet Archive (archive.org).
+    std::string iaSearch(const std::string& query, const std::string& limit);
+    std::string iaFiles(const std::string& identifier);
+    std::string fetchArchiveToDir(const std::string& identifier, const std::string& format);
+    std::string iaCover(const std::string& identifier);
 
 protected:
     void onContextReady() override;

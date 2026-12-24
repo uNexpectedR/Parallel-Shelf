@@ -385,7 +385,10 @@ Item {
             var lib = ben.shelf.library
             var real = { id: "genuine-1", cid: "zDvGenuine", filename: "g.epub", size: 10 }
             var copy = Object.assign({}, real, { cid: "zDvCopy" })
+            // Nothing is saved under /tmp, where the home folder of these tests is on Linux.
+            lib.files.coreDataDir = "/home/reader/parallel-shelf"
             var path = lib.liveDestPath(copy)
+            verify(path, "a file of its own")
             lib.rememberDest(copy, path)
             compare(lib.destKnownPath(copy), path)
             verify(lib.destKnownPath(real) !== path, "not the file of the other")

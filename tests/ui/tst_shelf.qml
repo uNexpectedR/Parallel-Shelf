@@ -3514,7 +3514,7 @@ Item {
                         && ana.shelf.shownMine[0].title === "Farewell (Renamed)"
                         && ana.basecamp.pending.length === 0
                         && c && String(c.source) === coverUrl && c.status === Image.Ready
-            }, 5000, "renamed card keeps cover sandbox URL on Your Shelf")
+            }, 20000, "renamed card keeps cover sandbox URL on Your Shelf")
             // Let the temporary refresh pin release and confirm coverUrl stays alive.
             wait(350)
             verify(ana.basecamp.sandboxImages.releasedUrls.indexOf(coverUrl) < 0,

@@ -211,7 +211,11 @@ Item {
             var work = ana.shelf.library.works[0]
             ana.shelf.open(work)
             tryVerify(function () {
-                return String(ana.shelf.readingPdfUrl || "").indexOf("image://") === 0
+                // The scrolling reader draws page 1 through SandboxImages.
+                var loader = ana.shelf.readerPanel.pdfScroll
+                var ps = loader && loader.status === Loader.Ready ? loader.item : null
+                var page = ps ? ps.itemAtIndex(0) : null
+                return !!(page && page.drawn && String(page.url).indexOf("image://") === 0)
             }, 20000, "PDF opens via SandboxImages")
 
             // renderPage aimed at the view folder remains refused.

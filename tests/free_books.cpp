@@ -4,8 +4,10 @@
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QDir>
+#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -18,6 +20,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -557,6 +560,605 @@ void testContentChecks()
     check(!isUtf8(QByteArray("\xC0\xAF", 2)), "overlong UTF-8 rejected");
 }
 
+// Saved real archive.org answers next to this file (run-ui.sh compiles it by absolute path).
+QByteArray readIaFixture(const char *name)
+{
+    const QString dir = QFileInfo(QString::fromUtf8(__FILE__)).absolutePath()
+        + QStringLiteral("/fixtures/ia/");
+    QFile f(dir + QString::fromLatin1(name));
+    if (!f.open(QIODevice::ReadOnly))
+        return QByteArray();
+    return f.readAll();
+}
+
+QByteArray withJsonChange(const QByteArray &raw, const std::function<void(QJsonObject &)> &change)
+{
+    QJsonObject root = QJsonDocument::fromJson(raw).object();
+    change(root);
+    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+void testArchiveHostAndIds()
+{
+    auto okIa = [](const char *u) {
+        return parallelShelfFreeBooksValidateUrlHost(
+            QUrl(QString::fromLatin1(u)), ParallelShelfFreeBooksHostPolicy::ArchiveOnly);
+    };
+    check(okIa("https://archive.org/advancedsearch.php?q=x"), "archive.org allowed for IA");
+    check(okIa("https://archive.org/metadata/prideprejudice00aust"), "archive.org metadata allowed for IA");
+    check(okIa("https://ia600609.us.archive.org/12/items/prideprejudice00aust/prideprejudice00aust.epub"),
+          "storage host ia600609.us.archive.org allowed for IA");
+    check(okIa("https://dn790002.ca.archive.org/0/items/prideprejudice00aust/prideprejudice00aust.pdf"),
+          "storage host dn790002.ca.archive.org allowed for IA");
+    check(!okIa("https://archive.org.evil.com/download/x/x.epub"), "archive.org.evil.com rejected for IA");
+    check(!okIa("https://evilarchive.org/download/x/x.epub"), "evilarchive.org rejected for IA");
+    check(!okIa("http://archive.org/download/x/x.epub"), "http archive.org rejected for IA");
+    check(!okIa("https://www.gutenberg.org/cache/epub/1342/pg1342.epub"), "gutenberg.org rejected for IA");
+    check(!okIa("https://207.241.224.2/download/x/x.epub"), "IP literal rejected for IA");
+    check(!okIa("https://user:pw@archive.org/x"), "userinfo rejected for IA");
+    check(!parallelShelfFreeBooksValidateUrlHost(QUrl(QStringLiteral("https://archive.org/x")),
+                                                 ParallelShelfFreeBooksHostPolicy::GutenbergOnly),
+          "archive.org rejected for PG");
+
+    // Identifiers: [A-Za-z0-9._-]{1,100}
+    check(parallelShelfFreeBooksValidateArchiveId(QStringLiteral("prideprejudice00aust")), "IA id valid");
+    check(parallelShelfFreeBooksValidateArchiveId(QStringLiteral("bwb_KS-179-237")), "IA id with _ and - valid");
+    check(parallelShelfFreeBooksValidateArchiveId(QStringLiteral("prideprejudice00aust_5")), "IA id with digit tail valid");
+    check(parallelShelfFreeBooksValidateArchiveId(QStringLiteral("a.b")), "IA id with dot valid");
+    check(parallelShelfFreeBooksValidateArchiveId(QString(100, QLatin1Char('a'))), "IA id of 100 chars valid");
+    check(!parallelShelfFreeBooksValidateArchiveId(QString(101, QLatin1Char('a'))), "IA id of 101 chars rejected");
+    check(!parallelShelfFreeBooksValidateArchiveId(QString()), "empty IA id rejected");
+    check(!parallelShelfFreeBooksValidateArchiveId(QStringLiteral("../etc")), "IA id with slash rejected");
+    check(!parallelShelfFreeBooksValidateArchiveId(QStringLiteral(".")), "IA id . rejected");
+    check(!parallelShelfFreeBooksValidateArchiveId(QStringLiteral("..")), "IA id .. rejected");
+    check(!parallelShelfFreeBooksValidateArchiveId(QStringLiteral("a b")), "IA id with space rejected");
+    check(!parallelShelfFreeBooksValidateArchiveId(QStringLiteral("a%2Fb")), "IA id with % rejected");
+    check(!parallelShelfFreeBooksValidateArchiveId(QStringLiteral("a?x=1")), "IA id with ? rejected");
+    check(!parallelShelfFreeBooksValidateArchiveId(QStringLiteral("a#b")), "IA id with # rejected");
+    check(!parallelShelfFreeBooksValidateArchiveId(QStringLiteral("café")), "IA id with non-ASCII rejected");
+    check(!parallelShelfFreeBooksValidateArchiveId(QStringLiteral(" prideprejudice00aust")), "IA id with space padding rejected");
+}
+
+void testArchiveQuery()
+{
+    check(parallelShelfFreeBooksArchiveCutoffYear(2026) == 1930, "IA cutoff is 1930 in 2026");
+    check(parallelShelfFreeBooksArchiveCutoffYear(2031) == 1935, "IA cutoff is 1935 in 2031");
+    check(parallelShelfFreeBooksArchiveCutoffYear() >= 1930, "IA cutoff from today's date");
+    // The download re-checks the year: only 1000..cutoff, as the search lists.
+    check(parallelShelfFreeBooksArchiveYearRefusal(1813, 1930).isEmpty(), "IA year 1813 may be fetched");
+    check(parallelShelfFreeBooksArchiveYearRefusal(1930, 1930).isEmpty(), "IA year at the cutoff may be fetched");
+    check(parallelShelfFreeBooksArchiveYearRefusal(1931, 1930).contains(QStringLiteral("1931")),
+          "IA year after the cutoff is refused");
+    check(!parallelShelfFreeBooksArchiveYearRefusal(0, 1930).isEmpty(), "IA book with no year is refused");
+    check(!parallelShelfFreeBooksArchiveYearRefusal(999, 1930).isEmpty(), "IA year under 1000 is refused");
+
+    check(parallelShelfFreeBooksArchiveEscapeWords(
+              QStringLiteral("+ - & | ! ( ) { } [ ] ^ \" ~ * ? : \\ /"))
+              == QStringLiteral("\\+ \\- \\& \\| \\! \\( \\) \\{ \\} \\[ \\] \\^ \\\" \\~ \\* \\? \\: \\\\ \\/"),
+          "every Lucene special character escaped once");
+    check(parallelShelfFreeBooksArchiveEscapeWords(QStringLiteral("a) OR (b"))
+              == QStringLiteral("a\\) or \\(b"), "user cannot close the group or add operators");
+    check(parallelShelfFreeBooksArchiveEscapeWords(QStringLiteral("  moby \t\n dick  ")) == QStringLiteral("moby dick"),
+          "spaces collapsed and control characters dropped");
+    check(parallelShelfFreeBooksArchiveEscapeWords(QStringLiteral("   ")).isEmpty(), "blank words are empty");
+    check(parallelShelfFreeBooksArchiveEscapeWords(QString(500, QLatin1Char('x'))).size() == 200,
+          "words capped at 200 characters");
+
+    // The saved search was made with this exact q (responseHeader.params.qin).
+    const QByteArray search = readIaFixture("search-pride.json");
+    check(!search.isEmpty(), "IA search fixture readable");
+    const QString savedQ = QJsonDocument::fromJson(search).object()
+        .value(QStringLiteral("responseHeader")).toObject()
+        .value(QStringLiteral("params")).toObject()
+        .value(QStringLiteral("qin")).toString();
+    check(parallelShelfFreeBooksArchiveSearchQuery(QStringLiteral("pride and prejudice"), 1930) == savedQ,
+          "IA q matches the saved real query");
+    check(parallelShelfFreeBooksArchiveSearchQuery(QStringLiteral(" \t "), 1930).isEmpty(), "no q for blank words");
+
+    check(parallelShelfFreeBooksArchiveRows(QString()) == 30, "IA rows default 30");
+    check(parallelShelfFreeBooksArchiveRows(QStringLiteral("10")) == 10, "IA rows 10");
+    check(parallelShelfFreeBooksArchiveRows(QStringLiteral("500")) == 50, "IA rows capped at 50");
+    check(parallelShelfFreeBooksArchiveRows(QStringLiteral("-3")) == 30, "IA negative rows use default");
+
+    const QString q = parallelShelfFreeBooksArchiveSearchQuery(QStringLiteral("c++ & #x"), 1930);
+    const QUrl url = parallelShelfFreeBooksArchiveSearchUrl(q, 50);
+    check(parallelShelfFreeBooksValidateUrlHost(url, ParallelShelfFreeBooksHostPolicy::ArchiveOnly),
+          "IA search URL passes ArchiveOnly");
+    check(url.host() == QStringLiteral("archive.org") && url.path() == QStringLiteral("/advancedsearch.php"),
+          "IA search URL is archive.org/advancedsearch.php");
+    check(url.fragment().isEmpty(), "user # does not become a fragment");
+    const QString encoded = url.query(QUrl::FullyEncoded);
+    check(encoded.contains(QStringLiteral("c%5C%2B%5C%2B")), "user + sent escaped and as %2B");
+    check(!encoded.contains(QLatin1Char('+')) && !encoded.contains(QLatin1Char('#'))
+              && !encoded.contains(QLatin1Char(' ')),
+          "no bare +, # or space in the query string");
+    const QStringList parts = encoded.split(QLatin1Char('&'));
+    check(parts.size() == 11, "IA search URL has exactly 11 parameters");
+    QStringList keys;
+    QString gotQ;
+    for (const QString &part : parts) {
+        const int eq = part.indexOf(QLatin1Char('='));
+        const QString key = QUrl::fromPercentEncoding(part.left(eq).toLatin1());
+        const QString val = QUrl::fromPercentEncoding(part.mid(eq + 1).toLatin1());
+        keys.append(key + QLatin1Char('=') + (key == QStringLiteral("q") ? QString() : val));
+        if (key == QStringLiteral("q"))
+            gotQ = val;
+    }
+    check(gotQ == q, "q decodes back to the escaped query");
+    check(gotQ.startsWith(QStringLiteral("(c\\+\\+ \\& #x) AND mediatype:texts AND year:[1000 TO 1930]")),
+          "q escapes + and & in the user's words");
+    check(keys == QStringList({ QStringLiteral("q="),
+                                QStringLiteral("fl[]=identifier"), QStringLiteral("fl[]=title"),
+                                QStringLiteral("fl[]=creator"), QStringLiteral("fl[]=year"),
+                                QStringLiteral("fl[]=language"), QStringLiteral("fl[]=downloads"),
+                                QStringLiteral("fl[]=format"),
+                                QStringLiteral("sort[]=downloads desc"), QStringLiteral("rows=50"),
+                                QStringLiteral("output=json") }),
+          "IA search fields, sort, rows and output");
+}
+
+void testArchiveParsing()
+{
+    bool ok = false;
+    QString err;
+    // The saved search fixture predates fl[]=format: without formats, rows are left out.
+    const QByteArray rawSearch = readIaFixture("search-pride.json");
+    const QJsonArray noFormatRows = parallelShelfFreeBooksParseArchiveSearch(rawSearch, 1930, &ok, &err);
+    check(ok && noFormatRows.isEmpty(), "rows listing no format are left out");
+
+    const QByteArray searchWithFormats = withJsonChange(rawSearch, [](QJsonObject &root) {
+        QJsonObject resp = root.value(QStringLiteral("response")).toObject();
+        QJsonArray docs = resp.value(QStringLiteral("docs")).toArray();
+        QJsonArray updated;
+        for (const QJsonValue &dv : docs) {
+            QJsonObject d = dv.toObject();
+            d.insert(QStringLiteral("format"), QJsonArray({ QStringLiteral("EPUB"), QStringLiteral("Text PDF") }));
+            updated.append(d);
+        }
+        resp.insert(QStringLiteral("docs"), updated);
+        root.insert(QStringLiteral("response"), resp);
+    });
+    const QJsonArray rows = parallelShelfFreeBooksParseArchiveSearch(searchWithFormats, 1930, &ok, &err);
+    check(ok && rows.size() == 10, "IA search fixture with formats gives 10 rows");
+    const QJsonObject r0 = rows.at(0).toObject();
+    check(r0.value(QStringLiteral("id")).toString() == QStringLiteral("prideprejudice00aust"), "IA row id");
+    check(r0.value(QStringLiteral("title")).toString() == QStringLiteral("Pride and prejudice"), "IA row title");
+    check(r0.value(QStringLiteral("authors")).toString()
+              == QStringLiteral("Austen, Jane, 1775-1817; Thomson, Hugh, 1860-1920, ill"),
+          "IA creator array joined");
+    check(r0.value(QStringLiteral("year")).toInt() == 1894, "IA row year");
+    check(r0.value(QStringLiteral("language")).toString() == QStringLiteral("eng"), "IA row language");
+    check(r0.value(QStringLiteral("downloads")).toDouble() == 322410, "IA row downloads");
+    check(r0.value(QStringLiteral("format")).toString() == QStringLiteral("epub"), "IA row format hint");
+    check(rows.at(1).toObject().value(QStringLiteral("authors")).toString() == QStringLiteral("Austen, Jane, 1775-1817"),
+          "IA creator string kept");
+
+    const QByteArray odd = R"json({"response":{"docs":[
+        {"identifier":"../etc","title":"Bad id","year":1900,"format":["EPUB"]},
+        {"identifier":"newbook","title":"Too new","year":1950,"format":["EPUB"]},
+        {"identifier":"lcpOnly","title":"LCP Only","year":1905,"format":["LCP Encrypted EPUB","DjVu"]},
+        {"identifier":"noFmt","title":"No Formats","year":1905},
+        {"identifier":"emptyFmt","title":"Empty Formats","year":1905,"format":[]},
+        {"identifier":"strYear","title":["Array title"],"year":"1901","creator":"A","format":"EPUB"},
+        {"identifier":"strYear","title":"Duplicate","year":1901,"format":["EPUB"]},
+        {"identifier":"noTitle","year":1901,"format":["Text PDF"]},
+        {"identifier":"addPdf","title":"Additional PDF Book","year":1910,"format":["LCP Encrypted EPUB","Additional Text PDF"]},
+        {"identifier":"imgPdf","title":"Image PDF Book","year":1911,"format":["Image Container PDF"]}
+    ]}})json";
+    const QJsonArray oddRows = parallelShelfFreeBooksParseArchiveSearch(odd, 1930, &ok, &err);
+    check(ok && oddRows.size() == 3, "bad id, newer, duplicate, untitled, LCP-only and formatless rows dropped");
+    check(oddRows.at(0).toObject().value(QStringLiteral("year")).toInt() == 1901, "string year parsed");
+    check(oddRows.at(0).toObject().value(QStringLiteral("title")).toString() == QStringLiteral("Array title"),
+          "array title parsed");
+    check(oddRows.at(0).toObject().value(QStringLiteral("format")).toString() == QStringLiteral("epub"),
+          "string format EPUB parsed");
+    check(oddRows.at(1).toObject().value(QStringLiteral("id")).toString() == QStringLiteral("addPdf")
+              && oddRows.at(1).toObject().value(QStringLiteral("format")).toString() == QStringLiteral("pdf"),
+          "LCP Encrypted EPUB + Additional Text PDF kept as pdf");
+    check(oddRows.at(2).toObject().value(QStringLiteral("id")).toString() == QStringLiteral("imgPdf")
+              && oddRows.at(2).toObject().value(QStringLiteral("format")).toString() == QStringLiteral("pdf"),
+          "Image Container PDF kept as pdf");
+    parallelShelfFreeBooksParseArchiveSearch(QByteArray("<html>busy</html>"), 1930, &ok, &err);
+    check(!ok && !err.isEmpty(), "non-JSON search answer refused plainly");
+
+    // Metadata from the saved answers.
+    const QByteArray pride = readIaFixture("prideprejudice00aust.metadata.json");
+    check(!pride.isEmpty(), "IA metadata fixture readable");
+    err.clear();
+    const QJsonObject item = parallelShelfFreeBooksParseArchiveMetadata(QStringLiteral("prideprejudice00aust"), pride, &err);
+    check(!item.isEmpty() && err.isEmpty(), "IA metadata parsed");
+    const QJsonObject epub = item.value(QStringLiteral("epub")).toObject();
+    const QJsonObject pdf = item.value(QStringLiteral("pdf")).toObject();
+    check(epub.value(QStringLiteral("name")).toString() == QStringLiteral("prideprejudice00aust.epub"), "IA EPUB name");
+    check(epub.value(QStringLiteral("size")).toDouble() == 2252529, "IA EPUB size from a string");
+    check(epub.value(QStringLiteral("sha1")).toString() == QStringLiteral("157a967c7edfa1b9ae7b35bdb3c0d92774e1ecec"),
+          "IA EPUB sha1");
+    check(epub.value(QStringLiteral("md5")).toString() == QStringLiteral("6e1db1e83a39065eb58b65bc221ffc0c"), "IA EPUB md5");
+    check(pdf.value(QStringLiteral("name")).toString() == QStringLiteral("prideprejudice00aust.pdf"),
+          "IA Text PDF picked, not the grayscale _bw.pdf");
+    check(pdf.value(QStringLiteral("sha1")).toString() == QStringLiteral("2c7c7337edf25ed30ec8f34f35e94393c1e8abb9"),
+          "IA PDF sha1");
+    check(item.value(QStringLiteral("year")).toInt() == 1894, "IA metadata year");
+    check(item.value(QStringLiteral("title")).toString() == QStringLiteral("Pride and prejudice"), "IA metadata title");
+    check(item.value(QStringLiteral("note")).toString().isEmpty(), "no note when both files exist");
+
+    const QJsonObject darwin = parallelShelfFreeBooksParseArchiveMetadata(
+        QStringLiteral("originofspecies00darwuoft"), readIaFixture("originofspecies00darwuoft.metadata.json"), &err);
+    check(darwin.value(QStringLiteral("year")).toInt() == 1909, "IA year from date c1909");
+    check(darwin.value(QStringLiteral("authors")).toString() == QStringLiteral("Darwin, Charles, 1809-1882"),
+          "IA metadata creator string");
+    check(darwin.value(QStringLiteral("epub")).toObject().value(QStringLiteral("sha1")).toString()
+              == QStringLiteral("bf5432f380fb8505ec9cdb2a41919417e81ae40a"), "Darwin EPUB sha1");
+    const QJsonObject moby = parallelShelfFreeBooksParseArchiveMetadata(
+        QStringLiteral("mobydickorwhale01melvuoft"), readIaFixture("mobydickorwhale01melvuoft.metadata.json"), &err);
+    check(moby.value(QStringLiteral("pdf")).toObject().value(QStringLiteral("size")).toDouble() == 29450706,
+          "Moby Dick PDF size");
+
+    // Lending-only, dark, missing and mismatched items are refused.
+    err.clear();
+    const QByteArray restricted = withJsonChange(pride, [](QJsonObject &root) {
+        QJsonObject meta = root.value(QStringLiteral("metadata")).toObject();
+        meta.insert(QStringLiteral("access-restricted-item"), QStringLiteral("true"));
+        root.insert(QStringLiteral("metadata"), meta);
+    });
+    check(parallelShelfFreeBooksParseArchiveMetadata(QStringLiteral("prideprejudice00aust"), restricted, &err).isEmpty()
+              && err.contains(QStringLiteral("lending-only")),
+          "access-restricted-item \"true\" refused");
+    err.clear();
+    const QByteArray restrictedBool = withJsonChange(pride, [](QJsonObject &root) {
+        QJsonObject meta = root.value(QStringLiteral("metadata")).toObject();
+        meta.insert(QStringLiteral("access-restricted-item"), true);
+        root.insert(QStringLiteral("metadata"), meta);
+    });
+    check(parallelShelfFreeBooksParseArchiveMetadata(QStringLiteral("prideprejudice00aust"), restrictedBool, &err).isEmpty(),
+          "access-restricted-item true refused");
+    err.clear();
+    const QByteArray dark = withJsonChange(pride, [](QJsonObject &root) {
+        root.insert(QStringLiteral("is_dark"), true);
+    });
+    check(parallelShelfFreeBooksParseArchiveMetadata(QStringLiteral("prideprejudice00aust"), dark, &err).isEmpty()
+              && !err.isEmpty(),
+          "dark item refused");
+    err.clear();
+    check(parallelShelfFreeBooksParseArchiveMetadata(QStringLiteral("nosuchitem"), QByteArray("{}"), &err).isEmpty()
+              && err.contains(QStringLiteral("No book")),
+          "unknown identifier ({}) refused");
+    err.clear();
+    check(parallelShelfFreeBooksParseArchiveMetadata(QStringLiteral("otheritem"), pride, &err).isEmpty(),
+          "metadata for a different identifier refused");
+    err.clear();
+    check(parallelShelfFreeBooksParseArchiveMetadata(QStringLiteral("../x"), pride, &err).isEmpty(),
+          "bad identifier refused before parsing");
+
+    const QByteArray noEpub = withJsonChange(pride, [](QJsonObject &root) {
+        QJsonArray kept;
+        const QJsonArray files = root.value(QStringLiteral("files")).toArray();
+        for (const QJsonValue &f : files) {
+            if (f.toObject().value(QStringLiteral("format")).toString() != QStringLiteral("EPUB"))
+                kept.append(f);
+        }
+        root.insert(QStringLiteral("files"), kept);
+    });
+    const QJsonObject noEpubItem = parallelShelfFreeBooksParseArchiveMetadata(
+        QStringLiteral("prideprejudice00aust"), noEpub, &err);
+    check(!noEpubItem.contains(QStringLiteral("epub")) && noEpubItem.contains(QStringLiteral("pdf")),
+          "missing EPUB left out, PDF kept");
+    check(noEpubItem.value(QStringLiteral("picked")).toObject().value(QStringLiteral("format")).toString()
+              == QStringLiteral("pdf"),
+          "missing EPUB picks PDF automatically");
+    check(noEpubItem.value(QStringLiteral("note")).toString()
+              == QStringLiteral("This book has no EPUB copy on the Internet Archive."),
+          "missing EPUB said plainly");
+
+    // Round 4 fixture 1: in.ernet.dli.2015.459824 ("Death In The Afternoon", Digital Library of India).
+    // The 503 MB EPUB exceeds the 300 MB cap and must be skipped; Additional Text PDF beats Image Container PDF.
+    const QByteArray dliJson = R"json({
+        "metadata": {
+            "identifier": "in.ernet.dli.2015.459824",
+            "title": "Death In The Afternoon",
+            "creator": "Ernest Hemingway",
+            "year": "1923"
+        },
+        "files": [
+            {
+                "name": "2015.459824.Death-In-The-Afternoon.epub",
+                "format": "EPUB",
+                "size": "503868692",
+                "sha1": "1111111111111111111111111111111111111111"
+            },
+            {
+                "name": "2015.459824.Death-In-The-Afternoon.pdf",
+                "format": "Image Container PDF",
+                "size": "36016811",
+                "sha1": "2222222222222222222222222222222222222222"
+            },
+            {
+                "name": "2015.459824.Death-In-The-Afternoon_text.pdf",
+                "format": "Additional Text PDF",
+                "size": "37153489",
+                "sha1": "3333333333333333333333333333333333333333"
+            }
+        ]
+    })json";
+    err.clear();
+    const QJsonObject dli = parallelShelfFreeBooksParseArchiveMetadata(
+        QStringLiteral("in.ernet.dli.2015.459824"), dliJson, &err);
+    check(!dli.isEmpty() && err.isEmpty(), "DLI metadata parsed");
+    check(!dli.contains(QStringLiteral("epub")), "503 MB EPUB skipped over 300 MB limit");
+    check(dli.value(QStringLiteral("pdf")).toObject().value(QStringLiteral("name")).toString()
+              == QStringLiteral("2015.459824.Death-In-The-Afternoon_text.pdf"),
+          "DLI picks Additional Text PDF over Image Container PDF");
+    check(dli.value(QStringLiteral("picked")).toObject().value(QStringLiteral("format")).toString()
+              == QStringLiteral("pdf"),
+          "DLI picked format is pdf");
+    check(dli.value(QStringLiteral("picked")).toObject().value(QStringLiteral("size")).toDouble() == 37153489,
+          "DLI picked file size is 37153489");
+
+    // Without Additional Text PDF, Image Container PDF is picked.
+    const QByteArray dliImgOnly = withJsonChange(dliJson, [](QJsonObject &root) {
+        QJsonArray kept;
+        for (const QJsonValue &fv : root.value(QStringLiteral("files")).toArray()) {
+            if (fv.toObject().value(QStringLiteral("format")).toString() != QStringLiteral("Additional Text PDF"))
+                kept.append(fv);
+        }
+        root.insert(QStringLiteral("files"), kept);
+    });
+    const QJsonObject dliImg = parallelShelfFreeBooksParseArchiveMetadata(
+        QStringLiteral("in.ernet.dli.2015.459824"), dliImgOnly, &err);
+    check(dliImg.value(QStringLiteral("picked")).toObject().value(QStringLiteral("name")).toString()
+              == QStringLiteral("2015.459824.Death-In-The-Afternoon.pdf"),
+          "DLI falls back to Image Container PDF");
+    check(dliImg.value(QStringLiteral("picked")).toObject().value(QStringLiteral("size")).toDouble() == 36016811,
+          "DLI Image Container PDF size is 36016811");
+
+    // Round 4 fixture 2: hemingway_202012 (files not named <identifier>.epub / <identifier>.pdf).
+    const QByteArray hemJson = R"json({
+        "metadata": {
+            "identifier": "hemingway_202012",
+            "title": "The Complet Short Story",
+            "creator": "Ernest Hemingway",
+            "year": "1927"
+        },
+        "files": [
+            {
+                "name": "hemingway.epub",
+                "format": "EPUB",
+                "size": "864127",
+                "sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+                "name": "hemingway.pdf",
+                "format": "Text PDF",
+                "size": "2264137",
+                "sha1": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+        ]
+    })json";
+    err.clear();
+    const QJsonObject hem = parallelShelfFreeBooksParseArchiveMetadata(
+        QStringLiteral("hemingway_202012"), hemJson, &err);
+    check(!hem.isEmpty() && err.isEmpty(), "hemingway_202012 metadata parsed");
+    check(hem.value(QStringLiteral("epub")).toObject().value(QStringLiteral("name")).toString()
+              == QStringLiteral("hemingway.epub"),
+          "hemingway_202012 finds non-id-named EPUB");
+    check(hem.value(QStringLiteral("pdf")).toObject().value(QStringLiteral("name")).toString()
+              == QStringLiteral("hemingway.pdf"),
+          "hemingway_202012 finds non-id-named Text PDF");
+    check(hem.value(QStringLiteral("picked")).toObject().value(QStringLiteral("format")).toString()
+              == QStringLiteral("epub"),
+          "hemingway_202012 picks EPUB");
+    check(hem.value(QStringLiteral("picked")).toObject().value(QStringLiteral("size")).toDouble() == 864127,
+          "hemingway_202012 picked size is 864127");
+
+    // Round 4 fixture 3: LCP Encrypted EPUB + Text PDF (never pick LCP Encrypted EPUB).
+    const QByteArray lcpJson = R"json({
+        "metadata": {
+            "identifier": "lcp_plus_pdf",
+            "title": "LCP Book",
+            "creator": "Some Author",
+            "year": "1920"
+        },
+        "files": [
+            {
+                "name": "lcp_plus_pdf.epub",
+                "format": "LCP Encrypted EPUB",
+                "size": "900000",
+                "sha1": "cccccccccccccccccccccccccccccccccccccccc"
+            },
+            {
+                "name": "scan_copy.pdf",
+                "format": "Text PDF",
+                "size": "4500000",
+                "sha1": "dddddddddddddddddddddddddddddddddddddddd"
+            }
+        ]
+    })json";
+    const QJsonObject lcp = parallelShelfFreeBooksParseArchiveMetadata(
+        QStringLiteral("lcp_plus_pdf"), lcpJson, &err);
+    check(!lcp.contains(QStringLiteral("epub")), "LCP Encrypted EPUB never picked as EPUB");
+    check(lcp.value(QStringLiteral("picked")).toObject().value(QStringLiteral("format")).toString()
+              == QStringLiteral("pdf"),
+          "LCP Encrypted EPUB + Text PDF picks Text PDF");
+    check(lcp.value(QStringLiteral("picked")).toObject().value(QStringLiteral("name")).toString()
+              == QStringLiteral("scan_copy.pdf"),
+          "LCP + Text PDF picks scan_copy.pdf");
+
+    // Private files skipped; <id>.epub / <id>.pdf preferred within same format.
+    const QByteArray privPrefJson = R"json({
+        "metadata": { "identifier": "prefbook", "title": "Pref", "year": "1910" },
+        "files": [
+            { "name": "prefbook.epub", "format": "EPUB", "private": "true", "size": "500000", "sha1": "1111111111111111111111111111111111111111" },
+            { "name": "other.epub", "format": "EPUB", "size": "600000", "sha1": "2222222222222222222222222222222222222222" },
+            { "name": "prefbook.pdf", "format": "Image Container PDF", "size": "1000000", "sha1": "3333333333333333333333333333333333333333" },
+            { "name": "scan_text.pdf", "format": "Text PDF", "size": "2000000", "sha1": "4444444444444444444444444444444444444444" }
+        ]
+    })json";
+    const QJsonObject pref = parallelShelfFreeBooksParseArchiveMetadata(
+        QStringLiteral("prefbook"), privPrefJson, &err);
+    check(pref.value(QStringLiteral("epub")).toObject().value(QStringLiteral("name")).toString()
+              == QStringLiteral("other.epub"),
+          "private EPUB skipped in favour of public EPUB");
+    check(pref.value(QStringLiteral("pdf")).toObject().value(QStringLiteral("name")).toString()
+              == QStringLiteral("scan_text.pdf"),
+          "Text PDF beats Image Container PDF even when Image Container PDF is named <id>.pdf");
+
+    // Exact <id>.epub preferred over another public EPUB.
+    const QByteArray twoEpubsJson = R"json({
+        "metadata": { "identifier": "twoepubs", "title": "Two", "year": "1910" },
+        "files": [
+            { "name": "alt.epub", "format": "EPUB", "size": "500000", "sha1": "1111111111111111111111111111111111111111" },
+            { "name": "twoepubs.epub", "format": "EPUB", "size": "600000", "sha1": "2222222222222222222222222222222222222222" }
+        ]
+    })json";
+    const QJsonObject twoEpubs = parallelShelfFreeBooksParseArchiveMetadata(
+        QStringLiteral("twoepubs"), twoEpubsJson, &err);
+    check(twoEpubs.value(QStringLiteral("picked")).toObject().value(QStringLiteral("name")).toString()
+              == QStringLiteral("twoepubs.epub"),
+          "prefers <identifier>.epub when both are public EPUBs");
+
+    // Nothing fits under 300 MB -> tooBig refusal with size in MB.
+    const QByteArray tooBigJson = R"json({
+        "metadata": { "identifier": "giantbook", "title": "Giant", "year": "1910" },
+        "files": [
+            { "name": "giant.epub", "format": "EPUB", "size": "503868692", "sha1": "1111111111111111111111111111111111111111" },
+            { "name": "giant.pdf", "format": "Text PDF", "size": "420000000", "sha1": "2222222222222222222222222222222222222222" }
+        ]
+    })json";
+    const QJsonObject giant = parallelShelfFreeBooksParseArchiveMetadata(
+        QStringLiteral("giantbook"), tooBigJson, &err);
+    check(!giant.contains(QStringLiteral("picked")), "oversized-only book has no picked file");
+    check(giant.value(QStringLiteral("tooBig")).toBool(), "oversized-only book flags tooBig");
+    check(giant.value(QStringLiteral("note")).toString() == QStringLiteral("This book is too big to get (420 MB)."),
+          "oversized-only book gives plain too-big refusal with MB");
+
+    // EPUB > 60 MB and smaller fitting PDF -> take the PDF.
+    const QByteArray bigEpubSmallPdfJson = R"json({
+        "metadata": { "identifier": "pic_epub", "title": "Pic EPUB", "year": "1910" },
+        "files": [
+            { "name": "pic_epub.epub", "format": "EPUB", "size": "80000000", "sha1": "1111111111111111111111111111111111111111" },
+            { "name": "pic_epub.pdf", "format": "Text PDF", "size": "25000000", "sha1": "2222222222222222222222222222222222222222" }
+        ]
+    })json";
+    const QJsonObject picEpub = parallelShelfFreeBooksParseArchiveMetadata(
+        QStringLiteral("pic_epub"), bigEpubSmallPdfJson, &err);
+    check(picEpub.value(QStringLiteral("picked")).toObject().value(QStringLiteral("format")).toString()
+              == QStringLiteral("pdf"),
+          "EPUB over 60 MB with smaller PDF picks PDF");
+
+    // EPUB > 60 MB but PDF is larger -> keep EPUB.
+    const QByteArray bigEpubBiggerPdfJson = R"json({
+        "metadata": { "identifier": "pic_epub2", "title": "Pic EPUB 2", "year": "1910" },
+        "files": [
+            { "name": "pic_epub2.epub", "format": "EPUB", "size": "80000000", "sha1": "1111111111111111111111111111111111111111" },
+            { "name": "pic_epub2.pdf", "format": "Text PDF", "size": "95000000", "sha1": "2222222222222222222222222222222222222222" }
+        ]
+    })json";
+    const QJsonObject picEpub2 = parallelShelfFreeBooksParseArchiveMetadata(
+        QStringLiteral("pic_epub2"), bigEpubBiggerPdfJson, &err);
+    check(picEpub2.value(QStringLiteral("picked")).toObject().value(QStringLiteral("format")).toString()
+              == QStringLiteral("epub"),
+          "EPUB over 60 MB with larger PDF keeps EPUB");
+
+    // EPUB under 60 MB with smaller PDF -> keep EPUB.
+    const QByteArray medEpubSmallPdfJson = R"json({
+        "metadata": { "identifier": "med_epub", "title": "Med EPUB", "year": "1910" },
+        "files": [
+            { "name": "med_epub.epub", "format": "EPUB", "size": "50000000", "sha1": "1111111111111111111111111111111111111111" },
+            { "name": "med_epub.pdf", "format": "Text PDF", "size": "20000000", "sha1": "2222222222222222222222222222222222222222" }
+        ]
+    })json";
+    const QJsonObject medEpub = parallelShelfFreeBooksParseArchiveMetadata(
+        QStringLiteral("med_epub"), medEpubSmallPdfJson, &err);
+    check(medEpub.value(QStringLiteral("picked")).toObject().value(QStringLiteral("format")).toString()
+              == QStringLiteral("epub"),
+          "EPUB at or under 60 MB keeps EPUB even when PDF is smaller");
+
+    // Safe remote filenames & download URL encoding.
+    check(parallelShelfFreeBooksArchiveSafeFileName(QStringLiteral("2015.459824.Death-In-The-Afternoon_text.pdf")),
+          "DLI filename safe");
+    check(parallelShelfFreeBooksArchiveSafeFileName(QStringLiteral("sub/Book Name (1).pdf")),
+          "subdir filename with spaces safe");
+    check(!parallelShelfFreeBooksArchiveSafeFileName(QStringLiteral("../etc/passwd")), "parent traversal rejected");
+    check(!parallelShelfFreeBooksArchiveSafeFileName(QStringLiteral("/abs.pdf")), "leading slash rejected");
+    check(!parallelShelfFreeBooksArchiveSafeFileName(QStringLiteral("a\\b.pdf")), "backslash rejected");
+    const QUrl dlUrl = parallelShelfFreeBooksArchiveDownloadUrl(
+        QStringLiteral("hemingway_202012"), QStringLiteral("sub/The Book #1.pdf"));
+    check(dlUrl.isValid() && dlUrl.fragment().isEmpty()
+              && dlUrl.toString(QUrl::FullyEncoded)
+                     == QStringLiteral("https://archive.org/download/hemingway_202012/sub/The%20Book%20%231.pdf"),
+          "download URL encodes spaces and # per path segment");
+    check(parallelShelfFreeBooksValidateUrlHost(dlUrl, ParallelShelfFreeBooksHostPolicy::ArchiveOnly),
+          "download URL passes ArchiveOnly");
+}
+
+void testArchiveFileChecks()
+{
+    QTemporaryDir tmp;
+    check(tmp.isValid(), "temp dir for IA file checks");
+    auto writeFile = [&](const QString &name, const QByteArray &bytes) {
+        const QString path = tmp.filePath(name);
+        QFile f(path);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(bytes);
+            f.close();
+        }
+        return path;
+    };
+    auto sha1Of = [](const QByteArray &bytes) {
+        return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha1).toHex());
+    };
+    auto info = [](const QString &sha1) {
+        QJsonObject o;
+        o.insert(QStringLiteral("sha1"), sha1);
+        return o;
+    };
+
+    const QByteArray epubBytes = makeZip({
+        { "mimetype", "application/epub+zip", false },
+        { "META-INF/container.xml", "<container/>", true }
+    });
+    const QString epubPath = writeFile(QStringLiteral("book.epub"), epubBytes);
+    check(parallelShelfFreeBooksFileSha1Hex(epubPath) == sha1Of(epubBytes), "file SHA-1 computed");
+    QString err;
+    check(parallelShelfFreeBooksCheckArchiveFile(epubPath, info(sha1Of(epubBytes)), true, &err),
+          "EPUB with matching SHA-1 kept");
+    err.clear();
+    check(!parallelShelfFreeBooksCheckArchiveFile(
+              epubPath, info(QStringLiteral("157a967c7edfa1b9ae7b35bdb3c0d92774e1ecec")), true, &err)
+              && err.contains(QStringLiteral("checksum")),
+          "SHA-1 mismatch refused");
+    err.clear();
+    check(!parallelShelfFreeBooksCheckArchiveFile(epubPath, info(QString()), true, &err),
+          "missing SHA-1 refused");
+
+    const QByteArray html("<!DOCTYPE html><html><body>Please log in</body></html>");
+    const QString htmlPath = writeFile(QStringLiteral("page.epub"), html);
+    err.clear();
+    check(!parallelShelfFreeBooksCheckArchiveFile(htmlPath, info(sha1Of(html)), true, &err)
+              && err.contains(QStringLiteral("EPUB")),
+          "web page with matching SHA-1 still refused as EPUB");
+    err.clear();
+    check(!parallelShelfFreeBooksCheckArchiveFile(htmlPath, info(sha1Of(html)), false, &err)
+              && err.contains(QStringLiteral("PDF")),
+          "web page refused as PDF");
+
+    const QByteArray pdfBytes("%PDF-1.4\n%scanned pages\n");
+    const QString pdfPath = writeFile(QStringLiteral("book.pdf"), pdfBytes);
+    check(parallelShelfFreeBooksCheckArchiveFile(pdfPath, info(sha1Of(pdfBytes)), false, &err),
+          "PDF with matching SHA-1 kept");
+
+    // Cover pictures
+    const QByteArray jpeg = QByteArray("\xFF\xD8\xFF\xE0", 4) + QByteArray(40, 'j');
+    check(parallelShelfFreeBooksImageDataUrl(jpeg).startsWith(QStringLiteral("data:image/jpeg;base64,/9j/")),
+          "JPEG cover becomes a data URL");
+    const QByteArray png = QByteArray("\x89PNG\r\n\x1a\n", 8) + QByteArray(40, 'p');
+    check(parallelShelfFreeBooksImageDataUrl(png).startsWith(QStringLiteral("data:image/png;base64,")),
+          "PNG cover becomes a data URL");
+    check(parallelShelfFreeBooksImageDataUrl(html).isEmpty(), "web page is not a cover");
+    check(parallelShelfFreeBooksImageDataUrl(QByteArray("\xFF\xD8\xFF", 3)).isEmpty(), "tiny cover refused");
+    check(parallelShelfFreeBooksImageDataUrl(jpeg + QByteArray(400000, 'x')).isEmpty(), "cover over 400000 bytes refused");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -572,6 +1174,10 @@ int main(int argc, char **argv)
     testOpenAlexParsing();
     testHostAndIpChecks();
     testContentChecks();
+    testArchiveHostAndIds();
+    testArchiveQuery();
+    testArchiveParsing();
+    testArchiveFileChecks();
 
     if (gFailures > 0) {
         std::fprintf(stderr, "FREE_BOOKS_FAIL: %d failures\n", gFailures);

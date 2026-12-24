@@ -7,6 +7,15 @@ Item {
     property var app
     property var library
     property var works: []
+    property string viewMode: "covers"
+    readonly property bool isSpines: viewMode === "spines"
+    property var spineRows: []
+    property var hoveredSpineItem: null
+    property var hoveredSpineWork: null
+    property string hoveredTooltipCover: ""
+    property real hoveredSpineX: 0
+    property real hoveredSpineY: 0
+    property real hoveredSpineW: 0
     property string heading: ""
     property string emptyLine: ""
     property bool syncing: false
@@ -24,11 +33,111 @@ Item {
     // Up/Down arrow keys: one step is a third of a shelf row.
     readonly property bool pointerInside: caseHover.hovered
     function scrollByKey(dir) {
-        var maxY = Math.max(0, grid.contentHeight - grid.height)
+        var view = bay.isSpines ? spineList : grid
+        var maxY = Math.max(0, view.contentHeight - view.height)
         if (maxY <= 0) return false
         var step = Math.max(40, Math.round(grid.cellHeight / 3))
-        grid.contentY = Math.max(0, Math.min(maxY, grid.contentY + dir * step))
+        view.contentY = Math.max(0, Math.min(maxY, view.contentY + dir * step))
         return true
+    }
+
+    function openWork(work) {
+        if (!bay.app || !work) return
+        var filled = (bay.library && typeof bay.library.filledWork === "function")
+            ? (bay.library.filledWork(work) || work)
+            : work
+        bay.app.open(filled)
+    }
+
+    function rebuildSpineRows() {
+        if (!bay.isSpines) {
+            bay.spineRows = []
+            return
+        }
+        var avail = Math.max(60, Math.floor(bays.width) - 24)
+        bay.spineRows = Catalog.packSpineRows(bay.works || [], avail, 2)
+    }
+
+    function setTooltipCoverUrl(nextUrl) {
+        nextUrl = String(nextUrl || "")
+        var prev = bay.hoveredTooltipCover
+        if (prev === nextUrl) return
+        if (nextUrl && bay.app && typeof bay.app.retainSandboxImageUrl === "function")
+            bay.app.retainSandboxImageUrl(nextUrl)
+        bay.hoveredTooltipCover = nextUrl
+        if (prev && bay.app && typeof bay.app.releaseSandboxImageUrl === "function")
+            bay.app.releaseSandboxImageUrl(prev)
+    }
+
+    function setHoveredSpine(item, work) {
+        if (!bay.isSpines || !item || !work) {
+            bay.clearHoveredSpine(null)
+            return
+        }
+        bay.hoveredSpineItem = item
+        bay.hoveredSpineWork = work
+        var pos = item.mapToItem(bay, 0, 0)
+        bay.hoveredSpineX = pos.x
+        bay.hoveredSpineY = pos.y + (item.body ? item.body.y : 0)
+        bay.hoveredSpineW = item.width
+        var cached = (bay.app && typeof bay.app.cachedCoverUrlForWork === "function")
+            ? String(bay.app.cachedCoverUrlForWork(work) || "")
+            : ""
+        bay.setTooltipCoverUrl(cached)
+    }
+
+    function clearHoveredSpine(item) {
+        if (item && bay.hoveredSpineItem !== item) return
+        bay.hoveredSpineItem = null
+        bay.hoveredSpineWork = null
+        bay.setTooltipCoverUrl("")
+    }
+
+    function workOpenReady(work) {
+        if (!bay.library || !work) return false
+        var _d = bay.library.downloadedRev
+        var _k = bay.library.keptRev
+        var _dest = bay.library.destById
+        // As on a card: a private download's file may be there in part.
+        if (bay.library.isPrivate(work.cid) && !bay.library.isKept(work))
+            return false
+        return bay.library.isOpenReady(work)
+    }
+
+    function workFetchPending(cid) {
+        var lib = bay.library
+        cid = String(cid || "")
+        if (!lib || !cid) return false
+        var open = lib.openingWork
+        if (open && String(open.cid || "") === cid
+                && (lib.holdLoading || lib.fetchProgress < 1))
+            return true
+        var j = lib.job
+        if (j && String(j.cid || "") === cid && j.kind !== "catalog")
+            return true
+        if (String(lib.bgManifestCid || "") === cid)
+            return true
+        var rw = lib.retryWorks
+        if (rw && rw[cid])
+            return true
+        var pending = lib.activeDestFetches
+        if ((pending && pending[cid]) || lib.privateFetches[cid])
+            return true
+        return false
+    }
+
+    function workLoadPct(cid) {
+        var lib = bay.library
+        var _rev = lib ? lib.cidProgressRev : 0
+        cid = String(cid || "")
+        if (!lib || !cid || typeof lib.cidPct !== "function" || !bay.workFetchPending(cid))
+            return 0
+        var book = lib.cidPct(cid)
+        if (book > 0) return book
+        var open = lib.openingWork
+        if (open && String(open.cid || "") === cid && lib.fetchProgress > 0)
+            return lib.fetchProgress
+        return 0
     }
 
     HoverHandler { id: caseHover }
@@ -68,6 +177,7 @@ Item {
     property string actionText: ""
     signal actionRequested()
     property alias grid: grid
+    property alias spineView: spineList
     property int post: 18
     property int rail: 16
 
@@ -166,6 +276,14 @@ Item {
         bay.workIndex = { byCid: map, order: order }
     }
 
+    function canDrawCover(work) {
+        if (!library || !work)
+            return false
+        if (typeof library.canDrawCover === "function")
+            return library.canDrawCover(work)
+        return typeof library.destLooksReady === "function" && library.destLooksReady(work)
+    }
+
     function workByCid(cid) {
         cid = String(cid || "")
         return cid ? (bay.workIndex.byCid[cid] || null) : null
@@ -202,11 +320,23 @@ Item {
         for (var k in bay.warmReady) {
             if (!live[k]) bay.warmReady[k] = false
         }
+        if (bay.isSpines) {
+            bay.clearHoveredSpine(null)
+            staggerTimer.stop()
+            bay.pumpWarm()
+            bay.rebuildSpineRows()
+            return
+        }
         bay.pumpWarm()
         Qt.callLater(bay.revealNow)
     }
 
     function pumpWarm() {
+        if (bay.isSpines) {
+            while (warmModel.count > 0)
+                warmModel.remove(warmModel.count - 1)
+            return
+        }
         var want = Catalog.warmCids(bay.cidOrder(), bay.revealed, bay.cardReady,
                                     bay.warmFailed, bay.warmAhead, bay.warmAhead)
         var wantSet = {}
@@ -245,7 +375,7 @@ Item {
     }
 
     function revealNow() {
-        if (bay.staggerQueue.length || staggerTimer.running)
+        if (bay.isSpines || bay.staggerQueue.length || staggerTimer.running)
             return
         // Cards stand in list order (PDFs, then EPUBs): only the ready run
         // at the front of what is not yet placed may go up. A card whose
@@ -331,7 +461,7 @@ Item {
             || (typeof lib.isMine === "function" && lib.isMine(work))
     }
 
-    // Dest raster only when the dest file is already on disk. Parallel cards
+    // Raster from a local copy (dest, hold or own shared file). Parallel cards
     // without a dest fetch work.cover from Storage; inline coverPng is last.
     function requestCoverUrl(work, done) {
         var app = bay.app
@@ -364,13 +494,15 @@ Item {
             return
         }
         if (isBook && (ext === "pdf" || ext === "epub")
-                && library && typeof library.destLooksReady === "function"
-                && (library.destLooksReady(work)
-                    // Your own book is here (core finds it by CID): draw its
-                    // cover from the file, not the small shared thumbnail.
-                    || (typeof library.isMine === "function" && library.isMine(work))
-                    || (ext === "epub" && typeof library.destKnownPath === "function"
-                        && String(library.destKnownPath(work) || "").charAt(0) === "/"))
+                && ((library && typeof library.destLooksReady === "function"
+                    && (library.destLooksReady(work)
+                        // Your own book is here (core finds it by CID): draw its
+                        // cover from the file, not the small shared thumbnail.
+                        || (typeof library.isMine === "function" && library.isMine(work))
+                        || (ext === "epub" && typeof library.destKnownPath === "function"
+                            && String(library.destKnownPath(work) || "").charAt(0) === "/")))
+                    // A kept or held copy found on disk (no shared cover) draws too.
+                    || bay.canDrawCover(work))
                 && typeof app.requestShelfCover === "function") {
             app.requestShelfCover(work, ext, function (res) {
                 var url = res && res.ok && res.source ? String(res.source) : ""
@@ -382,13 +514,35 @@ Item {
         tryCatalog()
     }
 
+    // The wait for covers starts when the first books arrive, not when the
+    // bay is made: Parallel books come seconds after the Store answers, and a
+    // grace that ran out before them put every card up as a plain face.
     onWorksChanged: {
         bay.syncWorkModel()
-        if (!bay.graceOver && !graceTimer.running) graceTimer.start()
+        if (!bay.isSpines && !bay.graceOver && !graceTimer.running && (bay.works || []).length > 0)
+            graceTimer.start()
+    }
+    onIsSpinesChanged: {
+        bay.clearHoveredSpine(null)
+        if (bay.isSpines) {
+            staggerTimer.stop()
+            graceTimer.stop()
+            bay.pumpWarm()
+            bay.rebuildSpineRows()
+        } else {
+            bay.spineRows = []
+            bay.syncWorkModel()
+            if (!bay.graceOver && !graceTimer.running && (bay.works || []).length > 0)
+                graceTimer.start()
+        }
     }
     Component.onCompleted: {
         bay.syncWorkModel()
-        graceTimer.start()
+        if (!bay.isSpines && (bay.works || []).length > 0)
+            graceTimer.start()
+    }
+    Component.onDestruction: {
+        bay.clearHoveredSpine(null)
     }
 
     Timer {
@@ -421,7 +575,7 @@ Item {
     Timer {
         interval: 60000
         repeat: true
-        running: true
+        running: !bay.isSpines
         onTriggered: {
             bay.warmFailed = ({})
             bay.pumpWarm()
@@ -700,13 +854,15 @@ Item {
         anchors.right: rightPost.left
         anchors.bottom: foot.top
         clip: true
+        readonly property real activeContentY: bay.isSpines ? spineList.contentY : grid.contentY
+        onWidthChanged: if (bay.isSpines) bay.rebuildSpineRows()
 
         Repeater {
             model: Math.max(3, Math.ceil(bays.height / Math.max(1, grid.cellHeight)) + 1)
             Item {
                 width: bays.width
                 height: grid.cellHeight
-                y: index * grid.cellHeight - (grid.cellHeight > 0 ? (grid.contentY % grid.cellHeight) : 0)
+                y: index * grid.cellHeight - (grid.cellHeight > 0 ? (Math.max(0, bays.activeContentY) % grid.cellHeight) : 0)
 
                 Rectangle {
                     anchors.left: parent.left
@@ -744,6 +900,7 @@ Item {
             id: grid
             objectName: "shelfGrid"
             anchors.fill: parent
+            visible: !bay.isSpines
             cellWidth: Math.max(168, Math.floor(width / Math.max(1, Math.floor(width / 188))))
             cellHeight: 268
             clip: false
@@ -995,6 +1152,8 @@ Item {
                                     bay.app.releaseSandboxImageUrl(prev)
                             }
                             function armCover() {
+                                if (bay.isSpines)
+                                    return
                                 var scid = card.modelData ? Catalog.cleanText(card.modelData.cid, 200) : ""
                                 // Never clear a cover that already arrived. Add/announce,
                                 // catalog inserts, and coverRel flicker used to rewrite
@@ -1160,19 +1319,21 @@ Item {
                                         })
                                         return
                                     }
-                                    // Dest raster only when the dest file is already here.
+                                    // Draw from the book's own file when one is here (dest, hold or shared copy).
                                     // Parallel cards without a dest fetch work.cover instead.
                                     // A book of your own is on disk (shared from here) even
                                     // without a downloaded copy: core finds it by CID.
                                     if ((isPdf || isEpub)
-                                            && library && typeof library.destLooksReady === "function"
-                                            && (library.destLooksReady(card.modelData)
-                                                || (typeof library.isMine === "function"
-                                                    && library.isMine(card.modelData))
-                                                // A known path is only a guess that the file is here:
-                                                // a book with its own shared cover uses that first.
-                                                || (isEpub && !catalogCover && typeof library.destKnownPath === "function"
-                                                    && String(library.destKnownPath(card.modelData) || "").charAt(0) === "/"))
+                                            && ((library && typeof library.destLooksReady === "function"
+                                                && (library.destLooksReady(card.modelData)
+                                                    || (typeof library.isMine === "function"
+                                                        && library.isMine(card.modelData))
+                                                    // A known path is only a guess that the file is here:
+                                                    // a book with its own shared cover uses that first.
+                                                    || (isEpub && !catalogCover && typeof library.destKnownPath === "function"
+                                                        && String(library.destKnownPath(card.modelData) || "").charAt(0) === "/")))
+                                                // A kept or held copy found on disk (no shared cover) draws too.
+                                                || bay.canDrawCover(card.modelData))
                                             && bay.app && typeof bay.app.requestShelfCover === "function") {
                                         coverWait = true
                                         bay.app.requestShelfCover(card.modelData, isPdf ? "pdf" : "epub", onCoverDone)
@@ -1202,16 +1363,23 @@ Item {
                             // A cover saved for this book after the card settled on its
                             // plain face (background EPUB fetch): show it now.
                             Connections {
+                                target: bay
+                                function onIsSpinesChanged() {
+                                    if (!bay.isSpines && !coverArt.holdReadyCover())
+                                        coverArt.armCover()
+                                }
+                            }
+                            Connections {
                                 target: bay.library
                                 ignoreUnknownSignals: true
                                 function onDrawnCoverSaved(savedCid) {
-                                    if (savedCid !== card.cardCid || coverArt.everReady || coverArt.coverWait)
+                                    if (bay.isSpines || savedCid !== card.cardCid || coverArt.everReady || coverArt.coverWait)
                                         return
                                     coverArt.triedDrawnCid = ""
                                     coverArt.armCover()
                                 }
                                 function onCoverSourceFetched(savedCid) {
-                                    if (savedCid !== card.cardCid || coverArt.everReady || coverArt.coverWait)
+                                    if (bay.isSpines || savedCid !== card.cardCid || coverArt.everReady || coverArt.coverWait)
                                         return
                                     coverArt.armCover()
                                 }
@@ -1255,12 +1423,15 @@ Item {
                             property int waits: 0
                             interval: Math.min(300000, 20000 * Math.pow(2, Math.min(4, waits)))
                             repeat: true
-                            running: !!(card.modelData && card.modelData.cid)
+                            running: !bay.isSpines
+                                     && !!(card.modelData && card.modelData.cid)
                                      && coverArt.useSandboxImages
                                      && coverArt.status !== Image.Ready
                                      && !coverArt.everReady
                                      && !coverArt.coverWait
+                                     && !(bay.library && bay.library.shareActive)
                             onTriggered: {
+                                if (bay.isSpines || (bay.library && bay.library.shareActive)) return
                                 waits++
                                 coverArt.armCover()
                             }
@@ -1593,10 +1764,7 @@ Item {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     z: 20
-                    onClicked: {
-                        if (bay.app)
-                            bay.app.open(bay.library.filledWork(card.modelData) || card.modelData)
-                    }
+                    onClicked: bay.openWork(card.modelData)
                 }
 
                 // Opening a book fetches it the normal way, so the private
@@ -1643,13 +1811,69 @@ Item {
             }
         }
 
+        ListView {
+            id: spineList
+            objectName: "shelfSpines"
+            anchors.fill: parent
+            visible: bay.isSpines
+            clip: false
+            model: bay.spineRows
+            interactive: true
+            flickableDirection: Flickable.VerticalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            cacheBuffer: 536
+            onMovingChanged: if (moving) bay.clearHoveredSpine(null)
+
+            delegate: Item {
+                id: spineRowItem
+                objectName: "spineRow"
+                required property var modelData
+                width: spineList.width
+                height: grid.cellHeight
+
+                Row {
+                    id: spinePack
+                    objectName: "spineRowPack"
+                    x: 12
+                    height: parent.height
+                    spacing: 2
+
+                    Repeater {
+                        model: spineRowItem.modelData || []
+                        delegate: BookSpine {
+                            id: spineItem
+                            required property var modelData
+                            readonly property var liveWork: bay.workByCid(modelData.cid) || modelData.work
+                            work: liveWork
+                            pal: bay.pal
+                            shelfRowHeight: grid.cellHeight
+                            openReady: bay.workOpenReady(liveWork)
+                            fetchPending: bay.workFetchPending(modelData.cid)
+                            loadPct: bay.workLoadPct(modelData.cid)
+                            saving: !!(bay.library && bay.library.saveBusy && bay.app
+                                       && bay.app.saving && liveWork
+                                       && bay.app.saving.id === liveWork.id)
+                            saveProgress: bay.library ? bay.library.saveProgress : 0
+                            onClicked: bay.openWork(liveWork)
+                            onHoverChanged: function (isHovered) {
+                                if (isHovered)
+                                    bay.setHoveredSpine(spineItem, liveWork)
+                                else
+                                    bay.clearHoveredSpine(spineItem)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Column {
             objectName: "shelfEmptyBlock"
             anchors.horizontalCenter: parent.horizontalCenter
             width: Math.max(0, parent.width - 24)
             y: Math.max(0, (Math.min(parent.height, grid.cellHeight - 22) - height) / 2)
             spacing: 12
-            readonly property bool holding: bay.works.length > 0 && bay.fadedCount === 0
+            readonly property bool holding: !bay.isSpines && bay.works.length > 0 && bay.fadedCount === 0
             visible: holding
                      || (bay.works.length === 0 && (bay.emptyLine.length > 0 || bay.syncing || bay.canRetry
                                                     || bay.actionText.length > 0))
@@ -1722,6 +1946,100 @@ Item {
                 color: "#f5fbff"
                 font.pixelSize: 12
                 font.family: "Public Sans"
+            }
+        }
+    }
+
+    Rectangle {
+        id: spineTooltip
+        objectName: "spineHoverTooltip"
+        z: 25
+        visible: bay.isSpines && bay.hoveredSpineWork !== null
+        readonly property bool hasCover: bay.hoveredTooltipCover.length > 0 && tooltipCover.status === Image.Ready
+        readonly property int maxTipW: Math.max(120, Math.min(260, bay.width - 16))
+        readonly property int textMaxW: Math.max(80, maxTipW - 20 - (hasCover ? (tooltipCover.width + 10) : 0))
+        width: Math.min(maxTipW, tooltipRow.implicitWidth + 20)
+        height: tooltipRow.implicitHeight + 16
+        x: Math.max(8, Math.min(Math.max(8, bay.width - width - 8),
+                                bay.hoveredSpineX + (bay.hoveredSpineW - width) / 2))
+        y: {
+            var above = bay.hoveredSpineY - height - 8
+            if (above >= 8)
+                return above
+            var below = bay.hoveredSpineY + 12
+            return Math.max(8, Math.min(Math.max(8, bay.height - height - 8), below))
+        }
+        radius: 6
+        color: "#f2120d0a"
+        border.width: 1
+        border.color: "#99c49a62"
+
+        TextMetrics {
+            id: tipTitleMetrics
+            font.pixelSize: 13
+            font.family: "Public Sans"
+            font.weight: Font.DemiBold
+            text: tooltipTitle.text
+        }
+
+        TextMetrics {
+            id: tipAuthorMetrics
+            font.pixelSize: 12
+            font.family: "Public Sans"
+            text: tooltipAuthor.text
+        }
+
+        Row {
+            id: tooltipRow
+            anchors.centerIn: parent
+            spacing: 10
+
+            Image {
+                id: tooltipCover
+                objectName: "spineTooltipCover"
+                width: 42
+                height: 58
+                visible: spineTooltip.hasCover
+                fillMode: Image.PreserveAspectFit
+                sourceSize: Qt.size(84, 116)
+                asynchronous: false
+                cache: true
+                source: bay.hoveredTooltipCover
+            }
+
+            Column {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 3
+                width: Math.max(40, Math.min(spineTooltip.textMaxW,
+                                             Math.ceil(Math.max(tipTitleMetrics.width, tipAuthorMetrics.width)) + 2))
+
+                ShelfText {
+                    id: tooltipTitle
+                    objectName: "spineTooltipTitle"
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    color: "#f5fbff"
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                    text: bay.hoveredSpineWork ? Catalog.cleanText(bay.hoveredSpineWork.title || bay.hoveredSpineWork.filename, Catalog.TITLE_MAX) : ""
+                }
+
+                ShelfText {
+                    id: tooltipAuthor
+                    objectName: "spineTooltipAuthor"
+                    width: parent.width
+                    visible: text.length > 0
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    color: "#d0dce4"
+                    font.pixelSize: 12
+                    text: bay.hoveredSpineWork ? Catalog.cleanText(bay.hoveredSpineWork.author, Catalog.AUTHOR_MAX) : ""
+                }
             }
         }
     }

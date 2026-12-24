@@ -1,8 +1,10 @@
 import QtQuick 2.15
 
-// Paginated reflowed text reader for EPUB books and PDF Text mode.
-// Never scrolls: lays blocks out into exact page-sized screens and preserves
-// the first visible block across font-size changes and window resizes.
+// Reflowed text reader for EPUB books and PDF Text mode.
+// The chapter scrolls as one column (trackpad, wheel, arrows); only the blocks
+// near the screen are laid out. The text is still measured into page-sized
+// screens: those give the page number, the saved position and Next/Prev, and
+// keep the first visible block across font-size changes and window resizes.
 Item {
     id: reader
     objectName: "textReader"
@@ -45,6 +47,15 @@ Item {
     property int _lastLayoutWidth: 0
     property bool _suppressPositionEmit: false
     property bool _layoutReady: false
+
+    // Scrolling: one wheel notch is three lines; pushing on past the end of a
+    // chapter (not a fling running out) opens the next one, past the top the one before.
+    readonly property int wheelStep: Math.round(Math.max(12, Number(reader.fontSize) || 17) * 1.52 * 3)
+    readonly property int chapterPull: 240
+    property alias scrollView: textScroll
+    property bool _fromScroll: false
+    property real _edgePush: 0
+    property bool _chapterLock: false
 
     signal positionChanged(int blockIndex, int screenIndex, int screenCount, int blockPart)
     signal requestNextChapter()
@@ -387,7 +398,11 @@ Item {
             var st = styleFor(kind)
             var slices
             if (st.isHr) {
-                if (roomFor(st) < 12) breakPage()
+                // A divider that does not fit at the foot of a page is left
+                // out: the page turn already separates, and a page that
+                // starts with a rule (at a chapter's end, only a rule) reads
+                // as blank. An empty page always has room for it.
+                if (roomFor(st) < 12) continue
                 slices = [{ blockIndex: i, kind: "hr", text: "", height: 12, isContinuation: false }]
             } else {
                 var h = measureTextHeight(text, st)
@@ -409,8 +424,11 @@ Item {
                     slices = [{ blockIndex: i, kind: kind, text: text, height: h, isContinuation: false }]
             }
             var j
+            var sliceTop = 0
             for (j = 0; j < slices.length; j++) {
                 var sl = slices[j]
+                var slTop = sliceTop
+                sliceTop += Number(sl.height) || 0
                 var topM = (curItems.length === 0 || sl.isContinuation) ? 0 : st.topMargin
                 var botM = st.bottomMargin
                 var need = topM + sl.height
@@ -422,6 +440,7 @@ Item {
                 curItems.push({
                     blockIndex: sl.blockIndex,
                     part: j,
+                    offset: slTop,
                     kind: sl.kind,
                     text: sl.text,
                     height: sl.height,
@@ -611,7 +630,139 @@ Item {
         return true
     }
 
+    // --- scrolling -------------------------------------------------------
+    function minY() {
+        return textScroll.originY
+    }
+
+    function maxY() {
+        return Math.max(textScroll.originY, textScroll.originY + textScroll.contentHeight - textScroll.height)
+    }
+
+    // The last screen that starts at or before this spot of the chapter.
+    function _screenAt(block, off) {
+        var list = reader.screens || []
+        var best = 0
+        var i
+        for (i = 0; i < list.length; i++) {
+            var first = list[i].items && list[i].items.length ? list[i].items[0] : null
+            var sb = list[i].firstBlock
+            var so = first ? (Number(first.offset) || 0) : 0
+            if (sb < block || (sb === block && so <= off + 4))
+                best = i
+            else
+                break
+        }
+        return best
+    }
+
+    // After the reader scrolled: the screen at the top becomes the current one.
+    function _noteScroll() {
+        if (!reader.screens.length)
+            return
+        var idx
+        if (textScroll.contentY >= reader.maxY() - 2 && textScroll.contentY > reader.minY() + 2) {
+            idx = reader.screens.length - 1
+        } else {
+            var y = textScroll.contentY + 2
+            var it = textScroll.itemAt(textScroll.width / 2, y)
+            if (!it || it.index === undefined) {
+                if (y > 0) return
+                idx = 0
+            } else {
+                var off = Math.max(0, y - it.y - (Number(it.topGap) || 0))
+                idx = reader._screenAt(it.index, off)
+            }
+        }
+        if (idx === reader.screenIndex)
+            return
+        reader._finishRestore(false)
+        reader._fromScroll = true
+        reader.screenIndex = idx
+        reader._fromScroll = false
+    }
+
+    // Put the start of the current screen at the top.
+    function _syncView() {
+        if (!reader.screens.length || reader.screenIndex < 0 || reader.screenIndex >= reader.screens.length)
+            return
+        if (reader.screenIndex === 0) {
+            textScroll.contentY = reader.minY()
+            return
+        }
+        var s = reader.screens[reader.screenIndex]
+        var first = s.items && s.items.length ? s.items[0] : null
+        var off = first ? (Number(first.offset) || 0) : 0
+        textScroll.positionViewAtIndex(s.firstBlock, ListView.Beginning)
+        var item = textScroll.itemAtIndex(s.firstBlock)
+        if (!item)
+            return
+        var y = item.y + (off > 0 ? (Number(item.topGap) || 0) + off : 0)
+        textScroll.contentY = Math.max(reader.minY(), Math.min(reader.maxY(), y))
+    }
+
+    // Scrolls by dy pixels (down is positive). False when already at that end.
+    function scrollBy(dy) {
+        if (!reader.screens.length || !dy)
+            return false
+        var before = textScroll.contentY
+        var target = Math.max(reader.minY(), Math.min(reader.maxY(), before + dy))
+        if (Math.abs(target - before) < 0.5)
+            return false
+        reader._finishRestore(false)
+        textScroll.contentY = target
+        reader._noteScroll()
+        return true
+    }
+
+    function wheelScroll(wheel) {
+        if (!reader.screens.length)
+            return
+        var py = wheel.pixelDelta ? wheel.pixelDelta.y : 0
+        var ay = wheel.angleDelta ? wheel.angleDelta.y : 0
+        var dy = py !== 0 ? -py : -(ay / 120) * reader.wheelStep
+        if (!dy)
+            return
+        var momentum = wheel.phase !== undefined && wheel.phase === Qt.ScrollMomentum
+        if (reader.scrollBy(dy)) {
+            reader._edgePush = 0
+            return
+        }
+        if (momentum)
+            return
+        // At the end (or top) of the chapter and still pushing.
+        if ((dy > 0 && reader._edgePush < 0) || (dy < 0 && reader._edgePush > 0))
+            reader._edgePush = 0
+        reader._edgePush += dy
+        edgeIdle.restart()
+        if (reader._chapterLock)
+            return
+        if (reader._edgePush >= reader.chapterPull && reader.hasNextChapter) {
+            reader._edgePush = 0
+            reader._chapterLock = true
+            reader.requestNextChapter()
+        } else if (reader._edgePush <= -reader.chapterPull && reader.hasPrevChapter) {
+            reader._edgePush = 0
+            reader._chapterLock = true
+            reader.requestPrevChapter()
+        }
+    }
+
+    Timer {
+        id: edgeIdle
+        interval: 450
+        repeat: false
+        onTriggered: {
+            reader._edgePush = 0
+            reader._chapterLock = false
+        }
+    }
+
+    onScreensChanged: Qt.callLater(reader._syncView)
+
     onScreenIndexChanged: {
+        if (!reader._fromScroll)
+            Qt.callLater(reader._syncView)
         if (!reader._suppressPositionEmit && reader.screens.length > 0) {
             reader._pendingBlock = reader.currentBlockIndex
             reader._pendingPart = reader.currentBlockPart
@@ -671,90 +822,110 @@ Item {
         color: reader.pal ? reader.pal.white : "#fffcf7"
     }
 
-    Item {
-        id: pageFrame
-        objectName: "textPageFrame"
+    ListView {
+        id: textScroll
+        objectName: "textScroll"
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        anchors.topMargin: reader.verticalPad
-        anchors.bottomMargin: reader.verticalPad
         anchors.horizontalCenter: parent.horizontalCenter
         width: reader.columnWidth
         clip: true
+        model: reader.blocks
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        cacheBuffer: Math.max(200, Math.round(height))
+        reuseItems: false
+        onMovementEnded: reader._noteScroll()
 
-        Column {
-            id: pageColumn
-            objectName: "textPageColumn"
-            width: parent.width
-            spacing: 0
+        header: Item {
+            width: textScroll.width
+            height: reader.verticalPad
+        }
 
-            Repeater {
-                id: blockRepeater
-                model: reader.currentItems
+        footer: Item {
+            id: chapterEnd
+            objectName: "textChapterEnd"
+            width: textScroll.width
+            height: reader.verticalPad + (reader.hasNextChapter ? 72 : 8)
 
-                delegate: Item {
-                    id: blockWrap
-                    required property var modelData
-                    width: pageColumn.width
-                    height: (modelData.topMargin || 0)
-                            + (modelData.isHr ? 12 : blockText.implicitHeight)
-                            + (modelData.bottomMargin || 0)
+            ShelfButton {
+                id: nextChapterButton
+                objectName: "textNextChapter"
+                visible: reader.hasNextChapter && !!reader.pal
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 16
+                pal: reader.pal
+                text: "Next chapter \u203a"
+                onClicked: reader.requestNextChapter()
+            }
+        }
 
-                    // Horizontal rule
-                    Rectangle {
-                        visible: !!blockWrap.modelData.isHr
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        y: (blockWrap.modelData.topMargin || 0) + 5
-                        width: Math.round(parent.width * 0.36)
-                        height: 1
-                        color: reader.pal ? reader.pal.line : "#d5cec0"
-                    }
+        delegate: Item {
+            id: blockWrap
+            required property int index
+            required property var modelData
+            readonly property string kind: modelData ? String(modelData.kind || "p") : "p"
+            readonly property string body: modelData ? String(modelData.text || "") : ""
+            readonly property bool shown: kind === "hr" || body.length > 0
+            readonly property var st: reader.styleFor(kind)
+            readonly property int topGap: index === 0 ? 0 : (st.topMargin || 0)
+            width: textScroll.width
+            height: shown ? topGap + (st.isHr ? 12 : blockText.implicitHeight) + (st.bottomMargin || 0) : 0
+            visible: shown
 
-                    // Quote left bar
-                    Rectangle {
-                        visible: !!blockWrap.modelData.isQuote
-                        x: 6
-                        y: (blockWrap.modelData.topMargin || 0) + 2
-                        width: 3
-                        height: Math.max(0, blockText.implicitHeight - 4)
-                        radius: 1
-                        color: reader.pal ? reader.pal.line : "#d5cec0"
-                    }
+            // Horizontal rule
+            Rectangle {
+                visible: !!blockWrap.st.isHr
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: blockWrap.topGap + 5
+                width: Math.round(parent.width * 0.36)
+                height: 1
+                color: reader.pal ? reader.pal.line : "#d5cec0"
+            }
 
-                    // List bullet
-                    Text {
-                        visible: !!blockWrap.modelData.isList && !blockWrap.modelData.isContinuation
-                        x: 4
-                        y: blockWrap.modelData.topMargin || 0
-                        text: "•"
-                        textFormat: Text.PlainText
-                        color: reader.pal ? reader.pal.mute : "#5c675f"
-                        font.family: "Georgia"
-                        font.pixelSize: blockWrap.modelData.pixelSize || reader.fontSize
-                    }
+            // Quote left bar
+            Rectangle {
+                visible: !!blockWrap.st.isQuote
+                x: 6
+                y: blockWrap.topGap + 2
+                width: 3
+                height: Math.max(0, blockText.implicitHeight - 4)
+                radius: 1
+                color: reader.pal ? reader.pal.line : "#d5cec0"
+            }
 
-                    // Block body (strictly Text.StyledText with core-sanitized <b>/<i> only)
-                    Text {
-                        id: blockText
-                        objectName: "textBlock"
-                        visible: !blockWrap.modelData.isHr
-                        x: blockWrap.modelData.leftIndent || 0
-                        y: blockWrap.modelData.topMargin || 0
-                        width: Math.max(40, parent.width - x)
-                        wrapMode: Text.WordWrap
-                        textFormat: Text.StyledText
-                        color: blockWrap.modelData.isQuote
-                               ? (reader.pal ? reader.pal.mute : "#5c675f")
-                               : (reader.pal ? reader.pal.ink : "#1c2321")
-                        font.family: "Georgia"
-                        font.pixelSize: blockWrap.modelData.pixelSize || reader.fontSize
-                        font.bold: !!blockWrap.modelData.bold
-                        font.italic: !!blockWrap.modelData.italic
-                        lineHeight: blockWrap.modelData.lineHeight || 1.52
-                        lineHeightMode: Text.ProportionalHeight
-                        text: blockWrap.modelData.text || ""
-                    }
-                }
+            // List bullet
+            Text {
+                visible: !!blockWrap.st.isList
+                x: 4
+                y: blockWrap.topGap
+                text: "\u2022"
+                textFormat: Text.PlainText
+                color: reader.pal ? reader.pal.mute : "#5c675f"
+                font.family: "Georgia"
+                font.pixelSize: blockWrap.st.pixelSize || reader.fontSize
+            }
+
+            // Block body (strictly Text.StyledText with core-sanitized <b>/<i> only)
+            Text {
+                id: blockText
+                objectName: "textBlock"
+                visible: !blockWrap.st.isHr
+                x: blockWrap.st.leftIndent || 0
+                y: blockWrap.topGap
+                width: Math.max(40, parent.width - x)
+                wrapMode: Text.WordWrap
+                textFormat: Text.StyledText
+                color: blockWrap.st.isQuote
+                       ? (reader.pal ? reader.pal.mute : "#5c675f")
+                       : (reader.pal ? reader.pal.ink : "#1c2321")
+                font.family: "Georgia"
+                font.pixelSize: blockWrap.st.pixelSize || reader.fontSize
+                font.bold: !!blockWrap.st.bold
+                font.italic: !!blockWrap.st.italic
+                lineHeight: blockWrap.st.lineHeight || 1.52
+                lineHeightMode: Text.ProportionalHeight
+                text: blockWrap.st.isHr ? "" : blockWrap.body
             }
         }
     }

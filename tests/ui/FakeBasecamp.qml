@@ -33,9 +33,14 @@ Item {
     property var freeCatalogStatusResult: ({ have: false, rows: 0, fetchedAt: 0 })
     property var freeCatalogUpdateResult: ({ rows: 3, fetchedAt: 1734600000 })
     property var freeCatalogRows: []
+    property string freeCatalogSearchError: ""      // freeCatalogSearch fails with this error
     property var gutenbergFiles: ({})
     property var openAccessDois: ({})
     property var pdfUrlFiles: ({})
+    property var iaSearchRows: []                   // Internet Archive rows iaSearch answers (all words must match)
+    property string iaSearchError: ""               // iaSearch fails with this error
+    property var archiveFiles: ({})                 // id -> { title?, error?, epub?: { path|base64, filename?, sha256?, error? }, pdf?: {...} }
+    property string iaCoverBase64: ""               // iaCover answers this JPEG; fails when empty
     readonly property string defaultPdfChainCid: "zz3MgqSM57Y167qWgdmpmtomg2zAiBd3uhVXBfaiUNC3NKHyZLjC2"
     readonly property string defaultEpubChainCid: Catalog.cidFromLezChunkHash("cb0d439ee71c4a14f18249759ad5bf1f753b201a298ccb0b10b53536bf5818b6")
     property bool resultBeforeAnswer: false   // events overtake the answer to the call
@@ -74,11 +79,21 @@ Item {
     property bool hangUploadDone: false             // uploadUrl opens session, storageUploadDone never arrives
     property bool holdUploadDone: false             // hold storageUploadDone until flushUploadDone()
     property var heldUploadDoneSteps: []
+    property bool holdUploadUrl: false              // hold uploadUrl RPC reply until flushUploadUrl()
+    property var heldUploadUrlSteps: []
+    property int failNextUploadUrls: 0              // fail next N uploadUrl calls with timeout
+    property bool hangDownloadManifest: false       // downloadManifest returns ok but never emits done
+    property bool timeoutDownloadManifest: false    // downloadManifest RPC fails with timeout
     property bool hangCatalogInit: false            // catalog uploadInit never replies
     property bool hangRemoveDone: false             // remove() never emits storageRemoveDone
     property bool failRemoveDone: false             // remove() emits storageRemoveDone { success: false }
     property bool holdFileMeta: false               // hold fileMeta replies until flushFileMeta()
     property var heldFileMetaSteps: []
+    property bool holdCopyFile: false               // hold copyFile replies until flushCopyFile()
+    property var heldCopyFileSteps: []
+    property bool holdIaFiles: false                // hold iaFiles replies until flushIaFiles()
+    property var heldIaFilesSteps: []
+    property bool copyFileFails: false              // make core copyFile fail
     property var fileMetaMap: ({})                  // optional test map: path -> {title, author, source}
     property int fileMetaTimeouts: 0                // fail first N core fileMeta calls with timeout
     property int fileSizeTimeouts: 0                // fail first N core fileSize calls with timeout
@@ -197,9 +212,27 @@ Item {
         pending = pending.concat(take)
     }
 
+    function flushUploadUrl(count) {
+        if (count === undefined || count <= 0 || count >= heldUploadUrlSteps.length) {
+            var all = heldUploadUrlSteps
+            heldUploadUrlSteps = []
+            pending = pending.concat(all)
+            return
+        }
+        var take = heldUploadUrlSteps.slice(0, count)
+        heldUploadUrlSteps = heldUploadUrlSteps.slice(count)
+        pending = pending.concat(take)
+    }
+
     function flushRenderPage() {
         var queued = heldRenderSteps
         heldRenderSteps = []
+        pending = pending.concat(queued)
+    }
+
+    function flushCopyFile() {
+        var queued = heldCopyFileSteps
+        heldCopyFileSteps = []
         pending = pending.concat(queued)
     }
 
@@ -212,6 +245,18 @@ Item {
         }
         var take = heldFileMetaSteps.slice(0, count)
         heldFileMetaSteps = heldFileMetaSteps.slice(count)
+        pending = pending.concat(take)
+    }
+
+    function flushIaFiles(count) {
+        if (count === undefined || count <= 0 || count >= heldIaFilesSteps.length) {
+            var all = heldIaFilesSteps
+            heldIaFilesSteps = []
+            pending = pending.concat(all)
+            return
+        }
+        var take = heldIaFilesSteps.slice(0, count)
+        heldIaFilesSteps = heldIaFilesSteps.slice(count)
         pending = pending.concat(take)
     }
 
@@ -293,9 +338,24 @@ Item {
         if (module === "parallel_shelf_core"
                 && (method === "freeCatalogStatus" || method === "freeCatalogUpdate"
                     || method === "freeCatalogSearch" || method === "fetchGutenbergToDir"
-                    || method === "openAccessByDoi" || method === "fetchPdfUrlToDir")
+                    || method === "openAccessByDoi" || method === "fetchPdfUrlToDir"
+                    || method === "iaSearch" || method === "fetchArchiveToDir")
                 && fake.holdFreeBookCalls) {
             heldFreeBookSteps = heldFreeBookSteps.concat([function () {
+                var ans = shelfCore(method, args)
+                callback(JSON.stringify(ans))
+            }])
+            return
+        }
+        if (module === "parallel_shelf_core" && method === "iaFiles" && fake.holdIaFiles) {
+            heldIaFilesSteps = heldIaFilesSteps.concat([function () {
+                var ans = shelfCore(method, args)
+                callback(JSON.stringify(ans))
+            }])
+            return
+        }
+        if (module === "parallel_shelf_core" && method === "copyFile" && fake.holdCopyFile) {
+            heldCopyFileSteps = heldCopyFileSteps.concat([function () {
                 var ans = shelfCore(method, args)
                 callback(JSON.stringify(ans))
             }])
@@ -322,6 +382,16 @@ Item {
         }
         if (module === "storage_module" && method === "uploadInit" && fake.hangCatalogInit)
             return
+        if (module === "storage_module" && method === "uploadUrl" && fake.holdUploadUrl && storageInstalled) {
+            heldUploadUrlSteps = heldUploadUrlSteps.concat([function () {
+                var uEvents = []
+                var uAns = storage(method, args, uEvents)
+                var uSteps = [function () { callback(JSON.stringify(uAns)) }]
+                uSteps = resultBeforeAnswer ? uEvents.concat(uSteps) : uSteps.concat(uEvents)
+                pending = pending.concat(uSteps)
+            }])
+            return
+        }
         var events = []
         var answer
         if (module === "parallel_shelf")
@@ -532,7 +602,7 @@ Item {
         }
         if (method === "copyFile") {
             if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
-            if (fake.readPieceFails)
+            if (fake.readPieceFails || fake.copyFileFails)
                 return failed("Could not copy the file.")
             TestFileBytes.setLegacyViewWrite(fake.legacyViewWrite)
             if (!TestFileBytes.copyFile(args[0], args[1]))
@@ -740,6 +810,7 @@ Item {
         }
         if (method === "freeCatalogSearch") {
             if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
+            if (fake.freeCatalogSearchError) return failed(String(fake.freeCatalogSearchError))
             var q = String(args[0] || "").toLowerCase().replace(/^\s+|\s+$/g, "")
             var lim = Math.min(100, Math.max(1, parseInt(args[1], 10) || 30))
             var words = q ? q.split(/\s+/) : []
@@ -834,6 +905,164 @@ Item {
                 source: String(pdfEntry.source || "OpenAlex (open access)")
             })
         }
+        if (method === "iaSearch") {
+            if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
+            if (fake.iaSearchError) return failed(String(fake.iaSearchError))
+            var iq = String(args[0] || "").toLowerCase().replace(/^\s+|\s+$/g, "")
+            var ilim = Math.min(50, Math.max(1, parseInt(args[1], 10) || 30))
+            var iwords = iq ? iq.split(/\s+/) : []
+            var ipool = fake.iaSearchRows || []
+            var ihits = []
+            var ii, iw
+            for (ii = 0; ii < ipool.length && ihits.length < ilim; ii++) {
+                var irow = ipool[ii]
+                var ihay = (String(irow.title || "") + " " + String(irow.authors || "")).toLowerCase()
+                var imatched = iwords.length > 0
+                for (iw = 0; imatched && iw < iwords.length; iw++) {
+                    if (ihay.indexOf(iwords[iw]) < 0) imatched = false
+                }
+                if (imatched) ihits.push(irow)
+            }
+            return ok(ihits)
+        }
+        if (method === "iaFiles" || method === "fetchArchiveToDir") {
+            var archiveSizeOf = function (entry) {
+                if (!entry) return 0
+                if (typeof entry.size === "number" && entry.size > 0) return entry.size
+                if (typeof entry.base64 === "string") return Math.max(1, Math.floor(entry.base64.length * 3 / 4))
+                if (entry.path) return Math.max(1, TestFileBytes.fileSize(entry.path))
+                return 1
+            }
+            var pickArchiveEntry = function (aid, aentry) {
+                var maxBytes = Catalog.FREE_BOOK_BYTES_MAX
+                var epubPref = 60000000
+                var epub = null
+                var pdf = null
+                var smallestOver = 0
+                if (aentry.epub && !aentry.epub.private && !aentry.epub.lcp) {
+                    var esz = archiveSizeOf(aentry.epub)
+                    if (esz > maxBytes) {
+                        if (!smallestOver || esz < smallestOver) smallestOver = esz
+                    } else {
+                        epub = { format: "epub", name: String(aentry.epub.name || (aid + ".epub")), size: esz, entry: aentry.epub }
+                    }
+                }
+                if (aentry.pdf && !aentry.pdf.private) {
+                    var psz = archiveSizeOf(aentry.pdf)
+                    if (psz > maxBytes) {
+                        if (!smallestOver || psz < smallestOver) smallestOver = psz
+                    } else {
+                        pdf = { format: "pdf", name: String(aentry.pdf.name || (aid + ".pdf")), size: psz, entry: aentry.pdf }
+                    }
+                }
+                var picked = null
+                if (epub && pdf) {
+                    if (epub.size > epubPref && pdf.size > 0 && pdf.size < epub.size)
+                        picked = pdf
+                    else
+                        picked = epub
+                } else if (epub) {
+                    picked = epub
+                } else if (pdf) {
+                    picked = pdf
+                }
+                var tooBig = !picked && smallestOver > 0
+                var note = ""
+                if (tooBig)
+                    note = "This book is too big to get (" + Math.max(1, Math.round(smallestOver / 1000000)) + " MB)."
+                else if (!picked)
+                    note = "This book has no EPUB or PDF copy on the Internet Archive."
+                else if (!epub)
+                    note = "This book has no EPUB copy on the Internet Archive."
+                else if (!pdf)
+                    note = "This book has no PDF copy on the Internet Archive."
+                return { epub: epub, pdf: pdf, picked: picked, tooBig: tooBig, oversizedBytes: smallestOver, note: note }
+            }
+            if (method === "iaFiles") {
+                if (wrong(method, args, ["string"])) return failed("bad arguments")
+                var fid = String(args[0] || "")
+                if (!Catalog.isArchiveId(fid)) return failed("That is not a valid Internet Archive identifier.")
+                var fentry = fake.archiveFiles ? fake.archiveFiles[fid] : null
+                if (!fentry) return failed("No book with this identifier was found on the Internet Archive.")
+                if (fentry.iaFilesError) return failed(String(fentry.iaFilesError))
+                if (fentry.error) return failed(String(fentry.error))
+                var fpick = pickArchiveEntry(fid, fentry)
+                var finfo = {
+                    id: fid,
+                    title: String(fentry.title || fid),
+                    authors: String(fentry.authors || ""),
+                    year: Number(fentry.year || 0),
+                    note: fpick.note
+                }
+                if (fpick.epub) finfo.epub = { name: fpick.epub.name, size: fpick.epub.size, md5: "", sha1: "" }
+                if (fpick.pdf) finfo.pdf = { name: fpick.pdf.name, size: fpick.pdf.size, md5: "", sha1: "" }
+                if (fpick.picked) finfo.picked = { format: fpick.picked.format, name: fpick.picked.name, size: fpick.picked.size, md5: "", sha1: "" }
+                if (fpick.tooBig) {
+                    finfo.tooBig = true
+                    finfo.oversizedBytes = fpick.oversizedBytes
+                }
+                return ok(finfo)
+            }
+            if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
+            var aid = String(args[0] || "")
+            var afmt = String(args[1] || "").toLowerCase()
+            if (!Catalog.isArchiveId(aid)) return failed("That is not a valid Internet Archive identifier.")
+            var isAuto = (afmt === "" || afmt === "auto")
+            if (!isAuto && afmt !== "epub" && afmt !== "pdf") return failed("Choose EPUB or PDF.")
+            var aentry = fake.archiveFiles ? fake.archiveFiles[aid] : null
+            if (!aentry) return failed("No book with this identifier was found on the Internet Archive.")
+            if (aentry.error) return failed(String(aentry.error))
+            var apick = pickArchiveEntry(aid, aentry)
+            var chosenFmt = ""
+            var afile = null
+            if (isAuto) {
+                if (!apick.picked) return failed(apick.note || "This book has no EPUB or PDF copy on the Internet Archive.")
+                chosenFmt = apick.picked.format
+                afile = apick.picked.entry
+            } else {
+                chosenFmt = afmt
+                var chosenCand = afmt === "epub" ? apick.epub : apick.pdf
+                if (!chosenCand) {
+                    if (apick.tooBig) return failed(apick.note)
+                    return failed(afmt === "epub"
+                        ? "This book has no EPUB copy on the Internet Archive."
+                        : "This book has no PDF copy on the Internet Archive.")
+                }
+                afile = chosenCand.entry
+            }
+            if (afile.error) return failed(String(afile.error))
+            var aName = String(afile.filename || (String(aentry.title || aid) + " - " + aid + "." + chosenFmt))
+            var aStaged = TestFileBytes.stageDest(aName)
+            if (!aStaged || aStaged.charAt(0) !== "/") return failed("Could not prepare a staging file.")
+            if (typeof afile.base64 === "string") {
+                if (!(TestFileBytes.writeBase64Piece(aStaged, 0, afile.base64) > 0))
+                    return failed("Could not write the downloaded file.")
+            } else if (afile.path) {
+                if (!TestFileBytes.copyFile(afile.path, aStaged))
+                    return failed("Could not stage test Internet Archive file.")
+            } else {
+                return failed("No test file configured for " + aid + " " + chosenFmt)
+            }
+            var aSize = TestFileBytes.fileSize(aStaged)
+            var aSha = afile.sha256 ? String(afile.sha256).toLowerCase() : TestFileBytes.sha256File(aStaged)
+            return ok({
+                path: aStaged,
+                size: aSize,
+                bytes: aSize,
+                sha256: aSha,
+                filename: aName,
+                contentType: chosenFmt === "pdf" ? "application/pdf" : "application/epub+zip",
+                source: "Internet Archive",
+                id: aid,
+                format: chosenFmt
+            })
+        }
+        if (method === "iaCover") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            if (!Catalog.isArchiveId(String(args[0] || ""))) return failed("That is not a valid Internet Archive identifier.")
+            if (!fake.iaCoverBase64) return failed("The Internet Archive sent no cover picture.")
+            return ok({ dataUrl: "data:image/jpeg;base64," + fake.iaCoverBase64 })
+        }
         network.mistake("parallel_shelf_core has no method " + method)
         return failed("no such method")
     }
@@ -881,7 +1110,13 @@ Item {
             network.mistake(method + " before the node is running")
             return failed("node is not running")
         }
-        if (method === "uploadUrl") return uploadUrl(method, args, events)
+        if (method === "uploadUrl") {
+            if (fake.failNextUploadUrls > 0) {
+                fake.failNextUploadUrls--
+                return failed("timeout")
+            }
+            return uploadUrl(method, args, events)
+        }
         if (method === "manifests") {
             if (wrong(method, args, [])) return failed("bad arguments")
             return ok(JSON.stringify(listedManifests()))
@@ -915,6 +1150,8 @@ Item {
         if (method === "downloadManifest") {
             if (wrong(method, args, ["string", "boolean", "boolean"])) return failed("bad arguments")
             if (fake.contextAlreadyInitialized) return failed("Context already initialized")
+            if (fake.timeoutDownloadManifest) return failed("timeout")
+            if (fake.hangDownloadManifest) return ok()
             return downloadManifest(args[0], events)
         }
         if (method === "downloadChunks") {

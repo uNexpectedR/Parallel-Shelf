@@ -547,3 +547,47 @@ std::string ParallelShelfCoreImpl::fetchPdfUrlToDir(const std::string& url, cons
                      err.isEmpty() ? QStringLiteral("Could not download the PDF.") : err);
     return reply(true, QJsonValue(res), QString());
 }
+
+std::string ParallelShelfCoreImpl::iaSearch(const std::string& query, const std::string& limit)
+{
+    bool ok = false;
+    QString err;
+    const QJsonArray res = parallelShelfIaSearch(
+        QString::fromStdString(query),
+        QString::fromStdString(limit),
+        &ok,
+        &err);
+    if (!ok)
+        return reply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not search the Internet Archive.") : err);
+    return reply(true, QJsonValue(res), QString());
+}
+
+std::string ParallelShelfCoreImpl::iaFiles(const std::string& identifier)
+{
+    QString err;
+    const QJsonObject res = parallelShelfIaFiles(QString::fromStdString(identifier), &err);
+    if (res.isEmpty())
+        return reply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not read this book's details from the Internet Archive.") : err);
+    return reply(true, QJsonValue(res), QString());
+}
+
+std::string ParallelShelfCoreImpl::fetchArchiveToDir(const std::string& identifier, const std::string& format)
+{
+    QString err;
+    const QJsonObject res = parallelShelfFetchArchiveToDir(
+        QString::fromStdString(identifier),
+        QString::fromStdString(format),
+        &err);
+    if (res.isEmpty())
+        return reply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not download this book from the Internet Archive.") : err);
+    return reply(true, QJsonValue(res), QString());
+}
+
+std::string ParallelShelfCoreImpl::iaCover(const std::string& identifier)
+{
+    QString err;
+    const QJsonObject res = parallelShelfIaCover(QString::fromStdString(identifier), &err);
+    if (res.isEmpty())
+        return reply(false, QJsonValue(), err.isEmpty() ? QStringLiteral("Could not get a cover from the Internet Archive.") : err);
+    return reply(true, QJsonValue(res), QString());
+}

@@ -214,18 +214,7 @@ Item {
             keyClick(Qt.Key_Space, Qt.ShiftModifier)
             compare(reader.textReader.screenIndex, 0, "Shift+Space turns to previous screen")
 
-            // Page turning with one-page-per-flick wheel logic
-            var wheelArea = findChild(reader, "textReaderWheelArea")
-            verify(wheelArea !== null && wheelArea.visible)
-            reader.resetWheelState()
-            mouseWheel(wheelArea, wheelArea.width / 2, wheelArea.height / 2, 0, -120)
-            compare(reader.textReader.screenIndex, 1, "wheel down turns one screen")
-            // Second immediate flick inside cooldown must not skip another screen
-            mouseWheel(wheelArea, wheelArea.width / 2, wheelArea.height / 2, 0, -120)
-            compare(reader.textReader.screenIndex, 1, "wheel cooldown blocks double-turn")
-            tryCompare(reader, "wheelLocked", false)
-            mouseWheel(wheelArea, wheelArea.width / 2, wheelArea.height / 2, 0, 120)
-            compare(reader.textReader.screenIndex, 0, "wheel up turns back one screen")
+            // Wheel and arrow scrolling: test_epub_text_scrolls_with_wheel_keys_and_chapters.
 
             // Move to screen 1 so currentBlockIndex > 0, then test A+ / A- keeps first visible block on screen
             keyClick(Qt.Key_Right)
@@ -290,6 +279,142 @@ Item {
             verify(savedPath.indexOf("/Downloads/Parallel Shelf/") >= 0)
             verify(savedPath.indexOf(".epub") === savedPath.length - 5)
             compare(Bytes.readFile(savedPath).length, raw.length)
+        }
+
+        function test_epub_text_scrolls_with_wheel_keys_and_chapters() {
+            var epub = dir + "/pride-and-prejudice-pg1342-noimages.epub"
+            var ana = install({ sandboxImagesEnabled: true })
+            running(ana)
+            share(ana, "Pride and Prejudice", "Jane Austen", epub)
+            var work = ana.shelf.shown[0]
+            ana.shelf.open(work)
+            var reader = ana.shelf.readerPanel
+            tryVerify(function () {
+                return reader.visible && reader.showingEpub && reader.inTextReader
+                        && reader.textChapters.length > 60 && reader.textReader.screenCount > 0
+            }, 20000, "the EPUB opens in the text reader")
+            var targetCh = 0
+            var i
+            for (i = 0; i < reader.textChapters.length; i++) {
+                if (reader.textChapters[i].blocks >= 15) {
+                    targetCh = i
+                    break
+                }
+            }
+            if (reader.textChapter !== targetCh) {
+                reader.chapterRequested(targetCh, false)
+                tryVerify(function () {
+                    return reader.textChapter === targetCh && reader.textReader.screenCount >= 2
+                }, 10000, "loaded a chapter of several pages")
+            } else {
+                tryVerify(function () { return reader.textReader.screenCount >= 2 }, 5000)
+            }
+            waitForRendering(reader)
+            reader.focusReader()
+            wait(300)
+            compare(reader.textReader.screenIndex, 0)
+            // Pages are numbered across the whole book (0.3.14): wait for the count.
+            tryVerify(function () { return reader.bookPageTotal > 0 }, 30000, "the book's pages are counted")
+            var before = reader.pagesBeforeChapter(reader.textChapter)
+            var indicator = findChild(reader, "pageIndicator")
+            verify(indicator !== null)
+            compare(indicator.text, "Page " + (before + 1) + " of " + reader.bookPageTotal)
+
+            // The text scrolls with the wheel: a notch moves three lines, the page
+            // number follows the text at the top, and wheeling back returns.
+            var wheelArea = findChild(reader, "textReaderWheelArea")
+            verify(wheelArea !== null && wheelArea.visible)
+            var tr = reader.textReader
+            var scroll = findChild(tr, "textScroll")
+            verify(scroll !== null, "the text is one scrolling column")
+            wait(50)
+            var top0 = scroll.contentY
+            mouseWheel(wheelArea, wheelArea.width / 2, wheelArea.height / 2, 0, -120)
+            verify(Math.abs(scroll.contentY - top0 - tr.wheelStep) < 1, "one wheel notch scrolls three lines")
+            compare(tr.screenIndex, 0, "a few lines down is still page 1")
+            var notches = 1
+            while (tr.screenIndex === 0 && notches < 60) {
+                mouseWheel(wheelArea, wheelArea.width / 2, wheelArea.height / 2, 0, -120)
+                notches++
+            }
+            compare(tr.screenIndex, 1, "scrolling on reaches page 2")
+            verify(notches >= 3, "page 2 comes after several notches, not in one jump")
+            compare(indicator.text, "Page " + (before + 2) + " of " + reader.bookPageTotal,
+                    "the whole-book page label follows the scrolled text")
+            compare(findChild(reader, "pageJump").text, String(before + 2), "and so does the Go to box")
+            for (i = 0; i < notches; i++)
+                mouseWheel(wheelArea, wheelArea.width / 2, wheelArea.height / 2, 0, 120)
+            compare(tr.screenIndex, 0, "wheeling back returns to page 1")
+            verify(Math.abs(scroll.contentY - top0) < 1, "back at the top")
+            // Down and Up scroll two lines.
+            reader.focusReader()
+            wait(300)
+            keyClick(Qt.Key_Down)
+            verify(scroll.contentY > top0 + 10, "Down scrolls the text")
+            keyClick(Qt.Key_Up)
+            verify(Math.abs(scroll.contentY - top0) < 1, "Up scrolls back")
+            // Next page puts the start of page 2 at the top; scrolling one line on keeps page 2.
+            keyClick(Qt.Key_Right)
+            compare(tr.screenIndex, 1)
+            wait(50)
+            var page2Top = scroll.contentY
+            verify(page2Top > top0 + 100, "page 2 is further down the column")
+            keyClick(Qt.Key_Down)
+            compare(tr.screenIndex, 1, "a line below the start of page 2 is still page 2")
+            keyClick(Qt.Key_Left)
+            compare(tr.screenIndex, 0)
+
+            // At the end of a chapter, wheeling on opens the next one.
+            var startCh = reader.textChapter
+            if (startCh + 1 < reader.textChapters.length) {
+                reader.focusReader()
+                wait(300)
+                keyClick(Qt.Key_End)
+                wait(50)
+                var pushes = 0
+                while (reader.textChapter === startCh && pushes < 300) {
+                    mouseWheel(wheelArea, wheelArea.width / 2, wheelArea.height / 2, 0, -120)
+                    pushes++
+                }
+                tryVerify(function () {
+                    return reader.textChapter === startCh + 1 && reader.textReader.screenCount > 0
+                }, 10000, "wheeling past the end opens the next chapter")
+                wait(600)
+                for (i = 0; i < 4; i++)
+                    mouseWheel(wheelArea, wheelArea.width / 2, wheelArea.height / 2, 0, -120)
+                compare(reader.textChapter, startCh + 1, "scrolling inside the new chapter stays in it")
+
+                // Go to a whole-book page in another chapter: the last page of the
+                // chapter scrolled out of. It opens there, scrolled to that page.
+                tryVerify(function () { return reader.bookPageTotal > 0 && !reader.chapterLoading }, 30000)
+                var target = reader.pagesBeforeChapter(startCh + 1)
+                var counts = reader.chapterPageCounts
+                var expectCh = -1
+                var expectScreen = -1
+                var sum = 0
+                var ch
+                for (ch = 0; ch < counts.length; ch++) {
+                    var cnt = (ch === reader.textChapter) ? tr.screenCount : counts[ch]
+                    if (target <= sum + cnt) {
+                        expectCh = ch
+                        expectScreen = target - sum - 1
+                        break
+                    }
+                    sum += cnt
+                }
+                compare(expectCh, startCh, "that page is in the chapter before")
+                reader.skipToPage(String(target))
+                tryVerify(function () {
+                    return reader.textChapter === expectCh && !reader.chapterLoading
+                            && tr.screenIndex === expectScreen
+                }, 10000, "Go to opens that chapter on that page")
+                compare(reader.textPageNumber(), target, "the page number is the one asked for")
+                if (expectScreen > 0)
+                    tryVerify(function () { return scroll.contentY > scroll.originY + 100 }, 5000,
+                              "the column is scrolled down to that page")
+            }
+
+            ana.shelf.closeReader()
         }
 
         function test_pdf_text_button_toggles_and_back() {

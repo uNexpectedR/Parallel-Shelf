@@ -15,6 +15,33 @@ Item {
     Component { id: networkMaker; FakeNetwork {} }
     Component { id: installMaker; Install {} }
     Component { id: memoryMaker; Settings { category: "parallel_shelf_v1" } }
+    Component {
+        id: lateInstallMaker
+        Item {
+            id: late
+            property var network
+            property alias basecamp: lateLogos
+            property alias library: lateLib
+            FakeBasecamp {
+                id: lateLogos
+                network: late.network
+                app: lateLib
+            }
+            FileBytes {
+                id: lateDisk
+                ignoreStandardPaths: true
+                caller: function (module, method, args, done, timeoutMs) {
+                    lateLib.call(module, method, args, done, timeoutMs)
+                }
+            }
+            Library {
+                id: lateLib
+                host: null
+                files: lateDisk
+                ignoreStandardPaths: true
+            }
+        }
+    }
 
     TestCase {
         id: check
@@ -52,6 +79,7 @@ Item {
         }
 
         function cleanup() {
+            Qt.application.organization = "parallel-shelf-tests"
             compare(network.mistakes, [], "calls the real modules would refuse")
         }
 
@@ -268,6 +296,67 @@ Item {
             compare(ben.shelf.shownMine[0].kept, true)
             compare(ben.shelf.library.claimOwnedFromShelf(), 0)
             compare(Catalog.identityOwns(ben.shelf.library.publisher, cid), false)
+        }
+
+        function test_0313_identity_upgrade_with_late_data_folder() {
+            // Simulate a real Basecamp install (not the test org that skips disk
+            // identity), starting with a 0.3.13 publisher.json on disk and neither
+            // the bridge nor the data folder known at Component.onCompleted.
+            Qt.application.organization = "parallel-shelf-upgrade"
+
+            var bookCid = "z4EBG9j0313upgradetestbookcid1234567890"
+            var oldIdent = Catalog.identityFromSeed("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+            oldIdent = Catalog.ownPublished(oldIdent, bookCid, 1)
+            var oldDoc = Catalog.identityDocument(oldIdent)
+            verify(oldDoc.indexOf('"secure"') < 0, "0.3.13 identity file has no secure field")
+            verify(oldIdent.pub.length === 44 && oldIdent.seed.length === 44)
+
+            // Write the 0.3.13 publisher.json into the core's real data folder.
+            var probe = createTemporaryObject(lateInstallMaker, bench, { network: network })
+            var holdReply = probe.basecamp.shelfCore("holdFile", ["data-root"])
+            verify(holdReply && holdReply.success && holdReply.value, "core gave its data folder")
+            var dataDir = Catalog.folderOf(holdReply.value)
+            var pubPath = dataDir + "/publisher.json"
+            var writeReply = probe.basecamp.shelfCore("writePiece", [pubPath, 0, oldDoc])
+            verify(writeReply && writeReply.success, "wrote 0.3.13 publisher.json to " + pubPath)
+            compare(Bytes.readFile(pubPath), oldDoc, "0.3.13 publisher.json is on disk")
+            probe.destroy()
+            wait(50)
+
+            // Real Basecamp start order: host/bridge is not attached yet and
+            // StandardPaths gives no data folder until the core answers.
+            var late = createTemporaryObject(lateInstallMaker, bench, { network: network })
+            var lib = late.library
+            wait(150)
+            compare(lib.destRoot(), "", "data folder is still unknown before core answers")
+            compare(lib.publisherLoadDone, false, "identity load waits for the bridge and data folder")
+            compare(lib.ensurePublisherSync(), null, "asking for a key early makes none")
+            compare(lib.identityWantsSeed, false, "no seed request is queued before disk is read")
+            compare(lib.publisher, null, "no key is made while bridge and data folder are unknown")
+
+            // Bridge connects, as findBridge() does after startup on real Basecamp.
+            lib.host = late.basecamp
+            tryVerify(function () {
+                return lib.publisher && lib.publisher.secure === true
+            }, 8000, "upgraded to a secure signing key")
+
+            verify(lib.publisher.pub !== oldIdent.pub, "a new key was made")
+            compare(lib.publisher.retired.length, 1, "old key is kept in retired")
+            compare(lib.publisher.retired[0].pub, oldIdent.pub, "retired[0] is the old 0.3.13 pub")
+            compare(Catalog.retiredOwns(lib.publisher, bookCid), true, "retired key still owns the 0.3.13 book")
+
+            // The file on disk must be rewritten with both keys.
+            tryVerify(function () {
+                var raw = Bytes.readFile(pubPath)
+                var savedId = Catalog.readIdentity(raw)
+                return !!savedId && savedId.secure === true && savedId.pub === lib.publisher.pub
+            }, 8000, "publisher.json on disk is rewritten with the new key")
+            var diskIdent = Catalog.readIdentity(Bytes.readFile(pubPath))
+            compare(diskIdent.secure, true)
+            compare(diskIdent.pub, lib.publisher.pub)
+            compare(diskIdent.retired.length, 1, "disk file keeps the retired key")
+            compare(diskIdent.retired[0].pub, oldIdent.pub)
+            compare(Catalog.retiredOwns(diskIdent, bookCid), true)
         }
     }
 }

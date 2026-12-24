@@ -484,7 +484,7 @@ test("Open retrieves with downloadToUrl, Share uses uploadUrl like muster", () =
   assert.match(reader, /zoomBar/)
   assert.match(reader, /zoomSlider/)
   assert.match(reader, /objectName: "pdfPan"/)
-  assert.match(reader, /interactive: panel.showingPdf && panel.zoom > 1.02/)
+  assert.match(reader, /interactive: panel.showingPdf && !panel.scrollPdf && panel.zoom > 1.02/)
   assert.match(pdfPages, /loadRetry/)
   assert.match(pdfPages, /interval: 200/)
   assert.match(pdfPages, /dest skip core/)
@@ -734,6 +734,7 @@ test("release QML is 0.3.6 cover/load plus signed retract, Keep-seeder, AMS Stor
   assert.doesNotMatch(bookcase, /function destCoverLikely/)
   assert.match(bookcase, /library\.destLooksReady\(work\)/)
   assert.match(bookcase, /library\.destLooksReady\(card\.modelData\)/)
+  assert.match(bookcase, /bay\.canDrawCover\(card\.modelData\)/)
   assert.match(bookcase, /interval: Math.min\(300000, 20000 \* Math.pow\(2, Math.min\(4, waits\)\)\)/)
   assert.match(bookcase, /function useCatalogCover/)
   assert.doesNotMatch(bookcase, /function beginDestCover/)
@@ -879,4 +880,122 @@ test("no kept table uses delete: Qt 6.8 and 6.9 crash on it", () => {
     .map((n) => new URL(n, dir)).concat(new URL("ui/FakeBasecamp.qml", import.meta.url))
   for (const f of files)
     assert.doesNotMatch(readFileSync(f, "utf8"), /^[^/\n]*\bdelete [\w.]+\[/m, String(f))
+})
+
+test("free books wires the Internet Archive core methods, string args, host policy and unified FreeBooks view", () => {
+  const coreH = readFileSync(new URL("../core/src/parallel_shelf_core_impl.h", import.meta.url), "utf8")
+  const coreCpp = readFileSync(new URL("../core/src/parallel_shelf_core_impl.cpp", import.meta.url), "utf8")
+  const freeH = readFileSync(new URL("../core/src/free_books.h", import.meta.url), "utf8")
+  const freeQml = readFileSync(new URL("../src/qml/FreeBooks.qml", import.meta.url), "utf8")
+  const lib = readFileSync(new URL("../src/qml/Library.qml", import.meta.url), "utf8")
+
+  // Core methods take strings only (Basecamp refuses numbers from QML).
+  assert.match(coreH, /iaSearch\(const std::string& query, const std::string& limit\)/)
+  assert.match(coreH, /iaFiles\(const std::string& identifier\)/)
+  assert.match(coreH, /fetchArchiveToDir\(const std::string& identifier, const std::string& format\)/)
+  assert.match(coreH, /iaCover\(const std::string& identifier\)/)
+  for (const m of ["iaSearch", "iaFiles", "fetchArchiveToDir", "iaCover"])
+    assert.match(coreCpp, new RegExp("ParallelShelfCoreImpl::" + m + "\\("))
+
+  // archive.org and its storage hosts only, every hop, with the fixed User-Agent.
+  assert.match(freeH, /ArchiveOnly/)
+  assert.match(freeH, /host != QLatin1String\("archive\.org"\) && !host\.endsWith\(QLatin1String\("\.archive\.org"\)\)/)
+  assert.match(freeH, /https:\/\/archive\.org\/advancedsearch\.php/)
+  assert.match(freeH, /https:\/\/archive\.org\/metadata\//)
+  assert.match(freeH, /https:\/\/archive\.org\/download\//)
+  assert.match(freeH, /https:\/\/archive\.org\/services\/img\//)
+  assert.match(freeH, /QCryptographicHash::Sha1/)
+  assert.match(freeH, /access-restricted-item/)
+  assert.match(freeH, /is_dark/)
+  const archiveGets = freeH.slice(freeH.indexOf("// ── Internet Archive entry points"))
+  assert.equal((archiveGets.match(/parallelShelfFreeBooksHttpGet\(/g) || []).length, 4)
+  assert.equal((archiveGets.match(/ParallelShelfFreeBooksHostPolicy::ArchiveOnly/g) || []).length, 4)
+
+  // The view: one unified search (no tab buttons, no global EPUB/PDF toggle), per-row IA size preview, no network of its own, sandbox imports only.
+  const upload = readFileSync(new URL("../src/qml/UploadPanel.qml", import.meta.url), "utf8")
+  assert.doesNotMatch(freeQml, /objectName: "shelf\.free\.tab/)
+  assert.doesNotMatch(freeQml, /objectName: "shelf\.free\.ia\.formatEpub"/)
+  assert.doesNotMatch(freeQml, /objectName: "shelf\.free\.ia\.formatPdf"/)
+  assert.match(freeQml, /library\.iaSearch\(/)
+  assert.match(freeQml, /library\.iaFiles\(/)
+  assert.match(freeQml, /objectName: "shelf\.free\.largeWarning"/)
+  assert.match(upload, /objectName: "shelf\.add\.batchYearNote\."/)
+  assert.match(upload, /objectName: "shelf\.add\.batchOcrNote\."/)
+  assert.doesNotMatch(freeQml, /XMLHttpRequest/)
+  assert.doesNotMatch(freeQml, /https?:\/\//)
+  assert.deepEqual(freeQml.match(/^import .*$/gm), ["import QtQuick 2.15", 'import "catalog.js" as Catalog'])
+  assert.match(lib, /call\("parallel_shelf_core", "iaSearch", \[String\(query \|\| ""\), lim\]/)
+  assert.match(lib, /call\("parallel_shelf_core", "iaFiles", \[key\]/)
+  assert.match(lib, /call\("parallel_shelf_core", "fetchArchiveToDir", \[iaId, iaFormat\]/)
+  assert.match(lib, /call\("parallel_shelf_core", "iaCover", \[key\]/)
+  assert.match(lib, /Catalog\.readFreeBookFile\(r, Catalog\.FREE_IA_SOURCE\)/)
+  // A shared Internet Archive book takes the archive.org cover first.
+  assert.match(lib, /archiveId: archiveIdByPath\[path\] \|\| ""/)
+  assert.match(lib, /if \(archiveId\) \{\s*iaCover\(archiveId,/)
+})
+
+test("a share holds cover book downloads, and the cover wait starts with the first books", () => {
+  const library = readFileSync(new URL("../src/qml/Library.qml", import.meta.url), "utf8")
+  const bookcase = readFileSync(new URL("../src/qml/Bookcase.qml", import.meta.url), "utf8")
+  const pump = library.slice(library.indexOf("function pumpEpubPrefetch"), library.indexOf("var job = epubPrefetchQueue[0]"))
+  assert.match(pump, /storageState !== "running" \|\| shareActive/)
+  assert.match(bookcase, /!graceTimer\.running && \(bay\.works \|\| \[\]\)\.length > 0\)/)
+  assert.doesNotMatch(bookcase, /Component\.onCompleted: \{\s*bay\.syncWorkModel\(\)\s*graceTimer\.start\(\)/)
+})
+
+test("a PDF scrolls like a document when Basecamp has SandboxImages", () => {
+  const reader = readFileSync(new URL("../src/qml/ReaderPanel.qml", import.meta.url), "utf8")
+  const scroll = readFileSync(new URL("../src/qml/PdfScroll.qml", import.meta.url), "utf8")
+  const main = readFileSync(new URL("../src/qml/Main.qml", import.meta.url), "utf8")
+  const files = readFileSync(new URL("../src/qml/FileBytes.qml", import.meta.url), "utf8")
+  // Only QtQuick: the Basecamp sandbox allows no other import here.
+  assert.deepEqual(scroll.match(/^import .*$/gm), ["import QtQuick 2.15"])
+  assert.match(reader, /readonly property bool scrollPdf: panel\.showingPdf && !panel\.textMode/)
+  assert.match(reader, /source: Qt\.resolvedUrl\("PdfScroll\.qml"\)/)
+  assert.match(reader, /active: panel\.showingPdf && !panel\.scrollPdf/)
+  // The wheel turns pages only in the one-page view; the scroll view scrolls.
+  assert.match(reader, /visible: panel\.showingPdf && !panel\.scrollPdf && panel\.pages\.length > 0/)
+  // Pages are decoded off the main thread, nearest first, one at a time, and let go far behind.
+  assert.match(scroll, /asynchronous: true/)
+  assert.match(scroll, /property int maxInFlight: 1/)
+  assert.match(scroll, /property int keepPages: 8/)
+  // Pages are let go before the view is unloaded (and again on destruction).
+  assert.match(scroll, /function shutDown\(\) \{[\s\S]*?list\.releaseAll\(\)/)
+  assert.match(reader, /pdfScrollLoader\.item\.shutDown\(\)[\s\S]*?pdfScrollLoader\.active = panel\.scrollPdf/)
+  // Main draws through the same cached SandboxImages path, and never paints the one-page view while scrolling.
+  assert.match(main, /function requestReaderPage\(index, width, done\)/)
+  // One page is drawn at a time, in both views (pageDrawing).
+  assert.match(main, /root\.pageDrawing = true\s*root\.requestSandboxPage\(work\.cid, index, width, function \(res\) \{\s*root\.pageDrawing = false/)
+  assert.match(main, /if \(root\.readerScrolls\(\)\) \{\s*paintWatch\.stop\(\)/)
+  // Your own book, or a kept one opened from memory, is copied into a hold before any
+  // page is drawn; a hold that lands after the book was removed is forgotten (0.3.15).
+  assert.match(main, /library\.isMine\(work\) \|\| \(fromMemory && library\.isKept\(work\)\)/)
+  assert.match(main, /!library\.isMine\(work\) && !library\.isKept\(work\)\) \{[\s\S]*?disk\.forgetHold\(work\.cid/)
+})
+
+test("spine view ships BookSpine.qml with sandbox-safe imports, persists shelfView in existing Settings, and skips cover warming in Spines", () => {
+  const spine = readFileSync(new URL("../src/qml/BookSpine.qml", import.meta.url), "utf8")
+  const bookcase = readFileSync(new URL("../src/qml/Bookcase.qml", import.meta.url), "utf8")
+  const main = readFileSync(new URL("../src/qml/Main.qml", import.meta.url), "utf8")
+  const lib = readFileSync(new URL("../src/qml/Library.qml", import.meta.url), "utf8")
+
+  assert.deepEqual(spine.match(/^import .*$/gm), [
+    "import QtQuick 2.15",
+    'import "catalog.js" as Catalog',
+    'import "palette.js" as Palette',
+  ])
+  assert.doesNotMatch(spine, /XMLHttpRequest|Qt\.labs\.platform|Qt\.labs\.settings|QtMultimedia/)
+  assert.match(spine, /Accessible\.name:\s*Catalog\.spineAccessibleName\(work\)/)
+  assert.match(bookcase, /property string viewMode: "covers"/)
+  assert.match(bookcase, /BookSpine\s*\{/)
+  assert.match(bookcase, /objectName: "spineHoverTooltip"/)
+  assert.match(main, /objectName: "shelf\.viewSwitch"/)
+  assert.match(main, /objectName: "shelf\.view\.covers"/)
+  assert.match(main, /objectName: "shelf\.view\.spines"/)
+  assert.match(main, /viewMode: root\.shelfView/)
+  // Persist shelfView on the single existing Settings in Library.qml (never a second Settings in Main/Bookcase).
+  assert.match(lib, /property string shelfView: "covers"/)
+  assert.doesNotMatch(main, /\bSettings\s*\{/)
+  assert.doesNotMatch(bookcase, /\bSettings\s*\{/)
+  assert.doesNotMatch(spine, /\bSettings\s*\{/)
 })

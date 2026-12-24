@@ -3357,7 +3357,7 @@ Item {
         if (ann.retracts && ann.retracts.length)
             applyRetracts(ann.retracts)
         if (ann.works && ann.works.length) {
-            if (ann.cid) {
+            if (ann.cid && !ann.more) {
                 rememberFetchedCatalog(ann.cid)
                 clearRetryCatalog(ann.cid)
                 dropQueuedCatalog(ann.cid)
@@ -3367,7 +3367,7 @@ Item {
             applyCatalogList(ann.works, ann.cid, timestamp)
             if (storageState === "running" && !job && !queue.length)
                 shelfSettled()
-            return
+            if (!ann.more) return
         }
         if (ann.cid)
             wantCatalog(ann.cid, timestamp)

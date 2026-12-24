@@ -220,6 +220,17 @@ Item {
 
         // A batch of free books shared while a folder book is on its way waits for
         // it, and each answer goes to the right one. Cancelling leaves the folder's.
+        // A message carries 50 books. The rest is in the list it names.
+        function test_all_books_of_a_big_sharer_arrive() {
+            var ben = install(), lib = ben.shelf.library, works = []
+            for (var i = 0; i < 120; i++)
+                works.push({ id: "many-" + i, title: "Many " + i, author: "Ana", kind: "book", filename: i + ".txt",
+                             cid: "zDvManyBooks" + i, size: 5, addedAt: 1000 + i })
+            network.send(null, Catalog.TOPIC, Catalog.catalogPointer(network.put(Catalog.catalogDocument(works)), works))
+            tryVerify(function () { return lib.works.length >= 50 }, 5000)
+            tryVerify(function () { return lib.works.length === 120 }, 6000, "all of them, not " + lib.works.length)
+        }
+
         function test_a_batch_waits_for_the_folder_book() {
             put("Folder One.txt")
             put("Folder Two.txt")

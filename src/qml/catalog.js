@@ -2393,6 +2393,7 @@ function catalogPointer(cid, works, priority, signOpts) {
             byCid[cleanText(deduped[i].cid, 200)] = deduped[i]
     }
     var pointer = { kind: "shelf", cid: cid, works: picked }
+    if (picked.length < deduped.length) pointer.more = true
     var coverTurn = priority ? Math.max(0, Math.floor(Number(priority.coverTurn) || 0)) : 0
     if (signOpts && signOpts.identity) {
         var signed = signedPointerText(pointer, signOpts.identity, signOpts.ownedCids, signOpts.retracts,
@@ -2495,6 +2496,8 @@ function readAnnouncement(body) {
     return {
         cid: cid,
         works: listed,
+        // The list has books that are not in the message (older versions don't say so).
+        more: obj.more === true || listed.length >= DELIVERY_WORKS_MAX,
         retracts: retracts,
         pub: cleanText(obj.pub, 88),
         sig: cleanText(obj.sig, 128),

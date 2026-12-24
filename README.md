@@ -62,10 +62,10 @@ The book goes on Your Shelf, and other people see it on Parallel Shelf. Only add
 
 #### Drop folder
 
-For a computer that is always on, for example one you reach over SSH. Books you put in one folder are added and shared by themselves while Parallel Shelf is open.
+Add books from the command line: put them in one folder, and they are added and shared by themselves while Parallel Shelf is open. It is made for a computer that is always on, for example one you reach over SSH.
 
-1. Make the folder `Parallel Shelf Drop` in your home folder.
-2. In Parallel Shelf, open the **Dashboard** and click **Turn on** under **Drop folder**. You see every book in the folder with the title and author its file gives. Correct them where needed, untick what you don't want to share, and click **Share**. A file without a title is named after the file.
+1. Make the folder `Parallel Shelf Drop` in your home folder. Over SSH: `ssh mini 'mkdir -p "Parallel Shelf Drop"'`. In these examples `mini` stands for the name or address of that computer.
+2. In Parallel Shelf on that computer, open the **Dashboard** and click **Turn on** under **Drop folder**. You do this once, at its screen or over screen sharing. You see every book in the folder with the title and author its file gives. Correct them where needed, untick what you don't want to share, and click **Share**. A file without a title is named after the file.
 3. Copy more books into the folder, for example with `scp book.epub "mini:Parallel Shelf Drop/"`.
 
 A later book is added by itself about a minute after its file stops changing. Tick **Ask me before sharing books I put in later** to see those in the list first too. Everyone can get what is shared. The Dashboard shows how many were added and which were skipped.

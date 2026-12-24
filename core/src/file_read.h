@@ -20,6 +20,8 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <system_error>
 
 inline constexpr qint64 kParallelShelfMaxBufferBytes = qint64(2) * 1024 * 1024 * 1024;
 
@@ -1429,6 +1431,26 @@ inline QString parallelShelfStageShare(const QString &raw)
     if (!dest.isEmpty() && QFile::rename(copy, dest))
         return dest;
     parallelShelfDiscardStaged(copy);
+    return QString();
+}
+
+// The file again under `name`, the name Storage has for it: put in once more, it keeps its address.
+// A link, not a second copy, in a folder of its own. "" when the name is not a plain file name.
+inline QString parallelShelfStageAs(const QString &raw, const QString &name)
+{
+    if (name.isEmpty() || name.contains(QLatin1Char('/')) || name.contains(QChar(0))
+            || name == QLatin1String(".") || name == QLatin1String("..") || name.toUtf8().size() > 255
+            || !parallelShelfAllowDiskRead(raw))
+        return QString();
+    const QString src = parallelShelfResolvePath(raw);
+    const QString dest = parallelShelfNewStagePath(name);
+    if (src.isEmpty() || dest.isEmpty())
+        return QString();
+    std::error_code ec;
+    std::filesystem::create_hard_link(QFile::encodeName(src).toStdString(), QFile::encodeName(dest).toStdString(), ec);
+    if (!ec || parallelShelfCopyBytes(src, dest, QIODevice::Truncate))
+        return dest;
+    parallelShelfDiscardStaged(dest);
     return QString();
 }
 

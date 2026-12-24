@@ -33,7 +33,7 @@ Item {
 
         function forget() {
             ["catalog", "shelf", "locals", "holds", "epoch", "downloaded", "readingPositions", "overrides", "withdrawn",
-             "hiddenCards", "kept", "privates", "dests", "drawnCovers", "dropFolderSeen", "dropFolderPlan"].forEach(function (k) { memory.setValue(k, "") })
+             "hiddenCards", "kept", "privates", "dests", "drawnCovers", "dropFolderSeen", "dropFolderPlan", "stored"].forEach(function (k) { memory.setValue(k, "") })
             memory.setValue("dropFolderOn", false)
             memory.setValue("dropFolderAsk", false)
             memory.sync()
@@ -99,6 +99,21 @@ Item {
             compare(drop.added, 2)
             compare(drop.problems, [])
             compare(ana.shelf.notice, "")
+        }
+
+        // A computer nobody sits at: Storage deletes its books after 30 days, and they come back by themselves.
+        function test_its_books_are_put_in_again() {
+            var ana = install(), lib = ana.shelf.library
+            put("First Book.txt")
+            put("Second Book.md")
+            lib.dropFolder.setOn(true)
+            tryVerify(function () { return lib.dropFolder.added === 2 && !lib.catalogBusy }, 10000)
+            var cids = lib.ownWorks().map(function (w) { return w.cid })
+            network.files = {}
+            lib.renewStepMs = 20
+            lib.renewIn(1)
+            tryVerify(function () { return cids.every(function (c) { return !!network.files[c] }) }, 8000)
+            verify(cids.every(function (c) { return ana.basecamp.advertised[c] }))
         }
 
         // The listing of a folder that is not there is the listing of another one.

@@ -223,6 +223,14 @@ std::string ParallelShelfCoreImpl::stageShare(const std::string& path)
     return reply(true, QJsonValue(dest), QString());
 }
 
+std::string ParallelShelfCoreImpl::stageAs(const std::string& path, const std::string& name)
+{
+    const QString dest = parallelShelfStageAs(QString::fromStdString(path), QString::fromStdString(name));
+    if (dest.isEmpty())
+        return reply(false, QJsonValue(), QStringLiteral("Could not prepare the file."));
+    return reply(true, QJsonValue(dest), QString());
+}
+
 std::string ParallelShelfCoreImpl::discardStaged(const std::string& path)
 {
     if (!parallelShelfDiscardStaged(QString::fromStdString(path)))

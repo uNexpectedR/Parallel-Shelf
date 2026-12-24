@@ -258,6 +258,16 @@ int main(int argc, char **argv)
     const QString stagedAgain = parallelShelfStageShare(bookPdf);
     check(QFileInfo(stagedAgain).fileName() == stagedName && stagedAgain != staged, "the same name again, in another folder");
     check(parallelShelfDiscardStaged(stagedAgain) && QFileInfo::exists(staged), "one copy goes, the other stays");
+    // Put in again under the name Storage has for it: that name and no other place.
+    const QString renewName = QString::fromUtf8("parallel-shelf-stage-1766-\xD0\x9A\xD0\xBD\xD0\xB8\xD0\xB3\xD0\xB0 \xC3\xA9.pdf");
+    const QString renewed = parallelShelfStageAs(staged, renewName);
+    check(!renewed.isEmpty() && renewed.endsWith(QLatin1Char('/') + renewName) && parallelShelfAllowWrite(renewed), "stageAs keeps the name exactly");
+    check(parallelShelfFileSize(renewed) == pdfBytes.size(), "stageAs gives the whole file");
+    check(parallelShelfDiscardStaged(renewed) && parallelShelfFileSize(staged) == pdfBytes.size(), "and the file itself stays when it is discarded");
+    for (const QString &bad : { QString(), QStringLiteral("."), QStringLiteral(".."), QStringLiteral("../up.pdf"), QStringLiteral("/tmp/x.pdf"),
+                                QStringLiteral("a/b.pdf"), QString(300, QLatin1Char('a')), QStringLiteral("a") + QChar(0) + QStringLiteral(".pdf") })
+        check(parallelShelfStageAs(staged, bad).isEmpty(), "stageAs refuses a name that is not a plain file name");
+    check(parallelShelfStageAs(sshKey, QStringLiteral("key.pdf")).isEmpty(), "stageAs of ~/.ssh/id_ed25519 refused");
     check(parallelShelfStageShare(sshKey).isEmpty(), "stageShare of ~/.ssh/id_ed25519 refused");
 
     // 5. writeHold / readHold / rememberSource / readSource + symlink swap on read-back.

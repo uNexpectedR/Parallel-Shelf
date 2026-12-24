@@ -25,6 +25,8 @@ public:
     Q_INVOKABLE QString keepHold(const QString &key, const QString &cid) const;
     Q_INVOKABLE QString copyToStaging(const QString &path) const;
     Q_INVOKABLE QString stageShare(const QString &path) const;
+    Q_INVOKABLE bool discardStaged(const QString &path) const;
+    Q_INVOKABLE QString stageAs(const QString &path, const QString &name) const;
     Q_INVOKABLE QString stageDest(const QString &filename) const;
     Q_INVOKABLE qint64 writeBase64Piece(const QString &path, int offset, const QString &b64Piece) const;
     Q_INVOKABLE QString sha256File(const QString &path) const;

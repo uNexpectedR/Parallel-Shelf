@@ -466,6 +466,7 @@ Item {
         property string dropFolderSeen: ""
         property bool dropFolderAsk: false
         property string dropFolderPlan: ""      // approved, not shared yet: { mark: [title, author] }
+        property string stored: ""              // what Storage got and when: { cid: [ms, name] } (renewNext)
     }
 
     DropFolder {
@@ -1900,6 +1901,148 @@ Item {
         })
     }
 
+    // ---- Books stay available ------------------------------------------------
+    // Logos Storage deletes every file 30 days after it came in, also one that is shared. Put in
+    // again from the disk, under the name Storage has for it, a file keeps its address and gets 30
+    // new days. One at a time, for the books you share or keep, their covers and your list.
+    property double renewAfterMs: 20 * 86400000
+    property int renewStepMs: 2000             // and at least twice as long as the last one took
+    property int renewRoundMs: 6 * 3600000     // nothing to do: looked at again after this
+    property var renewQueue: []
+    property var renewing: null                // { book, cid, name, size, paths(), staged, session, early, from }
+    property var renewOther: ({})              // the file here is another one: not tried again until the next start
+
+    readonly property alias renewWaitMs: renewTimer.interval
+
+    Timer { id: renewTimer; onTriggered: lib.renewNext() }
+    Timer { id: renewWatch; interval: 600000; onTriggered: lib.renewed(lib.renewing, "") }
+
+    function renewIn(ms) {
+        renewTimer.interval = ms
+        renewTimer.restart()
+    }
+
+    function storedAt() { return parsedSaved("stored", saved.stored || "{}", {}) }
+
+    function noteStored(cid, name) {
+        saved.stored = JSON.stringify(Object.assign({}, storedAt(), { [cid]: [Date.now(), name] }))
+    }
+
+    function renewables() {
+        var out = [], seen = {}
+        function add(w, cid, size, paths) {
+            cid = Catalog.cleanText(cid, 200)
+            if (!cid || seen[cid] || renewOther[cid] || Catalog.validChainCid(cid)) return
+            seen[cid] = true
+            out.push({ book: w, cid: cid, name: "", size: size, paths: paths, staged: "", session: "", early: null })
+        }
+        works.filter(function (w) { return isMine(w) }).concat(readKeptList()).forEach(function (w) {
+            if (isWithdrawnCid(w.cid) || (isPrivate(w.cid) && !isMine(w))) return
+            add(w, w.cid, Number(w.size) || 0, function () { return [cardHold(w), destById[destKey(w)], cardSource(w)] })
+            if (w.cover) add(w, w.cover, 0, function () {
+                var made = String(destRoot() || "").replace(/\/+$/, "") + "/parallel-shelf-cover-stage-" + Catalog.holdName(w.cid)
+                return [coverDestPath(w.cover), made + ".png", made + ".jpg"]      // (attachShareCover)
+            })
+        })
+        return out
+    }
+
+    function renewNext() {
+        if (storageState !== "running" || renewing) return
+        if (shareActive || stoppingShare || catalogBusy || job) {
+            renewIn(renewStepMs)
+            return
+        }
+        if (renewQueue.length) {
+            renew(renewQueue.shift())
+            return
+        }
+        call("storage_module", "manifests", [], function (listed) {
+            renewIn(renewRoundMs)
+            if (!listed.ok) return
+            var here = {}, had = storedAt(), now = Date.now(), notes = {}
+            Catalog.listedCids(listed.value).forEach(function (m) { here[Catalog.cleanText(m.cid, 200)] = m })
+            function due(cid) {
+                var at = had[cid] ? had[cid][0] : 0
+                return !here[cid] || at > now || now - at >= renewAfterMs
+            }
+            renewQueue = renewables().filter(function (item) {
+                var m = here[item.cid], note = had[item.cid]
+                item.name = (m && m.name) || (note && note[1]) || ""
+                if (m && m.size > 0) item.size = Number(m.size)
+                if (item.name) notes[item.cid] = [note ? note[0] : 0, item.name]
+                return due(item.cid)
+            })
+            if (had[saved.catalog]) notes[saved.catalog] = had[saved.catalog]
+            var text = JSON.stringify(notes)
+            if (text !== saved.stored) saved.stored = text
+            if (renewQueue.length) renewIn(renewStepMs)
+            if (saved.catalog && hasAnnounceWorks && due(saved.catalog)) publishCatalog(false)
+        })
+    }
+
+    function renew(item) {
+        renewing = item
+        item.from = Date.now()
+        var paths = item.paths().filter(function (p) { return p && p.charAt(0) === "/" })
+        renewWatch.restart()
+        function next() {
+            if (renewing !== item) return
+            var path = paths.shift()
+            if (!path) {
+                renewed(item, "")
+                return
+            }
+            files.coreFileSize(path, function (r) {
+                var n = Number(r && r.ok ? r.value : 0)
+                if (!(n > 0) || (item.size > 0 && n !== item.size)) {
+                    next()
+                    return
+                }
+                call("parallel_shelf_core", "stageAs", [path, item.name || Catalog.fileNameOf(path)], function (s) {
+                    if (renewing !== item) return
+                    item.staged = s.ok ? Catalog.pathOf(s.value) : ""
+                    if (!item.staged) {
+                        next()
+                        return
+                    }
+                    call("storage_module", "uploadUrl", [item.staged, Catalog.BLOCK, true], function (opened) {
+                        if (renewing !== item) return
+                        item.session = opened.ok ? String(opened.value || "") : ""
+                        if (!item.session) renewed(item, "")
+                        else if (item.early && item.early.sessionId === item.session) renewed(item, item.early.cid)
+                    }, 60000)
+                }, 60000)
+            }, 8000)
+        }
+        next()
+    }
+
+    // cid: the address it got now, "" when it did not work (tried again in the next round).
+    function renewed(item, cid) {
+        if (!item || renewing !== item) return
+        renewing = null
+        renewWatch.stop()
+        renewIn(Math.max(renewStepMs, 2 * (Date.now() - item.from)))
+        if (item.staged) call("parallel_shelf_core", "discardStaged", [item.staged], function () {})
+        cid = Catalog.cleanText(cid, 200)
+        if (cid === item.cid) {
+            log("renewed in Storage cid=" + cid)
+            noteStored(cid, item.name || Catalog.fileNameOf(item.staged))
+            var now = workByCid(item.book.cid)
+            if (!isWithdrawnCid(item.book.cid) && ((now && isMine(now)) || Catalog.isKeptCid(saved.kept, item.book.cid))) return
+            // You stopped sharing it meanwhile.
+            call("storage_module", "setAdvertise", [cid, false], function () {})
+            if (!isWithdrawnCid(cid)) return
+        } else {
+            log("not renewed in Storage cid=" + item.cid + (cid ? ": the file here is another one" : ""))
+            if (!cid) return
+            renewOther[item.cid] = true
+            if (Catalog.cidOnShelf(works, cid)) return
+        }
+        call("storage_module", "remove", [cid], function () {})
+    }
+
     function storageReady() {
         storageStartPoll.stop()
         if (storageState === "running") return
@@ -1909,6 +2052,7 @@ Item {
         restoreShelf()
         flushStorageWaiters()
         readvertiseLocalCids()
+        renewIn(60 * renewStepMs)       // the start comes first
         if (saved.catalog && readDownloaded().indexOf(saved.catalog) >= 0
                 && Catalog.cleanText(saved.catalog, 200) !== Catalog.CLEAN_CATALOG_CID)
             wantCatalog(saved.catalog)
@@ -2289,6 +2433,7 @@ Item {
     // object may still be in the shelf on screen (merge reuses objects).
     function stampLocals(list) {
         var locals = readLocals()
+        var own = []
         var i
         for (i = 0; i < (list || []).length; i++) {
             var w = list[i]
@@ -2305,6 +2450,7 @@ Item {
                 own.push(cid)
             }
         }
+        ownCids(own)
         return list
     }
 
@@ -2322,6 +2468,7 @@ Item {
                 w.source = src
             next.push(w)
         }
+        ownCids(next.map(function (w) { return w.cid }))
         return next
     }
 
@@ -2432,7 +2579,6 @@ Item {
             return
         }
         if (files && typeof files.stat === "function") {
-        var own = []
             files.stat(path, done)
             return
         }
@@ -2449,7 +2595,6 @@ Item {
             return
         }
         if (job.kind === "save" || job.kind === "add") {
-        ownCids(own)
             if (p.success === false && !Catalog.alreadyInitialized(p.error)) {
                 finishJob(false, p.error || Catalog.OFFLINE_BOOK)
                 return
@@ -2468,7 +2613,6 @@ Item {
             finishJob(true, "")
             return
         }
-        ownCids(next.map(function (w) { return w.cid }))
         if (p.success === false && !Catalog.alreadyInitialized(p.error)) {
             if (fetchedEnough()) finishJob(true, "")
             else openHoldThenFinish(job, p.error || Catalog.OFFLINE_BOOK)
@@ -2517,7 +2661,10 @@ Item {
             if (catalogSession && p.sessionId === catalogSession) catalogProgress(p)
             else if (fileSession && p.sessionId === fileSession) fileProgress(p)
         } else if (event === "storageUploadDone") {
-            if (coverSession && p.sessionId === coverSession)
+            if (renewing && !renewing.session) renewing.early = p      // its answer may come after this
+            if (renewing && renewing.session && p.sessionId === renewing.session)
+                renewed(renewing, p.success === false ? "" : p.cid)
+            else if (coverSession && p.sessionId === coverSession)
                 onCoverUploadDone(p)
             else if (fileSession && p.sessionId === fileSession)
                 onFileUploadDone(p)
@@ -8367,6 +8514,7 @@ Item {
             return
         }
         ownCid(cid)
+        if (!draft.chain) noteStored(cid, Catalog.fileNameOf(fileDisk))
         var staged = fileDisk
         var source = fileSource || staged
         function stagedUsable(path) {
@@ -9188,6 +9336,7 @@ Item {
         var forThisShare = sharing && catalogShareGen > 0 && catalogShareGen === shareGen
         catalogShareGen = 0
         rememberFetchedCatalog(cid)
+        noteStored(cid, "parallel-shelf.json")
         largestCatalog = Math.max(largestCatalog, catalogCount)
         saved.catalog = cid
         announceRetry.stop()

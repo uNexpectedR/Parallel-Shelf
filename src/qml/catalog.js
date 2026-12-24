@@ -2708,7 +2708,7 @@ function listedCids(raw) {
             cid = m.cid || m.manifestCid || m.id || ""
             size = m.datasetSize || m.size || 0
         }
-        if (cid) out.push({ cid: String(cid), size: size })
+        if (cid) out.push({ cid: String(cid), size: size, name: String(m.filename || "") })
     }
     return out
 }

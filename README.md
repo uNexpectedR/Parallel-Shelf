@@ -136,6 +136,8 @@ When you share or keep a book, these go out to everyone over **Logos Delivery**:
 
 Your computer serves the file itself over **Logos Storage** for as long as you share it. Your name, the name the file has on your computer, files you did not share, and anything else on your computer are not sent. (Books you shared with version 0.3.17 or older keep the file name they went out with.)
 
+Logos Storage deletes every file after 30 days. Parallel Shelf puts the books you share or keep in again before that, under the same address, so they stay available. It does this by itself while Parallel Shelf is open in Basecamp, one book at a time. If it was closed for longer, it puts the missing ones back the next time you open it. That also goes for a computer that only shares: open Parallel Shelf there once after Basecamp starts, and leave it open.
+
 A few features contact a website directly, and only when you use them:
 
 | When you | Parallel Shelf contacts |

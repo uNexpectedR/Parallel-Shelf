@@ -801,9 +801,9 @@ test("file pieces: 64 KiB blocks, 8 KiB over IPC", () => {
 })
 
 test("listedCids reads a Storage manifests() payload", () => {
-  same(c.listedCids('[{"cid":"zDvA","datasetSize":12}]'), [{ cid: "zDvA", size: 12 }])
+  same(c.listedCids('[{"cid":"zDvA","datasetSize":12,"filename":"a b.pdf"}]'), [{ cid: "zDvA", size: 12, name: "a b.pdf" }])
   same(c.listedCids(JSON.stringify({ success: true, value: '[{"cid":"zDvB","size":4}]' })),
-       [{ cid: "zDvB", size: 4 }])
+       [{ cid: "zDvB", size: 4, name: "" }])
   same(c.listedCids(null), [])
 })
 

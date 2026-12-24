@@ -7,6 +7,8 @@ QtObject {
     id: network
 
     property var files: ({})        // address -> bytes
+    property var names: ({})        // address -> the name the file came with
+    property bool namesCount: false // the real Storage makes the address from the name too
     property var history: []        // every message sent, oldest first
     property var subscribers: []    // FakeBasecamp objects listening on a topic
     property int historyReads: 0
@@ -22,9 +24,10 @@ QtObject {
         console.warn("contract: " + line)
     }
 
-    function put(bytes) {
-        var cid = Bytes.address(bytes)
+    function put(bytes, name) {
+        var cid = Bytes.address(namesCount && name ? name + "\n" + bytes : bytes)
         files[cid] = bytes
+        if (name) names[cid] = name
         return cid
     }
 

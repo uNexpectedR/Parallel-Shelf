@@ -824,11 +824,10 @@ function settleRetract(ev, claims, taken, knownPub, good) {
     var other = knownPub && !shared && !takenBackAt(taken, ev.cid, knownPub) ? knownPub : ""
     var i
     for (i = 0; i < its.length; i++) {
-        if (shared && its[i].seq < ev.seq) continue
+        // An older one needs no check: the take-back itself is signed by the same key.
+        if (its[i].seq < ev.seq) { shared = true; continue }
         if (good(its[i]) === undefined) return { does: "later" }
-        if (!good(its[i])) continue
-        if (its[i].seq >= ev.seq) return { does: "old" }     // shared again since
-        shared = true
+        if (good(its[i])) return { does: "old" }     // shared again since
     }
     if (!shared) return { does: "wait" }
     for (i = 0; i < claims.length && !other; i++) {

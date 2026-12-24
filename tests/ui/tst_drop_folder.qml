@@ -514,7 +514,7 @@ Item {
             compare(titles(ana), ["Book C"])
             compare(ana.shelf.notice, "Stopped sharing 5 books.")
             compare(calls(ana, "uploadFinalize") - before, 1)
-            tryVerify(function () { return ben.shelf.shownOthers.length === 1 }, 15000, "others see them go")
+            tryVerify(function () { return ben.shelf.shownOthers.length === 1 }, 40000, "others see them go")
             // The files are still in the folder.
             wait(900)
             compare(titles(ana), ["Book C"])

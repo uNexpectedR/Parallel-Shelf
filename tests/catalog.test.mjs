@@ -2097,6 +2097,10 @@ test("a take-back withdraws only what its own key shared", () => {
   }
   // A signature that cannot be checked now is asked for later.
   assert.equal(c.settleRetract(back(eve, 2), [eve1, ana1], [], "", () => undefined).does, "later")
+  // One signature check when only its sharer ever listed the book.
+  let checks = 0
+  assert.equal(c.settleRetract(back(ana, 2), [ana1], [], "", (x) => { checks++; return isReal(x) }).does, "goes")
+  assert.equal(checks, 1)
 })
 
 test("who shared a book is kept and passed on", () => {

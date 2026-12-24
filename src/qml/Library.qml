@@ -62,6 +62,15 @@ Item {
     property string storageState: "starting"   // starting, running or down
     property string deliveryState: "starting"  // starting, running or down
     property bool sharing: false
+    // A book the drop folder is adding: it answers folderDone(why) and not the
+    // Add window. What you add meanwhile waits for it, and goes next.
+    property var folderDone: null
+    property var waitingShare: null
+    readonly property bool formSharing: (sharing && !folderDone) || !!waitingShare || batchSharing
+    // Books added from the drop folder that the published list does not have yet.
+    property int listHeld: 0
+    property int catalogHeld: 0         // how many of them the list on its way has
+    property alias dropFolder: dropFolder
     property real shareProgress: 0
     property real fetchProgress: 0
     property real saveProgress: 0
@@ -112,6 +121,14 @@ Item {
     signal saveFailed(var work, string why)
     signal workAvailable(var work)
     signal stopShareDone(string cid, string title, bool ok, string message)
+    // Many books to stop, one after the other. The list goes out after every
+    // stopListEvery books and after the last one.
+    property var stopsLeft: []
+    property int stopTotal: 0           // 0: not stopping many
+    property int stopped: 0
+    property int stopListEvery: 25
+    property int stopStepMs: 1200       // each sends a message; Delivery allows about one a second
+    signal stopManyDone(int count, int asked)
     signal keptRemoved(string cid, string title)
     signal chainFetchReady(string stagedPath, int size, string chainCid, string lnsName, string sourceLabel)
     signal chainFetchFailed(string why)
@@ -441,6 +458,20 @@ Item {
         property string drawnCovers: ""
         // Test runs set this to a /parallel-shelf-test/... topic (Catalog.topicFor).
         property string topicOverride: ""
+        // The drop folder: on or off, and the files it has dealt with. JSON array.
+        property bool dropFolderOn: false
+        property string dropFolderSeen: ""
+        property bool dropFolderAsk: false
+        property string dropFolderPlan: ""      // approved, not shared yet: { mark: [title, author] }
+    }
+
+    DropFolder {
+        id: dropFolder
+        library: lib
+        onSeenSaved: function (text) { saved.dropFolderSeen = text }
+        onPlanSaved: function (text) { saved.dropFolderPlan = text }
+        onOnChanged: saved.dropFolderOn = on
+        onAskFirstChanged: saved.dropFolderAsk = askFirst
     }
 
     property var publisher: null
@@ -553,8 +584,14 @@ Item {
         overridesRev++
     }
 
+    property var _withdrawn: ({ text: null, set: null })     // read once per change
     function isWithdrawnCid(cid) {
-        return Catalog.isWithdrawn(saved.withdrawn, cid)
+        var text = String(saved.withdrawn || "")
+        if (_withdrawn.text !== text) {
+            _withdrawn.text = text
+            _withdrawn.set = new Set(Catalog.readWithdrawn(text))
+        }
+        return _withdrawn.set.has(Catalog.cleanText(cid, 200))
     }
 
     function rememberWithdrawn(cid) {
@@ -7723,6 +7760,9 @@ Item {
             }
             fetchedBatchForAdd = kept
         }
+        // A shared download is not copied: for a book on your shelf this is the
+        // only file (its list failed, or was cancelled, after it got there).
+        if (onlyMine(works).some(function (w) { return cardSource(w) === p || cardHold(w) === p })) return
         call("parallel_shelf_core", "discardStaged", [p], function (r) {
             log("discard staged download: " + (r && r.ok ? "removed" : "kept") + " " + Catalog.fileNameOf(p))
         }, 15000)
@@ -8005,8 +8045,43 @@ Item {
         finishSharePull("")
     }
 
+    function shareFromFolder(title, author, path, done) {
+        if (sharing) { done("Another book is being added."); return }
+        folderDone = done
+        share(title, author, path)
+    }
+
+    function cancelFolderShare() {
+        if (!folderDone || fileDone) return
+        cancelUploads()
+        endShare()
+        shareEnded("", false, "Stopped.")
+    }
+
+    function sendHeldList() {
+        if (listHeld && !sharing && storageState === "running") publishCatalog()
+    }
+
+    // The add under way is over: why says what went wrong, "" when it is on the shelf.
+    function shareEnded(title, announced, why) {
+        var done = folderDone
+        folderDone = null
+        if (done) done(why)
+        else if (batchSharing) _completeBatchStep(!why, why)
+        else if (why) shareFailed(why)
+        else shared(title, announced)
+        if (waitingShare) {
+            var next = waitingShare
+            waitingShare = null
+            share(next[0], next[1], next[2], next[3])
+        }
+    }
+
     function share(title, author, source, chainInfo) {
-        if (sharing) return
+        if (sharing) {
+            if (folderDone) waitingShare = [title, author, source, chainInfo]
+            return
+        }
         // Apple Books keeps an EPUB as a folder; a picked or pasted folder
         // path may end in "/". The core packs such a folder into one .epub.
         var path = Catalog.pathOf(source).replace(/\/+$/, "")
@@ -8023,11 +8098,7 @@ Item {
         else if (storageState === "starting") problem = "Logos Storage is still starting. Try again in a moment."
         else if (storageState !== "running") problem = "Logos Storage is not running, so nothing can be added."
         if (problem) {
-            if (batchSharing) {
-                _completeBatchStep(false, problem)
-                return
-            }
-            shareFailed(problem)
+            shareEnded("", false, problem)
             return
         }
 
@@ -8201,6 +8272,12 @@ Item {
             failShare(Catalog.ALREADY_ON_SHELF)
             return
         }
+        // Your no stays a no, also for a copy under another name.
+        if (folderDone && isWithdrawnCid(cid)) {
+            if (!Catalog.cidOnShelf(works, cid)) call("storage_module", "remove", [cid], function () {})
+            failShare(Catalog.TAKEN_OFF)
+            return
+        }
         ownCid(cid)
         var staged = fileDisk
         var source = fileSource || staged
@@ -8242,6 +8319,12 @@ Item {
             }
             works = stampLocals(Catalog.keepShare(works, sharedWork))
             persistShelf()
+            if (folderDone) {           // the list goes out once for many (sendHeldList)
+                listHeld++
+                endShare()
+                shareEnded("", false, "")
+                return
+            }
             sharePublishGen = gen
             publishCatalog()
         }
@@ -8354,13 +8437,14 @@ Item {
     }
 
     function cancelShare() {
+        if (waitingShare) { waitingShare = null; return }
         cancelUploads()
         shareProgress = 0
         endShare()
     }
 
     function startBatchShare(jobs) {
-        if (sharing || batchSharing || !Array.isArray(jobs) || !jobs.length)
+        if (formSharing || !Array.isArray(jobs) || !jobs.length)
             return false
         batchSharing = true
         _batchShareQueue = jobs.slice()
@@ -8440,11 +8524,7 @@ Item {
         var msg = plainShareError(why)
         shareProgress = 0
         endShare()
-        if (batchSharing) {
-            _completeBatchStep(false, msg)
-            return
-        }
-        shareFailed(msg)
+        shareEnded("", false, msg)
     }
 
     function endShare() {
@@ -8896,6 +8976,8 @@ Item {
             return
         }
         catalogBusy = true
+        catalogHeld = listHeld
+        listHeld = 0
         catalogStale = false
         catalogStaleAllowEmpty = false
         catalogShareGen = forThisShare ? shareGen : 0
@@ -9016,12 +9098,8 @@ Item {
             var title = draft ? draft.title : ""
             forgetArchiveIdForPath(fileSource)
             endShare()
-            if (batchSharing) {
-                _completeBatchStep(true, "")
-            } else {
-                fetchedForAdd = ""
-                shared(title, deliveryState === "running")
-            }
+            if (!batchSharing) fetchedForAdd = ""
+            shareEnded(title, deliveryState === "running", "")
         }
         if (catalogStale) {
             var allow = catalogStaleAllowEmpty
@@ -9057,12 +9135,8 @@ Item {
                 var title = draft ? draft.title : ""
                 forgetArchiveIdForPath(fileSource)
                 endShare()
-                if (batchSharing) {
-                    _completeBatchStep(true, "")
-                } else {
-                    fetchedForAdd = ""
-                    shared(title, false)
-                }
+                if (!batchSharing) fetchedForAdd = ""
+                shareEnded(title, false, "")
             }
         } else if (retryForShare) {
             publishCatalog(retryAllow)
@@ -9071,6 +9145,7 @@ Item {
         var stopCb = _stopPublishDone
         _stopPublishDone = null
         if (typeof stopCb === "function") stopCb(false)
+        if (catalogHeld) shelfSettled()     // tried again in a few seconds
         next()
     }
 
@@ -9097,6 +9172,47 @@ Item {
         if (typeof cb === "function") cb()
     }
 
+    function stopMany(list) {
+        if (stopTotal || stoppingShare) return
+        stopsLeft = (list || []).filter(function (w) { return w && w.cid && (isMine(w) || isKept(w)) })
+        stopTotal = stopsLeft.length
+        stopped = 0
+        nextStop()
+    }
+
+    // The book being stopped is finished; the rest stay shared.
+    function cancelStops() {
+        if (!stopTotal) return
+        stopsLeft = []
+        if (stoppingShare) return
+        publishCatalog(true)
+        nextStop()
+    }
+
+    function nextStop() {
+        if (!stopTotal || stoppingShare) return
+        if (!stopsLeft.length) {
+            var asked = stopTotal
+            stopStep.stop()
+            stopTotal = 0
+            stopManyDone(stopped, asked)
+            return
+        }
+        if (sharing) { stopStep.restart(); return }
+        var work = stopsLeft[0]
+        stopsLeft = stopsLeft.slice(1)
+        stopSharing(work)
+    }
+
+    onStopShareDone: {
+        if (!stopTotal) return
+        stopped++
+        if (stopsLeft.length) stopStep.restart()
+        else Qt.callLater(nextStop)
+    }
+
+    Timer { id: stopStep; interval: lib.stopStepMs; onTriggered: lib.nextStop() }
+
     function stopSharing(work) {
         if (stoppingShare) return
         var cid = work ? Catalog.cleanText(work.cid, 200) : ""
@@ -9116,7 +9232,7 @@ Item {
         function finishLocalAndAnnounce() {
             if (gen !== stopShareGen) return
             // Step 3: remove from shelf & local settings, persist, re-announce.
-            // Step 4: add CID to local withdrawn list (capped at 500).
+            // Step 4: add CID to local withdrawn list (capped).
             if (originallyPublishedHere(work) && !Catalog.identityOwns(publisher, cid))
                 markOwned(cid, 1)
             var canRetract = Catalog.identityOwns(publisher, cid) || Catalog.retiredOwns(publisher, cid)
@@ -9163,6 +9279,10 @@ Item {
             }
             function afterRetract() {
                 if (gen !== stopShareGen) return
+                if (stopsLeft.length && (stopped + 1) % stopListEvery) {
+                    doneAll(true)
+                    return
+                }
                 _stopPublishDone = doneAll
                 publishCatalog(true)
             }
@@ -9564,6 +9684,9 @@ Item {
         pinSettingsToDataFolder()
         loadPublisherFromDisk()
         restoreShelf()
+        dropFolder.load(saved.dropFolderSeen, saved.dropFolderPlan)
+        dropFolder.askFirst = saved.dropFolderAsk
+        dropFolder.setOn(saved.dropFolderOn)
         if (lib.parent)
             coverShrink.parent = lib.parent
     }

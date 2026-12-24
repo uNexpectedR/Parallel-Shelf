@@ -1140,7 +1140,7 @@ test("local overrides apply, clean, remove, affect saveName, and cap at 500 drop
   assert.equal(map["zDvCap509"].title, "Title 509")
 })
 
-test("withdrawn CIDs filter works everywhere, cap at 500 dropping oldest, and removePosition clears", () => {
+test("withdrawn CIDs filter works everywhere, capped and dropping the oldest, and removePosition clears", () => {
   let raw = ""
   raw = c.addWithdrawn(raw, river.cid)
   assert.equal(c.isWithdrawn(raw, river.cid), true)
@@ -1148,16 +1148,14 @@ test("withdrawn CIDs filter works everywhere, cap at 500 dropping oldest, and re
   const kept = c.filterWithdrawn([river, night], raw)
   same(kept.map((w) => w.cid), [night.cid])
 
-  let capped = ""
-  for (let i = 0; i < 508; i++) {
-    capped = c.addWithdrawn(capped, "zDvW" + i)
-  }
-  const list = c.readWithdrawn(capped)
-  assert.equal(list.length, c.WITHDRAWN_MAX)
+  const many = Array.from({ length: c.WITHDRAWN_MAX }, (_, i) => "zDvW" + i)
+  let capped = JSON.stringify(many)
+  for (let i = 0; i < 8; i++) capped = c.addWithdrawn(capped, "zDvLate" + i)
+  assert.equal(c.readWithdrawn(capped).length, c.WITHDRAWN_MAX)
   assert.equal(c.isWithdrawn(capped, "zDvW0"), false)
   assert.equal(c.isWithdrawn(capped, "zDvW7"), false)
   assert.equal(c.isWithdrawn(capped, "zDvW8"), true)
-  assert.equal(c.isWithdrawn(capped, "zDvW507"), true)
+  assert.equal(c.isWithdrawn(capped, "zDvLate7"), true)
 
   let pos = c.savePosition("", river.cid, 2, 10, 1000)
   assert.ok(c.positionFor(pos, river.cid) !== null)

@@ -33,12 +33,15 @@ var BOOK_EXT = ["pdf", "epub", "txt", "md"]
 var AUDIO_EXT = ["mp3", "m4a", "ogg"]
 var SUPPORTED_FILES = "That file type is not supported. Use pdf, epub, txt or md."
 var ALREADY_ON_SHELF = "This book is already on the shelf."
+var TAKEN_OFF = "You took this book off your shelf before."
+var LINK_FILE = "It is a shortcut to another place. Put the book itself here."
 var TEXT_FONT_MIN = 12
 var TEXT_FONT_MAX = 28
 var TEXT_FONT_DEFAULT = 17
 var POSITIONS_MAX = 500
 var OVERRIDES_MAX = 500
-var WITHDRAWN_MAX = 500
+var WITHDRAWN_MAX = 5000      // ids of books you stopped sharing
+var HIDDEN_CARDS_MAX = 500    // the last of them, shown in the Dashboard
 var KEPT_MAX = 500
 var PUBLISHERS_MAX = 500
 var RETRACTED_MAX = 500
@@ -3306,8 +3309,8 @@ function readHiddenCards(raw) {
             author: cleanText(item.author, AUTHOR_MAX)
         })
     }
-    if (out.length > WITHDRAWN_MAX)
-        out = out.slice(out.length - WITHDRAWN_MAX)
+    if (out.length > HIDDEN_CARDS_MAX)
+        out = out.slice(out.length - HIDDEN_CARDS_MAX)
     return out
 }
 
@@ -3323,8 +3326,8 @@ function addHiddenCard(raw, work) {
         if (list[i].cid !== cid) next.push(list[i])
     }
     next.push({ cid: cid, title: title, author: author })
-    if (next.length > WITHDRAWN_MAX)
-        next = next.slice(next.length - WITHDRAWN_MAX)
+    if (next.length > HIDDEN_CARDS_MAX)
+        next = next.slice(next.length - HIDDEN_CARDS_MAX)
     return JSON.stringify(next)
 }
 

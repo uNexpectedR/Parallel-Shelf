@@ -753,7 +753,7 @@ Item {
             saving = null
         } else if (adding && upload.picking) {
             if (upload.picker) upload.picker.close()
-        } else if (adding && !library.shareActive && !library.fetchingChain) adding = false
+        } else if (adding && !library.formSharing && !library.fetchingChain) adding = false
     }
 
     // Basecamp PluginLoader used to call this. ui_qml Mac 0.3.2 delivers
@@ -1100,13 +1100,15 @@ Item {
         if (mineChanged || othersChanged || !root.sameWorkList(shown, nextShown))
             shown = nextShown
         // The dashboard lists the two shelves and the hidden cards: rebuild
-        // it only when one of them (or an edited title) changed.
+        // it only when one of them (or an edited title) changed, and once at
+        // the end when many books are stopped.
         var dashInputs = [shownMine, shownOthers,
                           typeof library.hiddenCardsText === "function" ? library.hiddenCardsText() : "",
                           library.overridesRev]
         var lastInputs = root._dashInputs
-        if (!lastInputs || lastInputs[0] !== dashInputs[0] || lastInputs[1] !== dashInputs[1]
-                || lastInputs[2] !== dashInputs[2] || lastInputs[3] !== dashInputs[3]) {
+        if (!library.stopTotal
+                && (!lastInputs || lastInputs[0] !== dashInputs[0] || lastInputs[1] !== dashInputs[1]
+                    || lastInputs[2] !== dashInputs[2] || lastInputs[3] !== dashInputs[3])) {
             root._dashInputs = dashInputs
             root.rebuildDashboard()
         }
@@ -1233,7 +1235,7 @@ Item {
     }
 
     function openGutenberg() {
-        if (root.adding && (library.sharing || library.fetchingChain)) return
+        if (root.adding && (library.formSharing || library.fetchingChain)) return
         root.openAdd()
         root.addingFromSearch = true
         upload.openFreeBooks()
@@ -1926,6 +1928,10 @@ Item {
 
     function openStopSharing(work) {
         if (!work) return
+        if (library.stopTotal) {
+            root.notice = "Wait until the books you selected are stopped."
+            return
+        }
         var target = (library && typeof library.filledWork === "function")
             ? (library.filledWork(work) || work)
             : work
@@ -2118,11 +2124,21 @@ Item {
             root.refresh()
         }
 
+        onStopManyDone: function (count, asked) {
+            root.notice = "Stopped sharing " + (count === asked ? count : count + " of " + asked)
+                + (asked === 1 ? " book." : " books.")
+            root.refresh()
+        }
+
         onStopShareDone: function (cid, title, ok, message) {
             if (root.reading && root.reading.cid && String(root.reading.cid) === String(cid))
                 root.closeReader()
             if (root.listening && root.listening.cid && String(root.listening.cid) === String(cid))
                 root.closePlayer()
+            if (library.stopTotal) {        // one of many: the Dashboard shows how far it is
+                root.refresh()
+                return
+            }
             root.stopFinished = true
             root.stopResultOk = ok
             root.stopResultText = message
@@ -2906,7 +2922,7 @@ Item {
                 else if (saveBrowse.picking) {
                     saveBrowse.close()
                     root.saving = null
-                } else if (!library.shareActive && !library.fetchingChain) root.adding = false
+                } else if (!library.formSharing && !library.fetchingChain) root.adding = false
             }
         }
     }
@@ -2917,7 +2933,7 @@ Item {
             if (picking || !root.addingFromSearch) return
             root.addingFromSearch = false
             // A batch of free books opens its review list here: keep the Add form open for it.
-            if (!chosen && !batchMode && !library.sharing && !library.fetchingChain) {
+            if (!chosen && !batchMode && !library.formSharing && !library.fetchingChain) {
                 library.discardFetchedForAdd()
                 root.adding = false
                 reset()
@@ -2929,7 +2945,7 @@ Item {
         listFolder: function (path, done) { library.listFolder(path, done) }
         files: disk
         library: library
-        busy: library.sharing
+        busy: library.formSharing
         shareStage: library.shareStage
         progress: library.shareProgress
         batchSharing: library.batchSharing
@@ -2957,7 +2973,7 @@ Item {
         }
         onCancel: {
             if (library.batchSharing) library.cancelBatchShare()
-            if (library.sharing) library.cancelShare()
+            if (library.formSharing) library.cancelShare()
             if (library.fetchingChain) library.cancelChainFetch()
             if (upload.batchMode)
                 library.discardStagedPaths(Catalog.unsharedStagedPaths(upload.batchItems))
@@ -3206,6 +3222,8 @@ Item {
             pal: root.pal
             yours: root.dashYours
             others: root.dashOthers
+            drop: library.dropFolder
+            lib: library
             logText: library.syncLogText
             logRows: library.syncLogRows
             logCopyText: library.syncLogRows.length ? library.syncLogCopyText() : ""

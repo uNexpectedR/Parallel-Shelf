@@ -892,7 +892,7 @@ Item {
                     title = Catalog.titleFromFilename(clean)
                     if (!source) source = "filename"
                 }
-                done({ title: title, author: author, source: source || "filename" }, "")
+                done({ title: title, author: author, source: source || "filename", link: r.value.link }, "")
                 return
             }
             done(null, (r && r.error) ? String(r.error) : "Could not read file metadata.")

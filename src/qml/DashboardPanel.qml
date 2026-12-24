@@ -8,6 +8,7 @@ Item {
     property var pal
     property var yours: []
     property var others: []
+    property var drop: null             // DropFolder.qml
     property string logText: ""
     // Rows { id, text, details }; a row with details opens on click.
     property var logRows: []
@@ -64,6 +65,37 @@ Item {
         f.contentY = Math.max(top, Math.min(top + maxY, f.contentY + dir * 48))
         return true
     }
+
+    // Select books of yours and stop them together.
+    property var lib                    // Library.qml
+    property bool selecting: false
+    property bool asked: false          // Stop sharing was clicked once
+    property var ticked: ({})           // cid -> true
+    readonly property var tickedRows: selecting ? (yours || []).filter(function (r) { return r.canStop && ticked[r.cid] }) : []
+
+    function tick(rows, value) {
+        var next = Object.assign({}, ticked)
+        rows.forEach(function (r) { if (r.canStop) next[r.cid] = value })
+        ticked = next
+        asked = false
+    }
+
+    function endSelect() {
+        selecting = false
+        asked = false
+        ticked = {}
+    }
+
+    function selectText() {
+        var n = tickedRows.length
+        if (!asked) return n === 1 ? "1 book selected" : n + " books selected"
+        var names = tickedRows.slice(0, 3).map(function (r) { return "“" + r.title + "”" }).join(", ")
+        return "Stop sharing " + names + (n > 3 ? " and " + (n - 3) + " more" : "") + "? "
+            + (n === 1 ? "It leaves" : "They leave") + " your shelf and this computer stops offering "
+            + (n === 1 ? "it" : "them") + ". People who already have a copy keep it and can still share it."
+    }
+
+    onVisibleChanged: endSelect()
 
     function setTab(name) {
         panel.tab = name === "logs" ? "logs" : "dashboard"
@@ -212,15 +244,97 @@ Item {
                 width: parent.width
                 spacing: 22
 
+                DropFolderPanel {
+                    objectName: "shelf.dashboard.drop"
+                    visible: !!panel.drop && !panel.query
+                    width: parent.width
+                    drop: panel.drop
+                    pal: panel.pal
+                }
+
                 Column {
                     width: parent.width
                     spacing: 8
 
+                    Item {
+                        width: parent.width
+                        height: 44
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Yours"
+                            color: panel.pal.ink
+                            font.pixelSize: 16
+                            font.family: panel.titleFont
+                        }
+                        ShelfButton {
+                            objectName: "shelf.dashboard.select"
+                            anchors.right: parent.right
+                            visible: !panel.selecting && !!panel.lib && !panel.lib.stopTotal
+                                     && (panel.yours || []).some(function (r) { return r.canStop })
+                            pal: panel.pal
+                            compact: true
+                            text: "Select"
+                            onClicked: panel.selecting = true
+                        }
+                    }
+
                     Text {
-                        text: "Yours"
-                        color: panel.pal.ink
-                        font.pixelSize: 16
-                        font.family: panel.titleFont
+                        objectName: "shelf.dashboard.selectText"
+                        visible: text.length > 0
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        color: panel.asked ? panel.pal.ink : panel.pal.mute
+                        font.pixelSize: 13
+                        font.family: panel.uiFont
+                        text: panel.lib && panel.lib.stopTotal
+                              ? "Stopping " + Math.min(panel.lib.stopped + 1, panel.lib.stopTotal) + " of " + panel.lib.stopTotal + "…"
+                              : panel.selecting ? panel.selectText() : ""
+                    }
+                    Flow {
+                        visible: panel.selecting
+                        width: parent.width
+                        spacing: 8
+                        ShelfButton {
+                            objectName: "shelf.dashboard.selectAll"
+                            readonly property var rows: panel.shownYours.filter(function (r) { return r.canStop })
+                            readonly property bool all: rows.length > 0 && rows.every(function (r) { return !!panel.ticked[r.cid] })
+                            visible: !panel.asked
+                            pal: panel.pal
+                            compact: true
+                            text: all ? "Select none" : panel.query ? "Select these " + rows.length : "Select all " + rows.length
+                            onClicked: panel.tick(rows, !all)
+                        }
+                        ShelfButton {
+                            objectName: "shelf.dashboard.stopSelected"
+                            enabled: panel.tickedRows.length > 0
+                            pal: panel.pal
+                            compact: true
+                            primary: panel.asked
+                            text: panel.asked ? "Yes, stop sharing " + panel.tickedRows.length : "Stop sharing"
+                            onClicked: {
+                                if (!panel.tickedRows.length) return
+                                if (!panel.asked) { panel.asked = true; return }
+                                var works = panel.tickedRows.map(function (r) { return r.work })
+                                panel.endSelect()
+                                panel.lib.stopMany(works)
+                            }
+                        }
+                        ShelfButton {
+                            objectName: "shelf.dashboard.selectCancel"
+                            pal: panel.pal
+                            compact: true
+                            text: "Cancel"
+                            onClicked: panel.endSelect()
+                        }
+                    }
+                    ShelfButton {
+                        objectName: "shelf.dashboard.stopCancel"
+                        visible: !!panel.lib && panel.lib.stopsLeft.length > 0
+                        pal: panel.pal
+                        compact: true
+                        text: "Keep the other " + (panel.lib ? panel.lib.stopsLeft.length : 0)
+                        onClicked: panel.lib.cancelStops()
                     }
 
                     Repeater {
@@ -428,6 +542,7 @@ Item {
             // on their own line under them instead of squeezing the title
             // down to "Farewell…".
             readonly property bool stacked: width < 560
+            readonly property bool canTick: panel.selecting && canStop
 
             Rectangle {
                 anchors.left: parent.left
@@ -444,8 +559,18 @@ Item {
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.topMargin: 12
-                height: stacked ? rowTexts.height + 8 + rowActions.height
+                height: panel.selecting ? Math.max(rowTexts.height, 32)
+                      : stacked ? rowTexts.height + 8 + rowActions.height
                                 : Math.max(rowTexts.height, rowActions.height)
+
+                ShelfCheck {
+                    objectName: "shelf.dashboard.tick"
+                    visible: canTick
+                    y: rowTexts.y + (rowTexts.height - height) / 2
+                    pal: panel.pal
+                    checked: !!modelData && !!panel.ticked[modelData.cid]
+                    onToggled: panel.tick([modelData], !checked)
+                }
 
                 Column {
                     id: rowTexts
@@ -453,8 +578,8 @@ Item {
                     // Plain geometry, no anchors: anchors switched at runtime
                     // left stale positions when the window crossed 560 px
                     // (the same trap Main.qml notes for its bookcases).
-                    x: 0
-                    width: stacked ? parent.width : Math.max(0, parent.width - rowActions.width - 14)
+                    x: canTick ? 32 : 0
+                    width: (stacked ? parent.width : Math.max(0, parent.width - rowActions.width - 14)) - x
                     y: stacked ? 0 : (parent.height - height) / 2
                     spacing: 4
 
@@ -521,6 +646,7 @@ Item {
 
                 Row {
                     id: rowActions
+                    visible: !panel.selecting && !(panel.lib && panel.lib.stopTotal)
                     x: stacked ? 0 : parent.width - width
                     y: stacked ? rowTexts.height + 8 : (parent.height - height) / 2
                     spacing: 8

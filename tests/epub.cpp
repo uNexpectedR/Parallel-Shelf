@@ -352,10 +352,98 @@ static void testEntityDecoderLinear()
     const QByteArray html = "<html><body><p>" + QByteArray(2 * 1024 * 1024, '&') + "</p></body></html>";
     QHash<QString, int> ids;
     const QVector<ParallelShelfEpubBlock> blocks = parallelShelfParseXhtmlBlocks(html, &ids);
-    check(blocks.size() == 1, "2 MB of '&' parses into one block");
+    qsizetype letters = 0;
+    for (const ParallelShelfEpubBlock &block : blocks)
+        letters += block.text.size();
+    check(letters == 5 * 2 * 1024 * 1024, "2 MB of '&' is all there");
     check(t.elapsed() < 5000, "2 MB of '&' parses in under 5 s");
     check(parallelShelfDecodeHtmlEntities(QStringLiteral("a &amp; b &mdash;c &bogus; &&lt;")) == QStringLiteral("a & b ") + QChar(0x2014) + QStringLiteral("c &bogus; &<"),
           "entities still decode next to stray '&'");
+    alarm(0);
+}
+
+// An EPUB of one chapter, with these pieces in place of the usual ones.
+static QByteArray smallEpub(const QByteArray &metadata, const QByteArray &manifest, const QByteArray &spine,
+                            const QByteArray &ncx, const QByteArray &chapter)
+{
+    return buildTestZip({
+        { "META-INF/container.xml", "<container><rootfiles><rootfile full-path=\"c.opf\"/></rootfiles></container>",
+          0, 0, 0, false, 0 },
+        { "c.opf", "<package><metadata>" + metadata + "</metadata><manifest>"
+              "<item id=\"n\" href=\"n.ncx\" media-type=\"application/x-dtbncx+xml\"/>"
+              "<item id=\"c\" href=\"c.xhtml\" media-type=\"application/xhtml+xml\"/>" + manifest
+              + "</manifest><spine toc=\"n\"><itemref idref=\"c\"/>" + spine + "</spine></package>",
+          0, 0, 0, false, 0 },
+        { "n.ncx", "<ncx><navMap>" + ncx + "</navMap></ncx>", 0, 0, 0, false, 0 },
+        { "c.xhtml", "<html><body>" + chapter + "</body></html>", 0, 0, 0, false, 0 },
+    });
+}
+
+// Books come from strangers: a small file must not crash the core or hold it up.
+static void testBooksMadeToHarm()
+{
+    alarm(60);
+    const QByteArray text = "<p>Hello</p>";
+    ParallelShelfEpubBook book;
+    QString err;
+    QElapsedTimer t;
+    t.start();
+
+    // Tags inside tags, 200,000 deep: reading them one inside the other ran out of stack.
+    const QByteArray deep = QByteArray("<b>").repeated(200000) + "Deep" + QByteArray("</b>").repeated(200000);
+    check(parallelShelfParseEpubBytes(smallEpub("<title>" + deep + "</title><creator>" + deep + "</creator>", "", "",
+              "<navPoint><navLabel><text>" + deep + "</text></navLabel><content src=\"c.xhtml\"/></navPoint>", text),
+              &book, &err) && book.title == QLatin1String("Deep") && book.author == QLatin1String("Deep")
+              && book.chapters.size() == 1 && book.chapters[0].title == QLatin1String("Deep"),
+          "a deeply nested title, author and contents line are read");
+    QString title;
+    QString author;
+    parallelShelfEpubExtractOpfMeta("<package><metadata><title>" + deep + "</title><creator>" + deep
+                                        + "</creator></metadata></package>", &title, &author);
+    check(title == QLatin1String("Deep") && author == QLatin1String("Deep"), "the Add form reads them too");
+
+    // One chapter listed 20,000 times, with 20,000 lines in the contents.
+    QByteArray lines;
+    for (int i = 0; i < 20000; ++i)
+        lines += "<navPoint><navLabel><text>L</text></navLabel><content src=\"c.xhtml#x\"/></navPoint>";
+    check(parallelShelfParseEpubBytes(smallEpub("<title>T</title>", "",
+              QByteArray("<itemref idref=\"c\"/>").repeated(20000), lines, text), &book, &err)
+              && book.chapters.size() == 1, "a chapter listed many times is read once");
+
+    // Very long names, and very many of them.
+    QByteArray people;
+    for (int i = 0; i < 20000; ++i)
+        people += "<creator>A" + QByteArray::number(i) + "</creator>";
+    check(parallelShelfParseEpubBytes(smallEpub("<title>" + QByteArray(200000, 'x') + "</title>" + people, "", "",
+              "", text), &book, &err) && book.title.size() == kParallelShelfEpubMaxTitleChars
+              && book.author.count(QLatin1Char('A')) <= kParallelShelfEpubMaxAuthors,
+          "a long title is cut, and so is a long list of authors");
+    QByteArray attributes;
+    for (int i = 0; i < 60000; ++i)
+        attributes += " a" + QByteArray::number(i) + "=\"\"";
+    parallelShelfParseEpubBytes(smallEpub("<title" + attributes + ">T</title>", "", "", "", text), &book, &err);
+    check(!parallelShelfParseEpubBytes(buildTestZip({ { QByteArray(5000, 'd') + "/c.opf", "x", 8, 0, 0, false, 0 } }),
+              &book, &err), "a file name of 5,000 letters is refused");
+
+    // A paragraph for every four letters.
+    check(!parallelShelfParseEpubBytes(smallEpub("<title>T</title>", "", "", "",
+              QByteArray("<hr>x").repeated(300000)), &book, &err) && err.contains(QLatin1String("paragraphs")),
+          "a book of endless paragraphs is refused");
+    check(t.elapsed() < 20000, "books made to harm are done with quickly");
+    std::printf("EPUB_HARM_OK ms=%lld\n", static_cast<long long>(t.elapsed()));
+
+    // One endless paragraph is shown as several, with nothing lost and its bold text still bold.
+    const QByteArray words = QByteArray("word ").repeated(20000);
+    const QVector<ParallelShelfEpubBlock> parts =
+        parallelShelfParseXhtmlBlocks("<html><body><blockquote><p><b>" + words + "</b></p></blockquote></body></html>");
+    QString joined;
+    bool alike = parts.size() > 3;
+    for (const ParallelShelfEpubBlock &part : parts) {
+        alike = alike && part.kind == QLatin1String("quote") && part.text.size() < kParallelShelfEpubMaxBlockChars + 3000
+            && part.text.startsWith(QLatin1String("<b>")) && part.text.endsWith(QLatin1String("</b>"));
+        joined += part.text.mid(3, part.text.size() - 7) + QLatin1Char(' ');
+    }
+    check(alike && joined == QString::fromLatin1(words), "a very long paragraph is cut into equal ones");
     alarm(0);
 }
 
@@ -1068,6 +1156,7 @@ int main(int argc, char **argv)
     testXhtmlBlocks();
     testAttrParserTerminates();
     testEntityDecoderLinear();
+    testBooksMadeToHarm();
     testSyntheticEpub2And3();
     testEpubFolderShare();
     testPdfTextPostProcessing();

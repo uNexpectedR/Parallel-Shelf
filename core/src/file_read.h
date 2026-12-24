@@ -308,6 +308,14 @@ inline qint64 parallelShelfFileSize(const QString &raw)
     return info.size();
 }
 
+// The key that signs your books is for you alone, not for other users of this
+// computer. (Older versions let everybody read it.)
+inline void parallelShelfKeepKeyPrivate(const QString &resolved)
+{
+    if (resolved.endsWith(QLatin1String("/publisher.json")))
+        QFile::setPermissions(resolved, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
+
 inline QString parallelShelfReadPiece(const QString &raw, qint64 offset, qint64 size)
 {
     if (offset < 0 || size <= 0 || !parallelShelfBoundsOk(offset, size))
@@ -327,6 +335,7 @@ inline QString parallelShelfReadPiece(const QString &raw, qint64 offset, qint64 
     const QString resolved = parallelShelfResolvePath(raw);
     if (resolved.isEmpty())
         return QString();
+    parallelShelfKeepKeyPrivate(resolved);
     QFile file(resolved);
     if (!file.open(QIODevice::ReadOnly))
         return QString();
@@ -395,6 +404,7 @@ inline bool parallelShelfWritePiece(const QString &raw, qint64 offset, const QSt
     if (offset == 0) {
         if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
             return false;
+        parallelShelfKeepKeyPrivate(resolved);
         return file.write(bytes) == bytes.size();
     }
     if (!file.open(QIODevice::ReadWrite))

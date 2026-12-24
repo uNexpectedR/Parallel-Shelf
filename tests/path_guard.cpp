@@ -174,6 +174,19 @@ int main(int argc, char **argv)
     check(parallelShelfAllowWrite(cacheOut), "write into cacheDir allowed");
     check(parallelShelfWritePiece(cacheOut, 0, QStringLiteral("%PDF-cache-ok")),
           "writePiece into cacheDir succeeds");
+
+    // The key that signs your books: nobody else on this computer reads it.
+    const QString key = QFileInfo(cacheOut).absolutePath() + QStringLiteral("/publisher.json");
+    const QFileDevice::Permissions others = QFileDevice::ReadGroup | QFileDevice::ReadOther;
+    check(writeRawFile(key, "{}"), "a key file of an older version");
+    QFile::setPermissions(key, QFile::permissions(key) | others);
+    check(parallelShelfReadPiece(key, 0, 10) == QStringLiteral("{}")
+              && !(QFile::permissions(key) & others), "is made private when it is read");
+    QFile::remove(key);
+    check(parallelShelfWritePiece(key, 0, QStringLiteral("{\"seed\":1}"))
+              && !(QFile::permissions(key) & others)
+              && (QFile::permissions(key) & QFileDevice::WriteOwner), "a new key file is private");
+    QFile::remove(key);
     check(parallelShelfFileSize(cacheOut) == 13, "fileSize of written cache file");
     check(parallelShelfReadPiece(cacheOut, 0, 13) == QLatin1String("%PDF-cache-ok"),
           "readPiece of written cache file");

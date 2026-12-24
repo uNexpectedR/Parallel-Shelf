@@ -42,6 +42,25 @@ Item {
             compare(Object.keys(files.coverInFlight).length, 0, "nothing is left behind")
         }
 
+        // The core does not wait for a slow page: it is asked again until the
+        // cover is there, and whoever wanted it hears once.
+        function test_a_slow_cover_is_asked_for_again() {
+            var files = createTemporaryObject(filesMaker, root)
+            var calls = 0
+            files.caller = function (module, method, args, cb) {
+                cb(++calls < 3 ? { ok: false, error: "Still drawing this cover." }
+                               : { ok: true, value: { dataUrl: "data:image/png;base64,AA==" } })
+            }
+            var got = []
+            function take(cover, err) { got.push(cover ? cover.dataUrl : err) }
+            files.drawCover("zDvSlow", 276, "", take)
+            files.drawCover("zDvSlow", 276, "", take)
+            compare(got.length, 0)
+            tryVerify(function () { return got.length === 2 }, 3000)
+            compare(got[0], "data:image/png;base64,AA==")
+            compare(calls, 3, "both share the calls")
+        }
+
         function test_pages_drawn_over_and_over() {
             var files = createTemporaryObject(filesMaker, root)
             churn(files, function (n, done) { files.renderPageDataUrl("zDvBook", n, 640, done) },

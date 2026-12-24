@@ -544,7 +544,8 @@ Item {
     function coverMissFinal(err) {
         err = String(err || "")
         return err.indexOf("No local copy") >= 0 || err.indexOf("No cover picture") >= 0
-            || err.indexOf("Not a PDF or EPUB") >= 0
+            || err.indexOf("Not a PDF or EPUB") >= 0 || err.indexOf("takes too long") >= 0
+            || err.indexOf("Still drawing") >= 0
     }
 
     // Page 1 of a PDF at card size, drawn and saved on disk by core
@@ -1023,7 +1024,7 @@ Item {
         function heldHere(w) {
             return !!(w && w.cid && mineCids[String(w.cid)])
         }
-        var combined = Catalog.uniqueCards(Catalog.dropSameFile(mine.concat(others), heldHere), heldHere)
+        var combined = Catalog.uniqueCards(Catalog.dropSameFile(mine.concat(others), heldHere, library.sharerOf), heldHere)
         var nextMine = []
         var nextOthers = []
         for (i = 0; i < combined.length; i++) {

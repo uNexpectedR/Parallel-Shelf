@@ -6,6 +6,7 @@
 
 #include <QByteArray>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
@@ -14,6 +15,7 @@
 #include <QList>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
@@ -36,6 +38,16 @@ inline constexpr uint64_t kParallelShelfEpubMaxEntryBytes = 16ULL * 1024ULL * 10
 inline constexpr uint64_t kParallelShelfEpubMaxTotalBytes = 64ULL * 1024ULL * 1024ULL;
 inline constexpr uint64_t kParallelShelfEpubMaxRatio = 200ULL;
 inline constexpr uint64_t kParallelShelfEpubMaxZipBytes = 70ULL * 1024ULL * 1024ULL;
+// Books come from strangers. These are far above any real book, and keep a small file made to do
+// harm from holding up the core or filling its memory.
+inline constexpr uint64_t kParallelShelfEpubMaxReadBytes = 4ULL * kParallelShelfEpubMaxZipBytes;
+inline constexpr int kParallelShelfEpubMaxNameChars = 1024;
+inline constexpr int kParallelShelfEpubMaxTitleChars = 300;
+inline constexpr int kParallelShelfEpubMaxAuthors = 50;
+inline constexpr int kParallelShelfEpubMaxItems = 5000;       // files, chapters
+inline constexpr int kParallelShelfEpubMaxTocEntries = 10000;
+inline constexpr int kParallelShelfEpubMaxBlocks = 200000;    // paragraphs, in the whole book
+inline constexpr int kParallelShelfEpubMaxBlockChars = 20000; // a longer paragraph is shown as several
 
 struct ParallelShelfZipEntry {
     QString name;
@@ -52,6 +64,51 @@ struct ParallelShelfZipArchive {
     QVector<ParallelShelfZipEntry> entries;
     QHash<QString, int> indexByName;
     uint64_t totalInflated = 0;
+    uint64_t totalRead = 0;     // packed bytes read, the same file each time again
+};
+
+// XML from a stranger's book. Qt reads one tag in time that grows with the square of its attributes,
+// and its readElementText calls itself for every level of nesting, until the core crashes. So it gets
+// the text in pieces: no single tag may be longer than four of them, and all of it has three seconds.
+class ParallelShelfXmlReader : public QXmlStreamReader {
+public:
+    explicit ParallelShelfXmlReader(const QByteArray &bytes) : m_bytes(bytes) { m_time.start(); }
+
+    // On to the next token; false when there is none, or the limits are reached.
+    bool more()
+    {
+        for (int waits = 0; m_time.elapsed() < 3000;) {
+            const TokenType token = readNext();
+            if (token != Invalid)
+                return token != EndDocument;
+            if (error() != PrematureEndOfDocumentError || m_pos >= m_bytes.size() || ++waits > 4)
+                return false;
+            addData(m_bytes.mid(m_pos, kPiece));
+            m_pos += kPiece;
+        }
+        return false;
+    }
+
+    // The text inside the element just opened, without tags, cut to a title's length.
+    QString textInside()
+    {
+        QString text;
+        for (int depth = 1; depth > 0 && more();) {
+            if (isStartElement())
+                ++depth;
+            else if (isEndElement())
+                --depth;
+            else if ((isCharacters() || isEntityReference()) && text.size() < kParallelShelfEpubMaxTitleChars)
+                text += this->text().left(kParallelShelfEpubMaxTitleChars);
+        }
+        return text.left(kParallelShelfEpubMaxTitleChars);
+    }
+
+private:
+    static constexpr qsizetype kPiece = 64 * 1024;
+    QByteArray m_bytes;
+    qsizetype m_pos = 0;
+    QElapsedTimer m_time;
 };
 
 struct ParallelShelfEpubBlock {
@@ -86,7 +143,7 @@ inline uint32_t parallelShelfReadU32LE(const uchar *p)
 
 inline bool parallelShelfZipEntryNameValid(const QString &name, QString *errorOut = nullptr)
 {
-    if (name.isEmpty() || name.contains(QChar(0))) {
+    if (name.isEmpty() || name.contains(QChar(0)) || name.size() > kParallelShelfEpubMaxNameChars) {
         if (errorOut) *errorOut = QStringLiteral("EPUB contains an invalid entry name.");
         return false;
     }
@@ -313,6 +370,12 @@ inline bool parallelShelfZipReadEntry(ParallelShelfZipArchive *arc,
     const uint64_t dataPos = lhPos + 30ULL + localNameLen + localExtraLen;
     if (dataPos + static_cast<uint64_t>(e.compSize) > sz) {
         if (errorOut) *errorOut = QStringLiteral("EPUB entry data is truncated.");
+        return false;
+    }
+
+    arc->totalRead += e.compSize;
+    if (arc->totalRead > kParallelShelfEpubMaxReadBytes) {
+        if (errorOut) *errorOut = QStringLiteral("EPUB asks for the same files too often.");
         return false;
     }
 
@@ -786,7 +849,15 @@ inline QVector<ParallelShelfEpubBlock> parallelShelfParseXhtmlBlocks(
             const QChar c = decoded.at(k);
             if (c == QChar(0x00AD))
                 continue;
-            if (c.isSpace() || c == QChar(0x00A0)) {
+            const bool space = c.isSpace() || c == QChar(0x00A0);
+            // The view measures a paragraph again for every page it cuts from it: minutes for a very long one.
+            if (curBuf.size() > kParallelShelfEpubMaxBlockChars
+                    && (space || curBuf.size() > kParallelShelfEpubMaxBlockChars + 2000)) {
+                const QString kind = curKind;
+                flushBlock();
+                curKind = kind;
+            }
+            if (space) {
                 if (curHasNonSpace)
                     curPendingSpace = true;
                 continue;
@@ -865,7 +936,7 @@ inline QVector<ParallelShelfEpubBlock> parallelShelfParseXhtmlBlocks(
     };
 
     int i = 0;
-    while (i < n) {
+    while (i < n && blocks.size() <= kParallelShelfEpubMaxBlocks) {
         // Raw-text skip for <script> and <style>
         if (skipDepth > 0 && (skipTag == QLatin1String("script") || skipTag == QLatin1String("style"))) {
             const QString closePat = QStringLiteral("</") + skipTag;
@@ -1107,7 +1178,7 @@ inline QVector<ParallelShelfEpubTocEntry> parallelShelfParseEpub3Nav(
     QString anchorText;
 
     int i = 0;
-    while (i < n) {
+    while (i < n && tocEntries.size() + fallbackEntries.size() < kParallelShelfEpubMaxTocEntries) {
         const int lt = src.indexOf(QLatin1Char('<'), i);
         if (lt < 0) {
             if (inAnchor)
@@ -1184,7 +1255,7 @@ inline QVector<ParallelShelfEpubTocEntry> parallelShelfParseEpub3Nav(
                 QString frag;
                 const QString resolved = parallelShelfEpubResolvePath(navDir, anchorHref, &frag);
                 const QString label = parallelShelfEpubCollapseSpaces(
-                    parallelShelfDecodeHtmlEntities(anchorText));
+                    parallelShelfDecodeHtmlEntities(anchorText)).left(kParallelShelfEpubMaxTitleChars);
                 if (!resolved.isEmpty() && !label.isEmpty()) {
                     if (navIsToc)
                         tocEntries.push_back({ label, resolved, frag });
@@ -1214,9 +1285,9 @@ inline QVector<ParallelShelfEpubTocEntry> parallelShelfParseEpub2Ncx(
     QVector<Frame> stack;
     bool inNavLabel = false;
 
-    QXmlStreamReader xml(ncxBytes);
-    while (!xml.atEnd()) {
-        const auto tok = xml.readNext();
+    ParallelShelfXmlReader xml(ncxBytes);
+    while (entries.size() < kParallelShelfEpubMaxTocEntries && xml.more()) {
+        const auto tok = xml.tokenType();
         if (tok == QXmlStreamReader::StartElement) {
             const QString tag = xml.name().toString().toLower();
             if (tag == QLatin1String("navpoint")) {
@@ -1226,7 +1297,7 @@ inline QVector<ParallelShelfEpubTocEntry> parallelShelfParseEpub2Ncx(
             } else if (tag == QLatin1String("text") && inNavLabel && !stack.isEmpty()) {
                 const QString t = parallelShelfEpubCollapseSpaces(
                     parallelShelfDecodeHtmlEntities(
-                        xml.readElementText(QXmlStreamReader::IncludeChildElements)));
+                        xml.textInside()));
                 if (!t.isEmpty() && stack.last().label.isEmpty())
                     stack.last().label = t;
             } else if (tag == QLatin1String("content") && !stack.isEmpty()) {
@@ -1312,9 +1383,9 @@ inline QString parallelShelfEpubFindOpfPath(const QByteArray &containerBytes)
 {
     QString opfPath;
     QString firstRoot;
-    QXmlStreamReader xml(containerBytes);
-    while (!xml.atEnd()) {
-        if (xml.readNext() == QXmlStreamReader::StartElement
+    ParallelShelfXmlReader xml(containerBytes);
+    while (xml.more()) {
+        if (xml.isStartElement()
                 && xml.name().toString().compare(QLatin1String("rootfile"), Qt::CaseInsensitive) == 0) {
             const QString fullPath = xml.attributes().value(QLatin1String("full-path")).toString().trimmed();
             const QString mediaType = xml.attributes().value(QLatin1String("media-type")).toString().trimmed();
@@ -1382,10 +1453,10 @@ inline bool parallelShelfParseEpubBytes(const QByteArray &epubBytes,
     QStringList authors;
 
     {
-        QXmlStreamReader xml(opfBytes);
+        ParallelShelfXmlReader xml(opfBytes);
         bool inMetadata = false;
-        while (!xml.atEnd()) {
-            const auto tok = xml.readNext();
+        while (xml.more()) {
+            const auto tok = xml.tokenType();
             if (tok == QXmlStreamReader::StartElement) {
                 const QString tag = xml.name().toString().toLower();
                 if (tag == QLatin1String("metadata")) {
@@ -1393,21 +1464,21 @@ inline bool parallelShelfParseEpubBytes(const QByteArray &epubBytes,
                 } else if (inMetadata && tag == QLatin1String("title")) {
                     const QString t = parallelShelfEpubCollapseSpaces(
                         parallelShelfDecodeHtmlEntities(
-                            xml.readElementText(QXmlStreamReader::IncludeChildElements)));
+                            xml.textInside()));
                     if (!t.isEmpty() && bookOut->title.isEmpty())
                         bookOut->title = t;
                 } else if (inMetadata && tag == QLatin1String("creator")) {
                     const QString a = parallelShelfEpubCollapseSpaces(
                         parallelShelfDecodeHtmlEntities(
-                            xml.readElementText(QXmlStreamReader::IncludeChildElements)));
-                    if (!a.isEmpty() && !authors.contains(a))
+                            xml.textInside()));
+                    if (!a.isEmpty() && authors.size() < kParallelShelfEpubMaxAuthors && !authors.contains(a))
                         authors.append(a);
                 } else if (inMetadata && tag == QLatin1String("meta")) {
                     const QString name = xml.attributes().value(QLatin1String("name")).toString().trimmed().toLower();
                     const QString content = xml.attributes().value(QLatin1String("content")).toString().trimmed();
                     if (name == QLatin1String("cover") && !content.isEmpty() && metaCoverRef.isEmpty())
                         metaCoverRef = content;
-                } else if (tag == QLatin1String("item")) {
+                } else if (tag == QLatin1String("item") && manifestList.size() < kParallelShelfEpubMaxItems) {
                     ManifestItem item;
                     item.id = xml.attributes().value(QLatin1String("id")).toString().trimmed();
                     item.rawHref = xml.attributes().value(QLatin1String("href")).toString().trimmed();
@@ -1432,7 +1503,7 @@ inline bool parallelShelfParseEpubBytes(const QByteArray &epubBytes,
                         spineTocId = toc;
                 } else if (tag == QLatin1String("itemref")) {
                     const QString idref = xml.attributes().value(QLatin1String("idref")).toString().trimmed();
-                    if (!idref.isEmpty())
+                    if (!idref.isEmpty() && spineIdrefs.size() < kParallelShelfEpubMaxItems)
                         spineIdrefs.append(idref);
                 } else if (tag == QLatin1String("reference")) {
                     const QString type = xml.attributes().value(QLatin1String("type")).toString().trimmed().toLower();
@@ -1551,13 +1622,16 @@ inline bool parallelShelfParseEpubBytes(const QByteArray &epubBytes,
     };
 
     // 5. Convert each spine XHTML into chapters/blocks
+    QSet<QString> readPaths;
+    qsizetype blockCount = 0;
     for (const QString &idref : spineIdrefs) {
         const auto mit = manifestById.constFind(idref);
         if (mit == manifestById.constEnd())
             continue;
         const ManifestItem &item = mit.value();
-        if (!zip.indexByName.contains(item.path))
-            continue;
+        if (!zip.indexByName.contains(item.path) || readPaths.contains(item.path))
+            continue;                    // (a file is in the spine once)
+        readPaths.insert(item.path);
 
         QByteArray xhtmlBytes;
         QString readErr;
@@ -1580,6 +1654,11 @@ inline bool parallelShelfParseEpubBytes(const QByteArray &epubBytes,
             parallelShelfParseXhtmlBlocks(xhtmlBytes, &idToBlock);
         if (blocks.isEmpty())
             continue;
+        blockCount += blocks.size();
+        if (blockCount > kParallelShelfEpubMaxBlocks) {
+            if (errorOut) *errorOut = QStringLiteral("EPUB has too many paragraphs.");
+            return false;
+        }
 
         const QVector<ParallelShelfEpubTocEntry> fileToc = tocByPath.value(item.path);
         if (fileToc.size() >= 2) {

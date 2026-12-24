@@ -56,7 +56,7 @@ function hasSandboxImagesApi(api) {
 }
 
 function isSandboxImageUrl(url) {
-    var s = String(url || "").replace(/^\s+|\s+$/g, "")
+    var s = String(url || "").trim()
     return s.indexOf("image://sandbox-media/") === 0
 }
 
@@ -74,7 +74,7 @@ function estimateDataUrlBytes(dataUrl) {
 }
 
 function pageCacheKey(cid, page, width) {
-    var cleanCid = String(cid || "").replace(/^\s+|\s+$/g, "")
+    var cleanCid = String(cid || "").trim()
     if (!cleanCid) return ""
     var n = Math.max(0, Math.floor(Number(page) || 0))
     var w = Math.max(400, Math.min(2400, Math.floor(Number(width) || 640)))
@@ -83,13 +83,13 @@ function pageCacheKey(cid, page, width) {
 
 // A PDF's cover drawn at card size (not a reader page: those use pageCacheKey).
 function pdfCoverCacheKey(cid) {
-    var cleanCid = String(cid || "").replace(/^\s+|\s+$/g, "")
+    var cleanCid = String(cid || "").trim()
     if (!cleanCid) return ""
     return "pdf-cover:" + cleanCid
 }
 
 function epubCoverCacheKey(cid) {
-    var cleanCid = String(cid || "").replace(/^\s+|\s+$/g, "")
+    var cleanCid = String(cid || "").trim()
     if (!cleanCid) return ""
     return "epub-cover:" + cleanCid
 }
@@ -111,7 +111,7 @@ function resolveSandboxDataUrl(dataUrl, sourceForFn) {
     var sandboxUrl = ""
     if (typeof sourceForFn === "function") {
         try {
-            sandboxUrl = String(sourceForFn(raw) || "").replace(/^\s+|\s+$/g, "")
+            sandboxUrl = String(sourceForFn(raw) || "").trim()
         } catch (e) {
             sandboxUrl = ""
         }
@@ -145,7 +145,7 @@ function lookupCachedSandboxImage(registry, cacheKey) {
 function registerSandboxImage(registry, cacheKey, sandboxUrl) {
     if (!registry || !registry.byKey || !registry.keyByUrl) return
     var k = String(cacheKey || "")
-    var u = String(sandboxUrl || "").replace(/^\s+|\s+$/g, "")
+    var u = String(sandboxUrl || "").trim()
     if (!k || !isSandboxImageUrl(u)) return
     safeMapSet(registry.byKey, k, u)
     safeMapSet(registry.keyByUrl, u, k)
@@ -153,7 +153,7 @@ function registerSandboxImage(registry, cacheKey, sandboxUrl) {
 
 function retainSandboxImage(registry, sandboxUrl) {
     if (!registry || !registry.refs) return 0
-    var u = String(sandboxUrl || "").replace(/^\s+|\s+$/g, "")
+    var u = String(sandboxUrl || "").trim()
     if (!u || u.indexOf("image://") !== 0) return 0
     var next = Number(safeMapGet(registry.refs, u) || 0) + 1
     safeMapSet(registry.refs, u, next)
@@ -162,7 +162,7 @@ function retainSandboxImage(registry, sandboxUrl) {
 
 function releaseSandboxImage(registry, sandboxUrl, releaseFn) {
     if (!registry || !registry.refs) return false
-    var u = String(sandboxUrl || "").replace(/^\s+|\s+$/g, "")
+    var u = String(sandboxUrl || "").trim()
     if (!u || u.indexOf("image://") !== 0) return false
     var cur = Number(safeMapGet(registry.refs, u) || 0)
     if (cur <= 0) return false

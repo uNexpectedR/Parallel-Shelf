@@ -794,7 +794,17 @@ Item {
         }
         var list = typeof done === "function" ? [done] : []
         files.coverInFlight[key] = list
-        files.caller("parallel_shelf_core", "drawCover", [cid, w, String(dest || "")], function (r) {
+        files.askForCover(key, [cid, w, String(dest || "")], list, Date.now())
+    }
+
+    // The core does not wait for a slow page: it says so, and is asked again.
+    Component { id: coverAgain; Timer { property var ask; interval: 500; running: true; onTriggered: { ask(); destroy() } } }
+    function askForCover(key, args, list, since) {
+        files.caller("parallel_shelf_core", "drawCover", args, function (r) {
+            if (r && String(r.error || "").indexOf("Still drawing") >= 0 && Date.now() - since < 60000) {
+                coverAgain.createObject(files, { ask: function () { files.askForCover(key, args, list, since) } })
+                return
+            }
             var mine = files.coverInFlight[key] || list
             files.coverInFlight = Catalog.without(files.coverInFlight, key)
             var cover = (r && r.ok && r.value && typeof r.value === "object"

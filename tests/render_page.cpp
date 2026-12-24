@@ -1,3 +1,4 @@
+#include "cover_draw.h"
 #include "file_read.h"
 #include "page_render.h"
 
@@ -14,7 +15,7 @@
 #include <QThread>
 #include <cstdio>
 
-static QByteArray makeMinimalValidPdf()
+static QByteArray makeMinimalValidPdf(const QByteArray &pageSize = "612 792")
 {
     const QByteArray stream("0 0 0 rg 50 50 400 400 re f\n");
     QByteArray out("%PDF-1.4\n");
@@ -26,7 +27,7 @@ static QByteArray makeMinimalValidPdf()
     };
     addObj("<< /Type /Catalog /Pages 2 0 R >>");
     addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-    addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>");
+    addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + pageSize + "] /Contents 4 0 R >>");
     addObj("<< /Length " + QByteArray::number(stream.size()) + " >>\nstream\n" + stream + "endstream");
     const int xrefPos = out.size();
     out += "xref\n0 " + QByteArray::number(offsets.size()) + "\n";
@@ -100,6 +101,84 @@ static bool wakesWithoutWaiting(const QString &dir)
     return started && took < 1500 && in.open(QIODevice::ReadOnly) && in.readAll() == "-v\n";
 }
 
+// A PDF from a stranger: a page may claim any size, and may take for ever to draw. Neither may fill
+// the memory or keep the core busy for long.
+static bool harmfulPdfIsBounded(const QString &dir)
+{
+    const QStringList tools = parallelShelfPresentTools(parallelShelfPdftoppmCandidates());
+    const QString pdf = dir + QStringLiteral("/tall.pdf");
+    const QString prefix = dir + QStringLiteral("/tall");
+    QFile out(pdf);
+    if (tools.isEmpty() || !out.open(QIODevice::WriteOnly) || out.write(makeMinimalValidPdf("10 14400")) < 0)
+        return false;
+    out.close();
+    const QStringList wide = { QStringLiteral("-f"), QStringLiteral("1"), QStringLiteral("-l"), QStringLiteral("1"),
+                               QStringLiteral("-scale-to-x"), QStringLiteral("400"),
+                               QStringLiteral("-scale-to-y"), QStringLiteral("-1"), pdf };
+    const bool drawn = parallelShelfDrawPng(tools.first(), wide, prefix, QDeadlineTimer(10000));
+    const QImage picture(prefix + QStringLiteral(".png"));
+    if (!drawn || picture.width() != 400 || picture.height() > 8000) {
+        std::fprintf(stderr, "tall page: drawn=%d %dx%d\n", int(drawn), picture.width(), picture.height());
+        return false;
+    }
+    // A tool that never ends: every try together stays within the time.
+    const QString slow = dir + QStringLiteral("/endless-tool");
+    QFile tool(slow);
+    if (!tool.open(QIODevice::WriteOnly) || tool.write("#!/bin/sh\nexec sleep 30\n") < 0)
+        return false;
+    tool.close();
+    tool.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    QElapsedTimer timer;
+    timer.start();
+    const QDeadlineTimer until(1000);
+    const bool ended = parallelShelfDrawPng(slow, wide, prefix, until) || parallelShelfDrawPng(slow, wide, prefix, until);
+    return !ended && timer.elapsed() < 3500;
+}
+
+// The core does not wait for a cover that takes long: it answers at once and is asked again. One
+// that takes too long is given up, and not tried again.
+static bool slowCoverHoldsNobodyUp(const QString &dir, const QString &cid)
+{
+    const QByteArray before = qgetenv("PARALLEL_SHELF_PDFTOPPM");
+    const auto ask = [&](int width, qint64 *longest) {
+        QString error = kParallelShelfCoverStillDrawing;
+        QString png;
+        for (int i = 0; i < 100 && error == kParallelShelfCoverStillDrawing; ++i) {
+            QElapsedTimer timer;
+            timer.start();
+            error.clear();
+            png = parallelShelfRenderCoverPng(cid, width, &error, QDeadlineTimer(2500));
+            *longest = qMax(*longest, timer.elapsed());
+            QThread::msleep(50);
+        }
+        return png.isEmpty() ? error : png;
+    };
+    // A second and a half late, but it arrives.
+    const QStringList real = parallelShelfPresentTools(parallelShelfPdftoppmCandidates());
+    const QString late = dir + QStringLiteral("/late-tool");
+    QFile tool(late);
+    if (real.isEmpty() || !tool.open(QIODevice::WriteOnly)
+            || tool.write("#!/bin/sh\nsleep 1.5\nexec \"" + QFile::encodeName(real.first()) + "\" \"$@\"\n") < 0)
+        return false;
+    tool.close();
+    tool.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    qint64 longest = 0;
+    qputenv("PARALLEL_SHELF_PDFTOPPM", QFile::encodeName(late));
+    const QString arrived = ask(301, &longest);
+    qputenv("PARALLEL_SHELF_PDFTOPPM", QFile::encodeName(dir + QStringLiteral("/endless-tool")));
+    const QString never = ask(311, &longest);
+    qint64 again = 0;
+    const QString still = ask(311, &again);
+    if (before.isNull())
+        qunsetenv("PARALLEL_SHELF_PDFTOPPM");
+    else
+        qputenv("PARALLEL_SHELF_PDFTOPPM", before);
+    std::printf("COVER longest call %lld ms, asked again %lld ms\n", static_cast<long long>(longest),
+                static_cast<long long>(again));
+    return QImage(arrived).width() == 301 && longest < 1300 && never.contains(QLatin1String("too long"))
+        && still == never && again < 200;
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -121,6 +200,11 @@ int main(int argc, char **argv)
         return 1;
     }
     std::printf("WAKE_OK the tool is started without waiting for it\n");
+    if (!harmfulPdfIsBounded(tmpHome.path())) {
+        std::fprintf(stderr, "HARM_FAIL a harmful PDF is not kept within limits\n");
+        return 1;
+    }
+    std::printf("HARM_OK a harmful PDF is kept within limits\n");
     qputenv("HOME", tmpHome.path().toLocal8Bit());
     qunsetenv("XDG_CACHE_HOME");
     qunsetenv("XDG_DATA_HOME");
@@ -176,6 +260,10 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "RENDER_FAIL writeHold dest=%s\n", qPrintable(destPdf));
         return 1;
     }
+    if (!slowCoverHoldsNobodyUp(tmpHome.path(), cid)) {
+        std::fprintf(stderr, "HARM_FAIL a slow cover holds up the core\n");
+        return 1;
+    }
 
     {
         const QString root = home + QStringLiteral("/mac-unpack");
@@ -215,6 +303,18 @@ int main(int argc, char **argv)
         if (!hit || sibling || !parallelShelfPpmLooksPresent(ppm)) {
             std::fprintf(stderr, "FIND_FAIL hit=%d sibling=%d present=%d\n",
                          int(hit), int(sibling), int(parallelShelfPpmLooksPresent(ppm)));
+            return 1;
+        }
+        // Not from a folder everybody can write to, nor from above it.
+        const QFileDevice::Permissions before = QFile::permissions(root);
+        QFile::setPermissions(root, before | QFileDevice::WriteOther);
+        QStringList open;
+        parallelShelfCollectFromPluginFile(&open,
+                root + QStringLiteral("/variants/darwin-arm64/parallel_shelf_core_plugin.dylib"));
+        QFile::setPermissions(root, before);
+        if (!open.contains(ppm) || open.contains(root + QStringLiteral("/bin/pdftoppm"))
+                || open.contains(home + QStringLiteral("/bin/pdftoppm"))) {
+            std::fprintf(stderr, "FIND_FAIL looks in a folder open to everybody\n");
             return 1;
         }
         bool relOk = false;

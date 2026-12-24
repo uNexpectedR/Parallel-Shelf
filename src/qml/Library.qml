@@ -7760,6 +7760,9 @@ Item {
             }
             fetchedBatchForAdd = kept
         }
+        // A shared download is not copied: for a book on your shelf this is the
+        // only file (its list failed, or was cancelled, after it got there).
+        if (onlyMine(works).some(function (w) { return cardSource(w) === p || cardHold(w) === p })) return
         call("parallel_shelf_core", "discardStaged", [p], function (r) {
             log("discard staged download: " + (r && r.ok ? "removed" : "kept") + " " + Catalog.fileNameOf(p))
         }, 15000)

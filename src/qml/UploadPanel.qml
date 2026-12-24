@@ -265,6 +265,8 @@ Rectangle {
 
     function applyChainFile(stagedPath, bytesLen, lezCid, lnsName, sourceLabel) {
         var path = Catalog.pathOf(stagedPath)
+        panel.batchItems = []       // a list left open: its downloads made way for this one
+        panel.batchNote = ""
         panel.chainCid = lezCid ? Catalog.validChainCid(lezCid) : ""
         panel.chainName = (lnsName && Catalog.isValidLnsName(lnsName)) ? lnsName : ""
         chosen = path
@@ -500,6 +502,11 @@ Rectangle {
                 readonly property string rowStatus: modelData ? String(modelData.status || "ready") : "ready"
                 readonly property string rowError: modelData ? String(modelData.error || "") : ""
                 readonly property bool rowLocked: panel.batchSharing || panel.busy || rowStatus === "shared"
+                // modelData is a copy: what you typed is in batchItems.
+                function typed(what) {
+                    var item = (panel.batchItems || [])[batchRow.index]
+                    return item ? String(item[what] || "") : ""
+                }
 
                 width: batchList.width
                 height: batchRowCol.implicitHeight + 16
@@ -530,7 +537,7 @@ Rectangle {
                             enabled: !batchRow.rowLocked
                             placeholder: "Title"
                             maximumLength: Catalog.TITLE_MAX
-                            text: batchRow.modelData ? String(batchRow.modelData.title || "") : ""
+                            text: batchRow.typed("title")
                             onTextChanged: {
                                 if (panel.batchItems && panel.batchItems[batchRow.index])
                                     panel.batchItems[batchRow.index].title = text
@@ -559,7 +566,7 @@ Rectangle {
                         enabled: !batchRow.rowLocked
                         placeholder: "Author"
                         maximumLength: Catalog.AUTHOR_MAX
-                        text: batchRow.modelData ? String(batchRow.modelData.author || "") : ""
+                        text: batchRow.typed("author")
                         onTextChanged: {
                             if (panel.batchItems && panel.batchItems[batchRow.index])
                                 panel.batchItems[batchRow.index].author = text

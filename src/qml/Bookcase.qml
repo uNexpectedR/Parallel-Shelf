@@ -532,6 +532,7 @@ Item {
         } else {
             bay.spineRows = []
             bay.syncWorkModel()
+            if (bay.staggerQueue.length) staggerTimer.start()
             if (!bay.graceOver && !graceTimer.running && (bay.works || []).length > 0)
                 graceTimer.start()
         }

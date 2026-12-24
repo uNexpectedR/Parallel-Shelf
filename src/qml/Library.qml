@@ -269,8 +269,8 @@ Item {
         return false
     }
     readonly property bool hasKeptWorks: {
-        var _ = lib.keptRev
-        return Catalog.readKept(saved.kept).length > 0
+        var _ = lib.keptRev, hidden = privateCids()
+        return Catalog.readKept(saved.kept).some(function (w) { return hidden.indexOf(w.cid) < 0 })
     }
     readonly property bool hasAnnounceWorks: hasOwnWorks || hasKeptWorks
 

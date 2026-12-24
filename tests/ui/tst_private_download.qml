@@ -172,6 +172,19 @@ Item {
             verify(sent(plain.cid))
         }
 
+        // Kept, but nobody else lists them: a list sent now would have no books in it.
+        function test_with_private_books_only_nothing_is_sent() {
+            var ben = install(), cid = publish(ben, "Only Mine", "only-mine.txt", "Only for me.\n").cid
+            ben.shelf.library.downloadPrivately(shown(ben, cid), false)
+            tryVerify(function () { return ben.shelf.library.isKept({ cid: cid }) }, 8000)
+            wait(700)       // the settings are written
+            network = createTemporaryObject(networkMaker, bench)
+            var later = install()
+            verify(later.shelf.library.isKept({ cid: cid }), "still here at the next start")
+            wait(2500)
+            compare(later.basecamp.calls.filter(function (c) { return c.method === "send" }).length, 0)
+        }
+
         function test_normal_and_cancel() {
             var ben = install()
             var work = publish(ben, "Open Book", "open.txt", "A book fetched the usual way.\n")

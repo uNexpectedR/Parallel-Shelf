@@ -2941,6 +2941,20 @@ function enrNetwork(enr) {
     return { 1: "twn", 2: "logos.test", 3: "logos.dev" }[cluster] || "cluster " + cluster
 }
 
+// How a book begins, out of its text blocks: from the first real paragraph on (title pages and
+// contents are short lines), as plain text, about `most` characters, cut between two words.
+function beginningOf(blocks, most) {
+    var lines = (blocks || []).map(function (b) {
+        return String(b && b.text || "").replace(/<br\s*\/?>/gi, " ").replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+            .replace(/&quot;/g, "\"").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim()
+    }).filter(function (t) { return !!t })
+    var first = lines.findIndex(function (t) { return t.length >= 160 })
+    var text = lines.slice(Math.max(0, first)).join("\n\n")
+    if (text.length <= most) return text
+    var cut = text.lastIndexOf(" ", most)
+    return text.slice(0, cut > most / 2 ? cut : most).replace(/[\s,;:]+$/, "") + " …"
+}
+
 // Raw bytes to text. Storage hands back bytes; books and titles are UTF-8.
 function utf8decode(bytes) {
     var s = String(bytes || "")

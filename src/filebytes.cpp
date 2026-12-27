@@ -108,6 +108,11 @@ QString FileBytes::stageShare(const QString &path) const
     return parallelShelfStageShare(path);
 }
 
+bool FileBytes::discardFetched(const QString &path) const
+{
+    return parallelShelfDiscardFetched(path);
+}
+
 bool FileBytes::discardStaged(const QString &path) const
 {
     return parallelShelfDiscardStaged(path);

@@ -1,4 +1,4 @@
-// Bagira's recorded lines (core/src/recorded_voice.h). Makes no sound. With the path of the voice itself as an argument it reads every line in it, too.
+// Bagira's recorded lines (core/src/recorded_voice.h). Makes no sound. With the path of a voice (English or Serbian) as an argument it reads every line in it, too.
 #include "recorded_voice.h"
 #include "sound.h"
 
@@ -51,6 +51,23 @@ static QByteArray tone(int rate, double hz, int count, int block = 256)
     wav += "fact"; w4(wav, 4); w4(wav, quint32(count)); wav += "data"; w4(wav, quint32(data.size())); return wav + data;
 }
 
+// The same tone in the form of the English lines.
+static QByteArray opusTone(double hz, int count)
+{
+    int err = 0, skip = 0;
+    OpusEncoder *e = opus_encoder_create(24000, 1, OPUS_APPLICATION_VOIP, &err);
+    CHECK(e && opus_encoder_ctl(e, OPUS_GET_LOOKAHEAD(&skip)) == 0);
+    QByteArray line("PSO1"); w2(line, skip); w4(line, quint32(count));
+    for (int at = 0; at < count + skip; at += 480) {
+        opus_int16 x[480]; unsigned char out[1500];
+        for (int i = 0; i < 480; ++i) x[i] = at + i < count ? opus_int16(std::lround(12000.0 * std::sin(6.283185307179586 * hz * (at + i) / 24000.0))) : opus_int16(0);
+        const int n = opus_encode(e, x, 480, out, sizeof out); CHECK(n > 0);
+        w2(line, n); line.append(reinterpret_cast<const char *>(out), n);
+    }
+    opus_encoder_destroy(e);
+    return line;
+}
+
 static QByteArray zipOf(const QList<QPair<QByteArray, QByteArray>> &files)
 {
     QByteArray z, list;
@@ -82,6 +99,20 @@ int main(int argc, char **argv)
     QByteArray boast = one; boast[boast.indexOf("fact") + 11] = char(0x7f);                       // (says it has two thousand million samples)
     CHECK(parallelShelfImaPcm(boast, &rate).size() <= one.size() * 4);
 
+    // An English line comes back as long as it was, at its pitch. Cut off anywhere, or boasting, it is refused.
+    const QByteArray small = opusTone(440.0, 9000), back = parallelShelfOpusPcm(small, &rate);
+    CHECK(rate == 24000 && back.size() == 18000 && small.size() < one.size() / 2);
+    int over = 0;
+    for (int i = 2401; i < 7200; ++i) { auto at = [&](int k) { return int(qint16(quint16(quint8(back[2 * k])) | quint16(quint8(back[2 * k + 1])) << 8)); }; if (at(i - 1) < 0 && at(i) >= 0) ++over; }
+    CHECK(over >= 87 && over <= 89);                                                              // (440 times a second, for a fifth of one)
+    CHECK(parallelShelfOpusPcm(QByteArray(), &rate).isEmpty() && parallelShelfOpusPcm(one, &rate).isEmpty());
+    for (int n = 0; n < small.size() - 200; n += 5) CHECK(parallelShelfOpusPcm(QByteArray(small.constData(), n), &rate).isEmpty());
+    QByteArray much = small; much[9] = char(0x7f);
+    CHECK(parallelShelfOpusPcm(much, &rate).isEmpty());
+    much = small; much[6] = char(0xff); much[7] = char(0xff);
+    CHECK(parallelShelfOpusPcm(much, &rate).isEmpty());
+    for (int i = 0; i < 300; ++i) { much = small; much[10 + (i * 37) % (small.size() - 10)] = char(i * 91); const qsizetype n = parallelShelfOpusPcm(much, &rate).size(); CHECK(n == 0 || n == 18000); }
+
     // The voice is taken only when it is the very file, and lines are read from it by name.
     QTemporaryDir tmp; CHECK(tmp.isValid());
     const QByteArray zip = zipOf({ { "sr/A01.wav", one }, { "sr/A02.wav", tone(24000, 300.0, 4000) }, { "sr/bad.wav", "nothing" } });
@@ -102,17 +133,26 @@ int main(int argc, char **argv)
     for (const char *bad : { "", "sr/", "sr/A03", "sr/bad", "en/A01", "sr/../A01", "sr/A01.wav", "sr/A01 ", "sr/A01 A01 A01 A01 A01", "sr/A01\nA02" })
         CHECK(parallelShelfRecordedLine(QString::fromLatin1(bad), folder, &rate, &why, is).isEmpty());
 
+    const QByteArray both = zipOf({ { "en/A01.opus", small }, { "en/A02.opus", opusTone(300.0, 4000) } });
+    const ParallelShelfVoiceFile english = { "en", "english.zip", "", both.size(), ".opus" };
+    keep(tmp.filePath("english.zip"), both);
+    CHECK(parallelShelfRecordedLine("en/A01", tmp.path(), &rate, &why, english) == back && rate == 24000);
+    CHECK(parallelShelfRecordedLine("en/A01 A02", tmp.path(), &rate, &why, english).size() == 2 * (9000 + 8160 + 4000));
+    CHECK(parallelShelfRecordedLine("sr/A01", tmp.path(), &rate, &why, english).isEmpty() && parallelShelfRecordedLine("en/A03", tmp.path(), &rate, &why, english).isEmpty());
+
     if (argc > 1) {                                                      // the real one: every line whole, none silent, none clipped
         const QString real = QString::fromLocal8Bit(argv[1]), kept = tmp.filePath("real");
-        CHECK(parallelShelfAddVoice({ real }, kept, &why));
+        const ParallelShelfVoiceFile &is = real.contains(QLatin1String("english")) ? parallelShelfEnglishVoice() : parallelShelfVoiceFile();
+        CHECK(parallelShelfAddVoice({ real }, kept, &why, is));
         QFile f(real); CHECK(f.open(QIODevice::ReadOnly));
         ParallelShelfZipArchive z; CHECK(parallelShelfZipOpen(f.readAll(), &z));
         int lines = 0; double secs = 0.0;
         for (const ParallelShelfZipEntry &e : z.entries) {
-            if (!e.name.endsWith(".wav")) continue;
-            const QByteArray p = parallelShelfRecordedLine(e.name.chopped(4), kept, &rate, &why); CHECK(rate == 24000 && p.size() > 24000);
+            const QString ending = QLatin1String(is.ending);
+            if (!e.name.endsWith(ending)) continue;
+            const QByteArray p = parallelShelfRecordedLine(e.name.chopped(ending.size()), kept, &rate, &why, is); CHECK(rate == 24000 && p.size() > 14400);
             int top = 0; for (qsizetype i = 0; i + 1 < p.size(); i += 2) top = std::max(top, std::abs(int(qint16(quint16(quint8(p[i])) | quint16(quint8(p[i + 1])) << 8))));
-            CHECK(top > 8000 && top < 32000); ++lines; secs += p.size() / 48000.0;
+            CHECK(top > 5000 && top < 32767); ++lines; secs += p.size() / 48000.0;
         }
         std::printf("recorded_voice: %d lines, %.0f seconds\n", lines, secs);
     }

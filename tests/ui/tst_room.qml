@@ -9,6 +9,8 @@ import "../../src/qml/room/logic.mjs" as RoomLogic
 import "../../src/qml/room/comebacks.mjs" as Comebacks
 import "../../src/qml/room/books.mjs" as HerBooks
 import "../../src/qml/room/lessons.mjs" as LessonBook
+import "../../src/qml/room/serbian-lines.mjs" as HerLines
+import "../../src/qml/room/hoop.mjs" as HoopRules
 import "../../src/qml/room/serbian-lines.mjs" as HerSerbian
 
 // The Shelf as it opens for a reader: in its room. (The other tests start on
@@ -302,6 +304,7 @@ Item {
             keyClick(Qt.Key_E)
             tryCompare(room, "panel", "collection", 6000)
             var card = find(room, "collection"), heart = find(room, "collection.like")
+            verify(/^Give a like/.test(find(room, "collection.head").words), "the collection asks for likes"); verify(/Do you like it/.test(find(room, "collection.head.left").words), find(room, "collection.head.left").words)
             tryCompare(card, "opacity", 1, 3000)
             verify(heart.visible && !heart.on); compare(heart.words, "Like")
             mouseClick(heart)
@@ -480,6 +483,13 @@ Item {
             verify(go(function () { return darts.game.turn.length === 3 || darts.game.over }, 12))
             room.panel = ""
             verify(!room.dartsCat && !room.kitty.tour, "and afterwards she is her own again")
+        }
+
+        // Every line she was given to say, as words: read by the system's voice, or one of her recordings.
+        function saidAloud(calls) {
+            return calls.filter(function (c) { return c.method === "speak" || c.method === "sayRecorded" }).map(function (c) {
+                return c.method === "speak" ? String(c.args[0]) : c.args[0].slice(3).split(" ").map(function (n) { return HerLines.LINES.filter(function (l) { return l[0] === n })[0][2] }).join(" ")
+            })
         }
 
         // Now and then she asks for a game herself: Y takes you to the line and she comes; N, or no answer, and it is let be.
@@ -809,6 +819,21 @@ Item {
             verify(Comebacks.SAID[d.word].indexOf(hoop.words) >= 0, "her word on it: " + hoop.words)
         }
         function hoop0(room) { find(room, "hoop").fresh(); room.toGame("hoop") }
+        // She lets go of it where she has it: it is not seen at its resting place in between.
+        function test_the_ball_falls_from_where_she_lets_go_data() {
+            return [{ tag: "dunked", at: [HoopRules.RING.x, HoopRules.RING.y + 0.06, HoopRules.RING.z] }, { tag: "slammed", at: [HoopRules.RING.x, HoopRules.RING.y + 0.06, HoopRules.RING.z], slam: true },
+                    { tag: "dropped", at: [0.3, 0.2, 0.9] }]
+        }
+        function test_the_ball_falls_from_where_she_lets_go(way) {
+            var hoop = find(openRoom(install()), "hoop"), seen = []
+            hoop.carried = way.at
+            var note = () => seen.push(hoop.ballAt)
+            hoop.ballAtChanged.connect(note)
+            if (way.tag === "dropped") hoop.dropped(way.at); else hoop.dunked(!!way.slam)
+            hoop.ballAtChanged.disconnect(note)
+            verify(!hoop.carried && hoop.loose)
+            seen.concat([hoop.ballAt]).forEach((b) => verify(Math.hypot(b.x - way.at[0], b.y - way.at[1], b.z - way.at[2]) < 0.01, "seen at " + b))
+        }
         // She is called away, or you turn to something else: the ball lies in its place again, and she is free.
         function test_a_dunk_can_be_broken_off() {
             var room = openRoom(install()), hoop = find(room, "hoop")
@@ -857,7 +882,7 @@ Item {
             var darts = find(room, "darts"), words = find(room, "darts.words")
             tryVerify(function () { return darts.awake }, 9000)
             ownPace(room)
-            var spoken = function () { return reader.basecamp.calls.filter(function (c) { return c.method === "speak" }).map(function (c) { return String(c.args[0]) }) }
+            var spoken = function () { return saidAloud(reader.basecamp.calls) }
             var beat = function (until, secs) { for (var t = 0; t < secs && !until(); t += 0.05) darts.step(0.05); return until() }
             var says = function (kind) { return beat(function () { return Comebacks.SAID[kind].indexOf(darts.words) >= 0 }, 3) }
             var hushed = function () { return beat(function () { return darts.words === "" && !darts.next }, 12) }
@@ -1043,6 +1068,99 @@ Item {
             tryCompare(room, "panel", "delivery", 8000)
             verify(!card.shown, "at the hatch there is nothing left to offer")
             compare(room.waiting, 1, "the book lies there until you take it")
+        }
+
+        // Sent for: it waits in the hatch, offered to nobody, until you have looked inside and chosen.
+        function arrived(privately, title) {
+            var ana = install()
+            tryVerify(function () { return ana.shelf.library.storageState === "running" && ana.shelf.library.deliveryState === "running" }, 5000)
+            ana.shelf.library.share(title, "Jarrad Hope and Peter Ludlow", pdf)
+            tryVerify(function () { return !ana.shelf.library.sharing && ana.shelf.library.works.length > 0 }, 20000)
+            var cid = ana.shelf.library.works[0].cid
+            forget()
+            var ben = install(), room = openRoom(ben), lib = ben.shelf.library
+            tryVerify(function () { return lib.storageState === "running" && ben.shelf.shownOthers.some(function (w) { return w.cid === cid }) }, 10000)
+            lib.privateWarmUpMs = 0
+            room.order(ben.shelf.shownOthers.find(function (w) { return w.cid === cid }), privately, "read")
+            tryVerify(function () { return room.waiting === 1 }, 30000, "it has come")
+            room.go("hatch")
+            tryCompare(room, "panel", "delivery", 8000)
+            tryVerify(function () { var b = find(room, "take.0"); return b && b.visible && b.enabled }, 3000)
+            compare(find(room, "take.0").label, "Look inside")
+            wait(500)
+            press(find(room, "take.0"), "Look inside")
+            compare(room.panel, "preview")
+            wait(500)
+            return { ben: ben, room: room, lib: lib, cid: cid }
+        }
+        function offers(ben, cid) {              // what Storage was last told about it
+            var said = ben.basecamp.calls.filter(function (c) { return c.method === "setAdvertise" && c.args[0] === cid })
+            return said.length ? said[said.length - 1].args[1] : undefined
+        }
+        function test_what_arrives_is_looked_at_first_data() { return [{ tag: "directly", quiet: false }, { tag: "through the mixnet", quiet: true }] }
+        function test_what_arrives_is_looked_at_first(way) {
+            var a = arrived(way.quiet, "A Book To Keep"), room = a.room, lib = a.lib
+            verify(lib.isKept({ cid: a.cid }) && lib.isWaiting(a.cid) && !lib.isOffered(a.cid), "here, and offered to nobody")
+            verify(offers(a.ben, a.cid) !== true, "Storage does not offer it either")
+            verify(lib.wantedReadvertiseCids().indexOf(a.cid) < 0 && !lib.announcePriority().keptCids[a.cid], "nor does the list")
+            compare(find(room, "preview.title").text, "A Book To Keep")
+            tryVerify(function () { return !room.previewReading }, 20000)
+            verify(find(room, "preview.text").text.length > 0)
+            verify(!find(room, "preview.read").visible, "first the choice")
+            compare(find(room, "preview.keep").label, way.quiet ? "Keep it" : "Put it on Your Shelf")
+            press(find(room, "preview.keep"), "the choice")
+            verify(!lib.isWaiting(a.cid) && lib.isKept({ cid: a.cid }))
+            compare(lib.isOffered(a.cid), !way.quiet)
+            if (!way.quiet) compare(offers(a.ben, a.cid), true, "now it is offered")
+            else verify(offers(a.ben, a.cid) !== true)
+            compare(room.waiting, 0)
+            verify(find(room, "preview.read").visible && !find(room, "preview.discard").visible)
+            wait(200)
+            press(find(room, "preview.read"), "Read it")
+            tryVerify(function () { return a.ben.shelf.reading && a.ben.shelf.reading.cid === a.cid }, 10000)
+        }
+        function test_a_discarded_book_leaves_nothing_behind() {
+            var a = arrived(false, "A Book To Let Go"), room = a.room, lib = a.lib
+            var path = lib.destKnownPath(room.previewed.work)
+            verify(TestFileBytes.fileSize(path) > 0, path)
+            press(find(room, "preview.discard"), "Discard it")
+            compare(room.panel, "delivery")
+            tryVerify(function () { return TestFileBytes.fileSize(path) <= 0 }, 5000, "the file is deleted")
+            verify(!lib.isKept({ cid: a.cid }) && !lib.isWaiting(a.cid) && !lib.downloadedSet()[a.cid])
+            compare(offers(a.ben, a.cid), false)
+            verify(a.ben.basecamp.calls.some(function (c) { return c.method === "remove" && c.args[0] === a.cid }), "and Storage lets it go")
+            compare(room.waiting, 0)
+            verify(!find(room, "delivery.0"), "its line is gone")
+            verify(a.ben.shelf.shownOthers.some(function (w) { return w.cid === a.cid }), "it still stands on the Parallel Shelf")
+        }
+        function test_the_look_inside_fits_every_window() {
+            var a = arrived(false, "A Book With A Name So Long That It Takes Three Lines Of The Card When It Is Set Out There"), room = a.room
+            room.previewText = Array(30).join("A line of the book that says a little more than the one before it. ").slice(0, 900)
+            for (var size of [[1280, 760], [1000, 560], [900, 480]]) {
+                sized(a.ben, room, size[0], size[1]); wait(300)
+                var card = find(room, "preview.close").parent, top = card.mapToItem(room, 0, 0).y
+                verify(top >= 44 && top + card.height <= size[1] - 32, size + ": from " + top + " to " + (top + card.height))
+                verify(find(room, "preview.view").height >= 40, size + ": some of the text is seen, " + find(room, "preview.view").height)
+            }
+        }
+        function test_a_file_on_the_computer_shows_how_it_begins() {
+            var reader = install(), room = openRoom(reader), path = TestFileBytes.stageDest("Night Train.txt"), got = null
+            tryCompare(room, "fade", 1, 5000)
+            var line = "The night train was late again, and the woman with the green suitcase had counted the lamps along the platform three times before anybody told her why it had stopped at the bridge."
+            TestFileBytes.writePiece(path, 0, "NIGHT TRAIN\n\nContents\n\n" + line + "\n\nThen it came.")
+            room.pcFile = { path: path, size: 200, title: "Night Train", author: "Nobody", source: "Project Gutenberg" }
+            tryCompare(room, "pcBegins", line + "\n\nThen it came.", 5000)
+            room.pcFile = null
+            compare(room.pcBegins, "")
+        }
+        function test_what_waits_is_still_there_after_a_restart() {
+            var a = arrived(false, "A Book That Waits"), room = a.room
+            room.emptyHatch()
+            compare(room.waiting, 0)
+            room.bringWaiting()
+            compare(room.waiting, 1, "it lies in the hatch again")
+            room.bringWaiting()
+            compare(room.waiting, 1, "once")
         }
 
         // Two entries of one book, the first out of reach: what an install that knows them sees. New contents each time.
@@ -1439,6 +1557,8 @@ Item {
             // all have: each button says what happens when you press it
             room.landed(list[1].cid, ""); room.landed(list[2].cid, "")
             compare(room.waiting, 3)
+            compare([0, 1, 2].map(function (i) { return take(i).label }), ["Look inside", "Look inside", "Look inside"], "you look before you choose")
+            list.forEach(function (w) { lib.setWaiting(w.cid, false) })
             compare([0, 1, 2].map(function (i) { return take(i).label }), ["Take it", "Listen", "Read it"])
             verify(!stop(1).visible, "nothing left to stop")
             compare(has(1, "The route"), 0)
@@ -2488,14 +2608,14 @@ Item {
             var reader = install({}), room = openRoom(reader), card = find(room, "hero.cat.says"), idle = room.doorWait
             reader.shelf.library.catMuted = false
             tryCompare(room, "fade", 1, 5000)
-            var spoken = function () { return reader.basecamp.wordsSpoken.filter(function (w) { return w !== "" }) }, before = spoken().length
+            var spoken = function () { return reader.basecamp.wordsSpoken.concat(reader.basecamp.linesSaid).filter(function (w) { return w !== "" }) }, before = spoken().length
             compare(room.doorSaid, ""); verify(!card.visible, "nothing at first"); room.notice = ""
             compare(idle.interval, 7000, "a few seconds, the first time")
             verify(room.doorSpeak(0.5)); compare(room.doorSaid, room.doorLines[0], "the way in comes first")
             verify(/Press T/.test(room.doorSaid) && /Ninety seconds/.test(room.doorSaid), room.doorSaid)
             compare(find(room, "hero.tour.way").small, "90 seconds", "and it is the length the menu gives")
             tryVerify(function () { return card.visible && card.opacity > 0.99 }, 3000)
-            compare(spoken().length, before + 1, "said aloud, once"); verify(spoken()[before].indexOf("Press T") === 0, "without the Mrr: " + spoken()[before])
+            compare(spoken().length, before + 1, "said aloud, once"); compare(reader.basecamp.linesSaid[reader.basecamp.linesSaid.length - 1], "en/D01", "in her own voice")
             var boxOf = function (it) { var p = it.mapToItem(room, 0, 0); return { x: p.x, y: p.y, w: it.width, h: it.height } }
             var apart = function (a, b) { return a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y }
             var c = boxOf(card), her = boxOf(find(room, "hero.tour"))
@@ -2521,9 +2641,9 @@ Item {
             tryCompare(room, "fade", 1, 5000)
             var lib = reader.shelf.library
             lib.catMuted = true; verify(room.catMuted); room.notice = ""
-            var n = reader.basecamp.wordsSpoken.filter(function (w) { return w !== "" }).length
+            var n = reader.basecamp.wordsSpoken.concat(reader.basecamp.linesSaid).filter(function (w) { return w !== "" }).length
             verify(room.doorSpeak(0.5)); tryVerify(function () { return card.visible && card.opacity > 0.99 }, 3000)
-            compare(reader.basecamp.wordsSpoken.filter(function (w) { return w !== "" }).length, n, "nothing heard")
+            compare(reader.basecamp.wordsSpoken.concat(reader.basecamp.linesSaid).filter(function (w) { return w !== "" }).length, n, "nothing heard")
             room.doorHush()
             room.say("A notice."); verify(!room.doorSpeak(0.5), "and she does not talk over a notice")
             lib.catMuted = false
@@ -2595,6 +2715,12 @@ Item {
             open()
             compare([card.width, card.height], [desk.width, desk.height], "as large as the desk's page")
             verify(!large.visible, "it begins with the sheet, empty")
+            // both halves have a name over them, and what is under the names begins on one line
+            var heads = [find(room, "collection.head.left"), find(room, "collection.head")], wall = find(room, "collection.wall")
+            compare([heads[0].title, heads[1].title], ["The easel", "The collection"]); verify(/yours, and those other readers share/.test(heads[1].words))
+            if (card.twoUp) { compare(heads[0].y, heads[1].y); compare(find(room, "easel.sheet").mapToItem(body, 0, 0).y, wall.mapToItem(body, 0, 0).y) }
+            for (var hd of heads) { verify(hd.x >= 0 && hd.x + hd.width <= card.bodyWidth + 1); for (var ln of hd.children) verify(!ln.truncated, size.tag + ", whole: " + ln.text) }
+            var chalk = find(room, "easel.tool.17").parent; for (var tl of chalk.children) if (tl.children.length && tl.children[0].text) verify(!tl.children[0].truncated, size.tag + ", whole: " + tl.children[0].text)
             if (size.h >= 720) verify(card.tall <= card.bodyHeight + 1, "all of it in sight: " + card.tall + " of " + card.bodyHeight)
             // the Logos picture hangs there from the start: large at a press, to hang in the room's frame, not yours to share
             press("collection.logos"); verify(large.visible && large.art === LessonBook.HOUSE, "the Logos picture, large")
@@ -2667,7 +2793,7 @@ Item {
             verify(room.notice.indexOf("Press M") >= 0, "how to hear her again: " + room.notice)
             ownPace(room)
             room.setMode("roam")
-            var heard = function () { return reader.basecamp.wordsSpoken.filter(function (w) { return w !== "" }).length + reader.basecamp.soundsPlayed.filter(function (s) { return /^(meow|trill|chirrup|purr)$/.test(s) }).length }, before = heard()
+            var heard = function () { return reader.basecamp.wordsSpoken.concat(reader.basecamp.linesSaid).filter(function (w) { return w !== "" }).length + reader.basecamp.soundsPlayed.filter(function (s) { return /^(meow|trill|chirrup|purr)$/.test(s) }).length }, before = heard()
             room.catTalks(["Mrr. I am Bagira."])
             tryVerify(function () { for (var t = 0; t < 0.5; t += 0.05) room.step(0.05); return room.catSaid === "Mrr. I am Bagira." }, 8000)
             for (var k = 0; k < (room.lineSecs(room.catSaid) + 0.5) / 0.05; k++) room.step(0.05)
@@ -3022,13 +3148,13 @@ Item {
             // she says it, the key under her words opens it, and she is not cut off for it
             room.bookTurn = 1; room.bookT = 1199.9; room.idleT = 0; room.tipsTold = []
             tryVerify(function () { run(0.5); return room.tip !== null && room.catSaid.indexOf(room.tip.title) >= 0 }, 5000)
-            var spoken = reader.basecamp.wordsSpoken.length, title = room.tip.title
+            var spoken = reader.basecamp.wordsSpoken.length + reader.basecamp.linesSaid.length, title = room.tip.title
             verify(room.bookOffer > 0)
             room.openFavourite()
             compare(room.panel, "favourite")
             compare(findChild(room, "favourite.title").text, title)
             compare(room.catLine, -1)
-            compare(reader.basecamp.wordsSpoken.length, spoken, "she goes on, and does not say it twice")
+            compare(reader.basecamp.wordsSpoken.length + reader.basecamp.linesSaid.length, spoken, "she goes on, and does not say it twice")
             // of two with one title, the one she means
             room.showTip({ title: "The Quiet Net", author: "", words: "This one.", work: twin, own: false })
             compare(findChild(room, "favourite.book").work.cid, "zDvTwin")
@@ -3831,6 +3957,7 @@ Item {
                 verify(!room.touring, "the tour ends by itself"); verify(shown.length > 10, shown.join(" | "))
                 shown.forEach(function (l) { verify(HerSerbian.spoken(l) !== null, "in Serbian, and recorded: " + l) })
                 wait(50)
+                compare(reader.basecamp.linesSaid.filter(function (l) { return !/^sr\//.test(l) }), [], "and none of the English ones")
                 verify(reader.basecamp.linesSaid.length > 0, "her recordings are played: " + reader.basecamp.linesSaid.length)
                 compare(reader.basecamp.wordsSpoken.slice(english).filter(function (w) { return w !== "" }), [], "nothing for the English voice")
             } finally { lib.setSerbian(false) }
@@ -3887,7 +4014,11 @@ Item {
             try {
                 lib.catMuted = false
                 compare(lib.herVoice, "", "in English nobody asks for it")
+                room.catAloud(room.her(line)); tryCompare(core, "linesSaid", ["en/M04"], 2000); compare(heard(), [], "her English lines are recorded too")
+                core.englishVoice = false; core.linesSaid = []          // (a core that has none: the system's voice, as before)
                 room.catAloud(room.her(line)); tryVerify(function () { return heard().length === 1 }, 2000); compare(heard()[0], "Over here."); compare(core.linesSaid, [])
+                room.catAloud(room.her(line)); room.catAloud(""); wait(80); compare(heard().length, 1, "hushed at once: it does not come after all")
+                core.englishVoice = true
                 lib.setSerbian(true)
                 tryCompare(lib, "herVoice", "none", 5000)
                 compare(room.her(line), "Mrr. Ovamo."); compare(room.her("No Serbian for this."), "No Serbian for this.")
@@ -5503,7 +5634,7 @@ Item {
         function test_bagira_gives_the_drawing_lesson_data() { return [{ tag: "1440x860", w: 1440, h: 860, card: true }, { tag: "800x600", w: 800, h: 600, card: false }] }
         function test_bagira_gives_the_drawing_lesson(size) {
             var room = studioAt(size.w, size.h), studio = find(room, "studio"), her = find(room, "studio.teacher"), card = find(room, "studio.teacher.said"), paints = find(room, "studio.paints"), board = find(room, "studio.bench")
-            function spoken() { return room.shelf.parent.basecamp.calls.filter(function (c) { return c.method === "speak" && c.args[0] !== "" }).map(function (c) { return c.args[0] }) }
+            function spoken() { return saidAloud(room.shelf.parent.basecamp.calls).filter(function (w) { return w !== "" }) }
             try {
                 verify(!her.visible, "no lesson, no teacher")
                 room.learn("mug"); tryCompare(her, "up", 1, 3000)

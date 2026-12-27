@@ -3739,3 +3739,14 @@ test("a page of Parallel Wiki: only the four marks, only pages there and https a
   assert.equal(c.readWiki({ ok: false, error: "There is no such page on Parallel Wiki." }).error, "There is no such page on Parallel Wiki.")
   for (const bad of [null, { ok: true, value: "x" }, { ok: true, value: { path: "//e.org", blocks: [] } }, { ok: true, value: { path: "/" } }]) assert.equal(c.readWiki(bad).ok, false)
 })
+
+test("how a book begins: from its first real paragraph, plain, and cut between two words", () => {
+  const long = "The harbour lay quiet, and for a long while nobody on the quay said anything about the ship that had come in without a crew, a flag, or a name that anyone there could read aloud."
+  const text = (blocks, most) => c.beginningOf(blocks, most)
+  assert.equal(text([{ text: "THE SHIP" }, { text: "Contents" }, { text: "<i>" + long + "</i>" }, { text: "Tea &amp; rum" }], 900), long + "\n\nTea & rum")
+  assert.equal(text([{ text: "Roses are red" }, { text: "  " }, { text: "a &lt; b" }], 900), "Roses are red\n\na < b", "a book of short lines starts at its first")
+  const cut = text([{ text: long }], 60)
+  assert.ok(cut.length <= 62 && long.startsWith(cut.slice(0, -2)) && cut.endsWith(" …"), cut)
+  assert.equal(text([], 900), "")
+  assert.equal(text(null, 900), "")
+})

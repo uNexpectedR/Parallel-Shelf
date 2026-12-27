@@ -2,6 +2,7 @@
   "name": "parallel_shelf_core",
   "display_name": "Parallel Shelf Core",
   "version": "0.4.2",
+  "author": "lns:parallelshelf",
   "type": "core",
   "interface": "universal",
   "category": "books",
@@ -12,7 +13,7 @@
   "dependencies": [],
   "nix": {
     "packages": {
-      "build": ["qt6.qtbase", "zlib", "zstd"],
+      "build": ["qt6.qtbase", "zlib", "zstd", "libopus"],
       "runtime": ["poppler_utils"]
     },
     "external_libraries": [],

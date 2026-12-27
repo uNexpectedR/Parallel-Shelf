@@ -81,6 +81,23 @@ static int proveStagedDownloads()
     const bool linkRefused = !parallelShelfDiscardStaged(link) && QFile::exists(loose);
     const bool discarded = parallelShelfDiscardStaged(staged) && !QFile::exists(staged)
         && !QFileInfo(stageDir).exists();
+    // A fetched book goes when it is not wanted; nothing else can be deleted that way.
+    const QString cache = parallelShelfCacheDir();
+    const QString book = QDir(cache).filePath(QStringLiteral("parallel-shelf-fetched-test-") + tag + QStringLiteral(".epub"));
+    const QString bookLink = QDir(cache).filePath(QStringLiteral("parallel-shelf-link-test-") + tag + QStringLiteral(".epub"));
+    const QString hold = QDir(cache).filePath(QStringLiteral("parallel-shelf-hold-test-") + tag + QStringLiteral(".epub"));
+    const QString list = QDir(cache).filePath(QStringLiteral("parallel-shelf-test-") + tag + QStringLiteral(".json"));
+    const QString named = QDir(cache).filePath(QStringLiteral("my-book-") + tag + QStringLiteral(".epub"));
+    bool fetchedGoes = true;
+    for (const QString &p : { book, hold, list, named, staged })
+        fetchedGoes = writeFile(p, "x") && fetchedGoes;
+    QFile::link(book, bookLink);
+    for (const QString &p : { bookLink, hold, list, named, staged, other })
+        fetchedGoes = !parallelShelfDiscardFetched(p) && QFile::exists(p) && fetchedGoes;
+    fetchedGoes = parallelShelfDiscardFetched(book) && !QFile::exists(book) && !parallelShelfDiscardFetched(book) && fetchedGoes;
+    std::printf("FETCHED goes=%d\n", fetchedGoes ? 1 : 0);
+    for (const QString &p : { bookLink, hold, list, named })
+        QFile::remove(p);
     std::printf("STAGED in_place=%d loose_refused=%d other_refused=%d link_refused=%d discarded=%d\n",
                 sameFile ? 1 : 0, looseRefused ? 1 : 0, otherRefused ? 1 : 0,
                 linkRefused ? 1 : 0, discarded ? 1 : 0);
@@ -91,7 +108,7 @@ static int proveStagedDownloads()
     QDir().rmdir(QFileInfo(other).absolutePath());
     QFile::remove(staged);
     QDir().rmdir(stageDir);
-    return (sameFile && looseRefused && otherRefused && linkRefused && discarded) ? 0 : 1;
+    return (sameFile && looseRefused && otherRefused && linkRefused && discarded && fetchedGoes) ? 0 : 1;
 }
 
 int main(int argc, char **argv)

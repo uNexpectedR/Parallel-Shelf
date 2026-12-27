@@ -27,6 +27,8 @@
 #include <QString>
 #include <QTemporaryDir>
 
+#include <dlfcn.h>
+
 namespace {
 
 std::string reply(bool ok, const QJsonValue &value, const QString &error)
@@ -266,6 +268,13 @@ std::string ParallelShelfCoreImpl::discardStaged(const std::string& path)
 {
     if (!parallelShelfDiscardStaged(QString::fromStdString(path)))
         return reply(false, QJsonValue(), QStringLiteral("Not a staged download."));
+    return reply(true, QJsonValue(true), QString());
+}
+
+std::string ParallelShelfCoreImpl::discardFetched(const std::string& path)
+{
+    if (!parallelShelfDiscardFetched(QString::fromStdString(path)))
+        return reply(false, QJsonValue(), QStringLiteral("Not a fetched book."));
     return reply(true, QJsonValue(true), QString());
 }
 
@@ -684,11 +693,22 @@ static QString parallelShelfVoiceFolder()
     return root.isEmpty() ? QString() : QDir(root).filePath(QStringLiteral("voice"));
 }
 
+// The English lines lie next to this core, in the package it came in.
+static QString parallelShelfOwnVoiceFolder()
+{
+    Dl_info info;
+    if (!dladdr(reinterpret_cast<const void *>(&parallelShelfOwnVoiceFolder), &info) || !info.dli_fname)
+        return QString();
+    return QFileInfo(QString::fromLocal8Bit(info.dli_fname)).absoluteDir().filePath(QStringLiteral("voice"));
+}
+
 std::string ParallelShelfCoreImpl::sayRecorded(const std::string& what)
 {
     QString err;
     int rate = 0;
-    const QByteArray pcm = parallelShelfRecordedLine(QString::fromStdString(what), parallelShelfVoiceFolder(), &rate, &err);
+    const bool english = what.compare(0, 3, "en/") == 0;
+    const QByteArray pcm = parallelShelfRecordedLine(QString::fromStdString(what), english ? parallelShelfOwnVoiceFolder() : parallelShelfVoiceFolder(),
+                                                     &rate, &err, english ? parallelShelfEnglishVoice() : parallelShelfVoiceFile());
     if (pcm.isEmpty() || !parallelShelfSayRecorded(pcm, rate, parallelShelfSoundFolder(), &err))
         return reply(false, QJsonValue(), err);
     return reply(true, QJsonValue(true), QString());

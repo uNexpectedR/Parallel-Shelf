@@ -11,14 +11,16 @@
 #include <QString>
 #include <QStringList>
 
+#include <opus/opus.h>
+
 #include <algorithm>
 #include <cstring>
 
-// Bagira's recorded lines. They are an extra: one file, which this core comes without and which the reader may add. Only the
-// very file named here is taken, by its size and its fingerprint, and it is kept in this core's own data folder. It is a ZIP,
+// Bagira's recorded lines. The English ones come with this core (parallelShelfEnglishVoice). The Serbian ones are an extra: one file,
+// which this core comes without and which the reader may add. Only the very file named here is taken, by its size and its fingerprint, and it is kept in this core's own data folder. It is a ZIP,
 // nothing in it packed again: sr/<name>.wav, each IMA ADPCM (format 17: four bits a sample, one channel). Both are read
 // here, so that nothing else is needed for them on any system.
-struct ParallelShelfVoiceFile { const char *language, *name, *sha256; qint64 size; };
+struct ParallelShelfVoiceFile { const char *language, *name, *sha256; qint64 size; const char *ending = ".wav"; };
 inline const ParallelShelfVoiceFile &parallelShelfVoiceFile()
 {
     static const ParallelShelfVoiceFile f = { "sr", "bagira-serbian-voice.zip", "81beb9376fdf82f4a103960e0b8732a977cae9fad9ed96cbd198df69010c20ea", 34008429 };
@@ -93,6 +95,45 @@ inline QByteArray parallelShelfImaPcm(const QByteArray &wav, int *rate)
     return pcm;
 }
 
+// The English lines, in the folder "voice" next to this core: en/<name>.opus, stored in a ZIP as well. Not Ogg files: "PSO1", the
+// samples to leave out at the start (two bytes), the samples of the line (four), then each packet behind its length (two).
+inline const ParallelShelfVoiceFile &parallelShelfEnglishVoice()
+{
+    static const ParallelShelfVoiceFile f = { "en", "bagira-english-voice.zip", "ba405fed53bb146f55ad3a793f175310e1c315dbacea33c157935e6e0ee9b36a", 5552895, ".opus" };
+    return f;
+}
+inline QByteArray parallelShelfOpusPcm(const QByteArray &line, int *rate)
+{
+    constexpr int hz = 24000, most = hz / 25 * 3;                        // (a packet holds 120 ms at most)
+    const auto *b = reinterpret_cast<const unsigned char *>(line.constData());
+    const qint64 size = line.size();
+    auto u16 = [b](qint64 k) { return int(b[k]) | int(b[k + 1]) << 8; };
+    if (size < 10 || std::memcmp(b, "PSO1", 4) != 0)
+        return QByteArray();
+    const qint64 skip = u16(4), count = qint64(u16(6)) | qint64(u16(8)) << 16;
+    if (count < 1 || count > hz * 60)
+        return QByteArray();
+    int err = 0;
+    OpusDecoder *d = opus_decoder_create(hz, 1, &err);
+    if (!d)
+        return QByteArray();
+    QByteArray pcm;
+    pcm.reserve((skip + count + most) * 2);
+    opus_int16 some[most];
+    for (qint64 at = 10; at + 2 <= size && pcm.size() < (skip + count) * 2;) {
+        const int n = u16(at);
+        const int got = n > 0 && at + 2 + n <= size ? opus_decode(d, b + at + 2, n, some, most, 0) : -1;
+        if (got < 0) { pcm.clear(); break; }
+        for (int i = 0; i < got; ++i) { pcm.append(char(some[i] & 0xff)); pcm.append(char((some[i] >> 8) & 0xff)); }
+        at += 2 + n;
+    }
+    opus_decoder_destroy(d);
+    if (pcm.size() < (skip + count) * 2)
+        return QByteArray();
+    *rate = hz;
+    return pcm.mid(skip * 2, count * 2);
+}
+
 // Whether this file is that voice, byte for byte.
 inline bool parallelShelfIsVoice(const QString &path, const ParallelShelfVoiceFile &is = parallelShelfVoiceFile())
 {
@@ -139,8 +180,8 @@ inline QByteArray parallelShelfRecordedLine(const QString &what, const QString &
         for (const QString &name : m.captured(2).split(QLatin1Char(' '))) {
             QByteArray wav;
             int r = 0;
-            if (!parallelShelfZipReadEntry(&zip, m.captured(1) + QLatin1Char('/') + name + QStringLiteral(".wav"), &wav)) { *why = QStringLiteral("There is no such line."); return QByteArray(); }
-            const QByteArray pcm = parallelShelfImaPcm(wav, &r);
+            if (!parallelShelfZipReadEntry(&zip, m.captured(1) + QLatin1Char('/') + name + QLatin1String(is.ending), &wav)) { *why = QStringLiteral("There is no such line."); return QByteArray(); }
+            const QByteArray pcm = wav.startsWith("PSO1") ? parallelShelfOpusPcm(wav, &r) : parallelShelfImaPcm(wav, &r);
             if (pcm.isEmpty() || (hz && r != hz)) { *why = QStringLiteral("The line could not be read."); return QByteArray(); }
             if (hz)
                 all.append(QByteArray(int(0.34 * r) * 2, '\0'));

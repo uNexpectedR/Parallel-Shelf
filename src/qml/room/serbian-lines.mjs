@@ -1401,6 +1401,8 @@ function partsOf(text, table) {
   return null;
 }
 export const GAP = 0.34;                              // the breath between two recordings (as the core leaves it)
+// The recordings' names for an English text (english-lines.mjs), or null.
+export function named(line) { const p = partsOf(String(line), byEnglish); return p ? p.map((l) => l[0]) : null; }
 export function serbian(line) { const p = partsOf(String(line), byEnglish); return p ? p.map((l) => l[3]).join(" ") : null; }
 export function allSerbian(lines) { const to = lines.map(serbian); return to.length && to.every((l) => l !== null) ? to : null; }
 export function spoken(text) { const p = partsOf(String(text), bySerbian); return p ? p.map((l) => l[0]) : null; }

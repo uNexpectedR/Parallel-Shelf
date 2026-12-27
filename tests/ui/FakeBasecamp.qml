@@ -65,6 +65,7 @@ Item {
     // voiceFile() / sayRecorded(): whether her recorded voice is on this machine, whether it lies in Downloads, and the lines asked for.
     property bool voiceHere: false
     property bool voiceFound: false
+    property bool englishVoice: true     // her English lines come with the core
     property var linesSaid: []
     property bool pointerSupported: true
     property var pdfUrlFiles: ({})
@@ -703,6 +704,10 @@ Item {
             fake.stagedAgain[again] = true
             return ok(again)
         }
+        if (method === "discardFetched") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            return TestFileBytes.discardFetched(args[0]) ? ok(true) : failed("Not a fetched book.")
+        }
         if (method === "discardStaged") {
             if (wrong(method, args, ["string"])) return failed("bad arguments")
             fake.discardCalls = fake.discardCalls.concat([args[0]])
@@ -961,8 +966,9 @@ Item {
         if (method === "sayRecorded") {
             if (fake.oldCore) return failed("Method not found")
             if (wrong(method, args, ["string"])) return failed("bad arguments")
-            if (!fake.voiceHere) return failed("Her voice is not on this machine.")
-            if (!/^sr\/[A-Za-z0-9-]{1,24}( [A-Za-z0-9-]{1,24}){0,3}$/.test(args[0])) return failed("There is no such line.")
+            if (/^en\//.test(args[0]) && !fake.englishVoice) return failed("There is no such line.")
+            if (/^sr\//.test(args[0]) && !fake.voiceHere) return failed("Her voice is not on this machine.")
+            if (!/^(?:en|sr)\/[A-Za-z0-9-]{1,24}( [A-Za-z0-9-]{1,24}){0,3}$/.test(args[0])) return failed("There is no such line.")
             fake.linesSaid = fake.linesSaid.concat([args[0]])
             return ok(true)
         }

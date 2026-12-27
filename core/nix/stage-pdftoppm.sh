@@ -7,6 +7,10 @@
 echo "Staging pdftoppm, pdftotext and pdfinfo into lib/bin (not beside the plugin)..."
 mkdir -p "$out/lib/bin"
 
+# Bagira's English lines (src/recorded_voice.h), in a folder of their own beside the plugin.
+mkdir -p "$out/lib/voice"
+cp "$src/voice/bagira-english-voice.zip" "$src/voice/CREDITS.txt" "$out/lib/voice/"
+
 stage_poppler_bin() {
   local tool="$1"
   local src=""

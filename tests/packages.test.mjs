@@ -42,6 +42,11 @@ test("core is its own type:core package at the same version as the view", () => 
   assert.equal(view.version, "0.4.2")
 })
 
+test("both packages name the same publisher, as an LNS name", () => {
+  assert.match(view.author, /^lns:[a-z0-9]+(-[a-z0-9]+)*$/)
+  assert.equal(core.author, view.author)
+})
+
 test("every version string agrees: both metadata.json, flake.nix, the core constant and User-Agent", () => {
   const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8")
   const header = read("../core/src/version.h")
@@ -317,7 +322,7 @@ test("Open retrieves with downloadToUrl, Share uses uploadUrl like muster", () =
   const coreMeta = JSON.parse(readFileSync(new URL("../core/metadata.json", import.meta.url), "utf8"))
   const nixBuild = coreMeta.nix.packages.build || []
   const nixRuntime = coreMeta.nix.packages.runtime || []
-  assert.deepEqual(nixBuild, ["qt6.qtbase", "zlib", "zstd"])
+  assert.deepEqual(nixBuild, ["qt6.qtbase", "zlib", "zstd", "libopus"])
   assert.deepEqual(nixRuntime, ["poppler_utils"])
   assert.deepEqual(coreMeta.include || [], ["pdftoppm", "pdftotext", "pdfinfo"])
   const nixBlob = JSON.stringify(coreMeta.nix)
@@ -756,7 +761,7 @@ test("release QML is 0.3.6 cover/load plus signed retract, Keep-seeder, AMS Stor
   assert.match(library, /function applyHistoryMessages/)
   assert.match(library, /open preempt catalog cid=/)
   assert.match(library, /open dest already cid=/)
-  assert.match(library, /setAdvertise", \[cid, true\]/)
+  assert.match(library, /setAdvertise", \[cid, isOffered\(cid\)\]/)
   assert.match(library, /scheduleReannounceOwn\(\)/)
   assert.match(catalog, /RETRACT_KIND = "shelf-retract"/)
   assert.match(catalog, /function packInlineCovers/)
@@ -771,7 +776,7 @@ test("release QML is 0.3.6 cover/load plus signed retract, Keep-seeder, AMS Stor
   assert.match(library, /function bindCoverSource/)
   assert.match(library, /files\.rememberSource\(cid, path, function \(\) \{ then\(\) \}\)/)
   assert.match(library, /coverTurn: announceCoverTurn\+\+/)
-  assert.match(library, /isMine\(list\[i\]\) \|\| \(isKept\(list\[i\]\) && !isPrivate\(list\[i\]\.cid\)\)/)
+  assert.match(library, /isMine\(list\[i\]\) \|\| \(isKept\(list\[i\]\) && isOffered\(list\[i\]\.cid\)\)/)
   assert.match(library, /if \(sameObjects\(nextShelf, works\)\)/)
   assert.match(library, /function checkCoverFile/)
   assert.match(library, /if \(!destFileReady\(work, n\)\)/)

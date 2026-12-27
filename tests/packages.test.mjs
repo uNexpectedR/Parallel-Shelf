@@ -30,7 +30,7 @@ test("view stays ui_qml with an empty main, and lists parallel_shelf_core", () =
   const called = [...chain.matchAll(/(?:call\(|"(?:mine|auto|mined|made)", (?:on \? "[a-z_]+" : )?)"([a-z_]+)"/g)].map((m) => m[1])
   assert.ok(called.length >= 12, "the calls are found: " + called)
   for (const name of new Set(called)) assert.match(contract, new RegExp("method " + name + "\\("), name + " is in the contract")
-  assert.deepEqual(view.uses, [{ intent: "basecamp.apps.launch" }])
+  assert.deepEqual(view.uses, [{ intent: "basecamp.apps.launch" }, { intent: "lez.game.finish" }])
 })
 
 test("core is its own type:core package at the same version as the view", () => {

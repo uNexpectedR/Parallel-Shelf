@@ -19,7 +19,8 @@
     "blockchain_module": { "file": "contracts/blockchain_module.lidl" }
   },
   "uses": [
-    { "intent": "basecamp.apps.launch" }
+    { "intent": "basecamp.apps.launch" },
+    { "intent": "lez.game.finish" }
   ],
   "nix": {
     "packages": {

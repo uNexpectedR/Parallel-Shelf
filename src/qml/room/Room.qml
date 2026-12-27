@@ -12,6 +12,7 @@ import ".."
 import ".." as Shelf
 import "darts.mjs" as Game
 import "../scores.js" as Score
+import "claim.mjs" as Claim
 import "logic.mjs" as Logic
 import "comebacks.mjs" as Comebacks
 import "serbian-lines.mjs" as Srpski
@@ -93,6 +94,21 @@ Item {
         scoreNote = ""; if (next) localScores = next
     }
     function dropScore(id) { if (scoreboard) scoreboard.takeDown(id); else localScores = Score.withoutLine(localScores, id) }
+    // A game won from Bagira can be claimed as an NFT in Logos Pioneers (claim.mjs). Nothing goes out before you ask for it.
+    readonly property var claimHost: live && lib && lib.host && typeof lib.host.request === "function" ? lib.host : null
+    readonly property bool toClaim: claimHost !== null && Claim.won(darts.game)
+    property string claimText: ""       // the game as it is claimed: the same one however often you ask
+    property bool claiming: false       // Pioneers has it, and has not answered yet
+    property string claimState: ""      // "working": under way there; "landed": it is yours
+    property string claimNote: ""       // what Pioneers said
+    onToClaimChanged: { claimText = toClaim ? Claim.record(darts.game, Date.now()) : ""; claiming = false; claimState = ""; claimNote = "" }
+    function claimWin() {
+        if (!toClaim || claiming || claimState === "landed") return
+        const text = claimText
+        const done = (res) => { if (text !== root.claimText) return; const a = Claim.answer(res); root.claiming = false; root.claimState = a.state; root.claimNote = a.words }
+        claiming = true; claimNote = ""
+        try { claimHost.request(Claim.INTENT, Claim.params(text), done) } catch (e) { done({ ok: false, error: "failed" }) }
+    }
     property var localRequests: {
         const t = Date.now(), h = 3600000
         return [{ id: "a", text: "The Machine Stops, E. M. Forster", at: t - 2 * h, mine: false, sent: true },
@@ -8098,6 +8114,23 @@ Item {
                     : darts.way ? darts.way.map((h) => h.name).join(", then ") + (darts.way.length === 1 && darts.way[0].name !== "Bull" && darts.way[0].m === 1 ? ", and you are done." : " finishes it.")
                     : darts.keyed ? "Arrows aim. Hold Space until the ring is small, then let go."
                     : "Press and hold until the ring is small, then let go.")
+            }
+            Item {                                 // you beat her: the NFT for it
+                visible: root.toClaim; width: parent.width; height: Math.max(claimBtn.height, claimSays.height)
+                Btn {
+                    id: claimBtn
+                    objectName: "darts.claim"; anchors.verticalCenter: parent.verticalCenter; arrow: false; outlined: true
+                    visible: root.claimState !== "landed"; enabled: !root.claiming; opacity: enabled ? 1 : 0.55
+                    room: ["Claim an NFT", "In Logos Pioneers…", "See how it stands"].map((s) => Lang.t(s))
+                    label: Lang.t(root.claiming ? "In Logos Pioneers…" : root.claimState === "working" ? "See how it stands" : "Claim an NFT")
+                    onClicked: { root.forceActiveFocus(); root.claimWin() }
+                }
+                Small {
+                    id: claimSays
+                    objectName: "darts.claim.says"; anchors.verticalCenter: parent.verticalCenter
+                    x: claimBtn.visible ? claimBtn.width + 14 : 0; width: parent.width - x; color: root.fog; wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight
+                    text: Lang.t(root.claimNote || "You beat Bagira. Logos Pioneers shows what it costs before anything is paid. Your darts and the time become public on LEZ.")
+                }
             }
         }
     }

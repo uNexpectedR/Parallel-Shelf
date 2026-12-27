@@ -483,6 +483,53 @@ Item {
         }
 
         // Now and then she asks for a game herself: Y takes you to the line and she comes; N, or no answer, and it is let be.
+        // A game won from Bagira can be claimed as an NFT in Logos Pioneers: only when asked, and never twice at once.
+        function test_a_game_won_from_bagira_can_be_claimed() {
+            var reader = install(), room = openRoom(reader), lib = reader.shelf.library, asked = [], answers = []
+            tryCompare(room, "fade", 1, 5000)
+            room.glide = null; room.panel = "darts"
+            var darts = find(room, "darts"), button = find(room, "darts.claim"), says = find(room, "darts.claim.says"), was = lib.host
+            var win = function (her) {
+                darts.fresh(301, her)
+                var all = [["T20", "T20", "T20", "T20", "T19"], ["20", "5", "Bull"]]
+                darts.game = Object.assign({}, darts.game, { left: [4, 226], begun: 121, turn: [{ n: 20, m: 3, value: 60, name: "T20" }, { n: 19, m: 3, value: 57, name: "T19" }], count: [5, 3], all: all })
+                darts.flying = { i: 2, from: darts.hand, to: [0, 0, 0], u: 0.134 * Math.sin(3 * Math.PI / 10), v: 0.134 * Math.cos(3 * Math.PI / 10), w: 0, k: 0, secs: 0.3, rise: 0.3 }
+                darts.land()
+                compare(darts.game.winner, 0, "a 4 finishes it")
+            }
+            lib.host = { request: function (what, args, done) { asked.push([what, args]); answers.push(done) } }
+            win(false); verify(!room.toClaim, "alone there is nobody to beat")
+            win(true); verify(room.toClaim, "you won, and Basecamp can ask")
+            tryVerify(function () { return button.visible && find(room, "darts.card").opacity === 1 }, 5000, "the button is on the card")
+            compare(asked.length, 0, "nothing goes out before you ask")
+            button.clicked(); button.clicked()
+            compare(asked.length, 1, "once, however often it is pressed")
+            compare(asked[0][0], "lez.game.finish")
+            var run = JSON.parse(asked[0][1].replay)
+            compare([run.from, run.you, run.bagira, run.end.status], [301, "T20 T20 T20 T20 T19 4", "20 5 Bull", "WON"])
+            verify(!button.enabled)
+            answers[0]({ ok: false, error: "unavailable" })
+            verify(button.enabled); verify(says.text.indexOf("Logos Pioneers") >= 0)
+            button.clicked(); compare(asked[1][1].replay, asked[0][1].replay, "the same game, word for word")
+            answers[1]({ ok: true, data: { ok: true, state: "sent", message: "On its way." } })
+            compare(room.claimState, "working"); compare(says.text, "On its way.")
+            button.clicked(); answers[2]({ ok: true, data: { ok: true, state: "landed", message: "Yours, #3." } })
+            verify(!button.visible, "it is yours: nothing more to ask"); compare(says.text, "Yours, #3.")
+            room.claimWin(); compare(asked.length, 3)
+            // an answer that comes when another game is on says nothing about that one
+            win(true); button.clicked(); compare(asked.length, 4)
+            darts.fresh(301, true); verify(!room.toClaim)
+            win(true); answers[3]({ ok: true, data: { ok: true, state: "landed" } })
+            compare(room.claimState, ""); verify(button.enabled)
+            // the card holds it at every size
+            var card = find(room, "darts.card")
+            ;[[1200, 760], [700, 600], [420, 700]].forEach(function (z) {
+                sized(reader, room, z[0], z[1])
+                var b = boxIn(card, button), t = boxIn(card, says)
+                verify(b.x >= 0 && t.r <= card.width + 0.5 && b.b <= card.height && t.b <= card.height + 0.5 && t.x >= b.r, z + ": " + JSON.stringify([b, t, card.width, card.height]))
+            })
+            lib.host = was
+        }
         function test_bagira_offers_a_game_of_darts() {
             var room = openRoom(install())
             tryCompare(room, "fade", 1, 5000)

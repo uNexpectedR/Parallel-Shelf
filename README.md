@@ -64,7 +64,7 @@ Parallel Shelf opens in the doorway of a room. Choose a place from the list, or 
 | Requests | A board for notes: ask other readers for a book |
 | The Art | The easel and the pictures by the door open one page: paint freely, follow a lesson in **Learn to draw**, and see the pictures readers shared |
 | The most liked picture | The picture most readers like |
-| Darts, Bagira's hoop | Play alone or against Bagira. A finished game of 501 can go on the leaderboard |
+| Darts, Bagira's hoop | Play alone or against Bagira. A finished game of 501 can go on the leaderboard, and a game of darts won from Bagira can be claimed as an NFT |
 | Privacy switch, Party switch | [Privacy](#covers-and-privacy), and music with lights |
 
 **Bagira** is the cat. She gives a tour, recommends books from your shelves, plays with wool, and takes a treat. She talks through your computer's own voice; press `M` to mute every sound. In Serbian she has a recorded voice, an optional download of 34 MB.
@@ -203,6 +203,8 @@ When you share or keep a book, these go out to everyone over **Logos Delivery**:
 Your computer serves the file itself over **Logos Storage** for as long as you share it. Your name, the file's name on your computer, files you did not share, and anything else on your computer are not sent. Books shared with 0.3.17 or older keep the file name they went out with.
 
 In the room you can also send a note on the requests board, a picture you painted, a like for a picture, or a finished game of darts with a name you type. Each goes out only when you choose to share it. Notes, pictures and likes carry no name and no key, and you can take each of them back.
+
+**The NFT for beating Bagira** is claimed in another Basecamp app, Logos Pioneers, and only when you press **Claim an NFT** on the card under the dartboard (Static view and Room view). Shelf hands it the darts of that game and the time. Pioneers shows the cost in testnet LEZ and asks before it pays, and then stores that record on LEZ, where it is public and cannot be taken back. A referee counts the darts again before it prints the NFT, one for each account. It cannot see that you threw them: like the leaderboard, this goes on your word.
 
 Logos Storage deletes a file after 30 days. While Parallel Shelf is open, it puts the books you share or keep in again before that, under the same address. If it was closed for longer, it does so the next time you open it. On a computer that only shares, open Parallel Shelf once after Basecamp starts and leave it open.
 

@@ -42,6 +42,11 @@ test("core is its own type:core package at the same version as the view", () => 
   assert.equal(view.version, "0.4.2")
 })
 
+test("both packages name the same publisher, as an LNS name", () => {
+  assert.match(view.author, /^lns:[a-z0-9]+(-[a-z0-9]+)*$/)
+  assert.equal(core.author, view.author)
+})
+
 test("every version string agrees: both metadata.json, flake.nix, the core constant and User-Agent", () => {
   const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8")
   const header = read("../core/src/version.h")

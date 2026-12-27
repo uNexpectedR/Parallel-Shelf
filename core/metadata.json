@@ -2,6 +2,7 @@
   "name": "parallel_shelf_core",
   "display_name": "Parallel Shelf Core",
   "version": "0.4.2",
+  "author": "lns:parallelshelf",
   "type": "core",
   "interface": "universal",
   "category": "books",

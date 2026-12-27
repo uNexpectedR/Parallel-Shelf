@@ -99,7 +99,7 @@ inline QByteArray parallelShelfImaPcm(const QByteArray &wav, int *rate)
 // samples to leave out at the start (two bytes), the samples of the line (four), then each packet behind its length (two).
 inline const ParallelShelfVoiceFile &parallelShelfEnglishVoice()
 {
-    static const ParallelShelfVoiceFile f = { "en", "bagira-english-voice.zip", "80c662543d6bc226e0863ff78f116e889cea99ec97ce359c676af1d91169f61c", 5778228, ".opus" };
+    static const ParallelShelfVoiceFile f = { "en", "bagira-english-voice.zip", "ba405fed53bb146f55ad3a793f175310e1c315dbacea33c157935e6e0ee9b36a", 5552895, ".opus" };
     return f;
 }
 inline QByteArray parallelShelfOpusPcm(const QByteArray &line, int *rate)

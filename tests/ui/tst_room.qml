@@ -304,6 +304,7 @@ Item {
             keyClick(Qt.Key_E)
             tryCompare(room, "panel", "collection", 6000)
             var card = find(room, "collection"), heart = find(room, "collection.like")
+            verify(/^Give a like/.test(find(room, "collection.head").words), "the collection asks for likes"); verify(/Do you like it/.test(find(room, "collection.head.left").words), find(room, "collection.head.left").words)
             tryCompare(card, "opacity", 1, 3000)
             verify(heart.visible && !heart.on); compare(heart.words, "Like")
             mouseClick(heart)
@@ -2714,6 +2715,12 @@ Item {
             open()
             compare([card.width, card.height], [desk.width, desk.height], "as large as the desk's page")
             verify(!large.visible, "it begins with the sheet, empty")
+            // both halves have a name over them, and what is under the names begins on one line
+            var heads = [find(room, "collection.head.left"), find(room, "collection.head")], wall = find(room, "collection.wall")
+            compare([heads[0].title, heads[1].title], ["The easel", "The collection"]); verify(/yours, and those other readers share/.test(heads[1].words))
+            if (card.twoUp) { compare(heads[0].y, heads[1].y); compare(find(room, "easel.sheet").mapToItem(body, 0, 0).y, wall.mapToItem(body, 0, 0).y) }
+            for (var hd of heads) { verify(hd.x >= 0 && hd.x + hd.width <= card.bodyWidth + 1); for (var ln of hd.children) verify(!ln.truncated, size.tag + ", whole: " + ln.text) }
+            var chalk = find(room, "easel.tool.17").parent; for (var tl of chalk.children) if (tl.children.length && tl.children[0].text) verify(!tl.children[0].truncated, size.tag + ", whole: " + tl.children[0].text)
             if (size.h >= 720) verify(card.tall <= card.bodyHeight + 1, "all of it in sight: " + card.tall + " of " + card.bodyHeight)
             // the Logos picture hangs there from the start: large at a press, to hang in the room's frame, not yours to share
             press("collection.logos"); verify(large.visible && large.art === LessonBook.HOUSE, "the Logos picture, large")

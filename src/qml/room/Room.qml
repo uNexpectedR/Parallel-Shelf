@@ -7944,6 +7944,9 @@ Item {
         readonly property var seen: root.pickedPicture || (root.picked === house.id ? house : null)
         readonly property bool twoUp: bodyWidth >= 640          // both halves side by side, else one under the other
         readonly property bool roomy: bodyHeight >= 440
+        // both halves have a name over them, and begin on one line under it (told by the page's width alone: the sheet's size goes by it)
+        readonly property int headLines: twoUp && bodyWidth < 740 || bodyWidth < 460 ? 2 : 1
+        readonly property real headTall: 30 + headLines * 17 + 8
         function paint(tool, colour) { root.openStudio(false); if (tool >= 0) root.easelPick(tool); if (colour >= 0) root.easelPaint(colour) }
         onShownChanged: if (shown && root.picked && root.picked !== root.artAsked) root.picked = ""; else if (!shown) root.artAsked = ""
         foot: [
@@ -7955,15 +7958,29 @@ Item {
         ]
         tall: Math.max(artLeft.y + artLeft.height, herStrip.y + herStrip.height)
 
+        ArtHead {
+            objectName: "collection.head.left"; width: collectionLarge.width; lines: collectionCard.headLines
+            title: Lang.t(collectionCard.seen ? "The picture you chose" : "The easel")
+            words: Lang.t(!collectionCard.seen ? "Yours alone until you share it."
+                 : !collectionLike.visible || collectionLike.still ? "Press it again to put it back."
+                 : collectionLike.on ? "You like it, and the count shows it." : "Do you like it? Press the heart.")
+        }
+        ArtHead {
+            objectName: "collection.head"; x: artRight.x; y: artRight.y; width: artRight.width; lines: collectionCard.headLines
+            title: Lang.t("The collection")
+            words: Lang.t(root.live && root.likes && root.otherPictures.length ? "Give a like to those you enjoy: the most liked one hangs by the door."
+                 : "Every picture there is: yours, and those other readers share.")
+        }
         Item {
             id: artLeft
+            y: collectionCard.headTall
             width: collectionLarge.width; height: collectionCard.seen ? collectionLarge.height + 34 : artColours.y + artColours.height + 4
             // the sheet as it stands on the easel, or the picture you chose
             Rectangle {
                 id: collectionLarge
                 objectName: "easel.sheet"
                 readonly property real under: 14 + 2 * artTools.tall + 6 + 14 + 24 + 6           // what stands below it
-                width: collectionCard.twoUp ? Math.round(Math.max(collectionCard.bodyWidth * (collectionCard.wide ? 0.34 : 0.41), Math.min(collectionCard.bodyWidth * 0.48, (collectionCard.bodyHeight - under) * 1.484))) : Math.min(collectionCard.bodyWidth, 460)
+                width: collectionCard.twoUp ? Math.round(Math.max(collectionCard.bodyWidth * (collectionCard.wide ? collectionCard.roomy ? 0.34 : 0.28 : 0.41), Math.min(collectionCard.bodyWidth * 0.48, (collectionCard.bodyHeight - collectionCard.headTall - under) * 1.484))) : Math.min(collectionCard.bodyWidth, 460)
                 height: Math.round(width / 1.484); color: root.paper; border.color: sheetHere.hovered && !collectionCard.seen ? root.signal : root.outline
                 SmallShade { }
                 Drawing { objectName: "collection.large"; anchors.fill: parent; anchors.margins: 1; visible: art !== ""
@@ -7996,8 +8013,8 @@ Item {
                         objectName: "easel.tool." + modelData
                         readonly property color tone: toolHere.hovered ? root.signal : root.paper
                         width: Math.floor((collectionLarge.width - 18) / 4); height: artTools.tall; color: root.thin(root.night, 0.45); border.color: toolHere.hovered ? root.signal : root.rule
-                        Text { textFormat: Text.PlainText; x: parent.width < 84 ? 6 : 9; width: parent.width - x - 5 - (toolMark.visible ? toolMark.width : 0); anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
-                               font.family: root.sans; font.pixelSize: collectionLarge.width < 360 ? 11 : 12; color: oneTool.tone; text: Lang.t(Paint.nameOf(oneTool.modelData)) }
+                        Text { textFormat: Text.PlainText; x: parent.width < 72 ? 5 : parent.width < 84 ? 6 : 9; width: parent.width - x - (parent.width < 72 ? 2 : 5) - (toolMark.visible ? toolMark.width : 0); anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
+                               font.family: root.sans; font.pixelSize: collectionLarge.width < 300 ? 10 : collectionLarge.width < 360 ? 11 : 12; color: oneTool.tone; text: Lang.t(Paint.nameOf(oneTool.modelData)) }
                         Canvas {
                             id: toolMark
                             visible: oneTool.width >= 112
@@ -8029,14 +8046,14 @@ Item {
             }
         }
 
-        Item { id: artRight; x: collectionCard.twoUp ? artLeft.width + (collectionCard.wide ? 36 : 24) : 0; y: collectionCard.twoUp ? 0 : artLeft.height + 26; width: collectionCard.bodyWidth - x }
+        Item { id: artRight; x: collectionCard.twoUp ? artLeft.width + (collectionCard.wide ? 36 : 24) : 0; y: collectionCard.twoUp ? 0 : artLeft.y + artLeft.height + 26; width: collectionCard.bodyWidth - x }
         Flow {
             id: collectionWall
             objectName: "collection.wall"
-            x: artRight.x; y: artRight.y; width: artRight.width; spacing: 10
+            x: artRight.x; y: artRight.y + collectionCard.headTall; width: artRight.width; spacing: 10
             // (as large as they all fit over the lessons, two across at the most; where they do not, small and many)
             readonly property int most: Math.max(2, Math.floor((width + 10) / 150))
-            readonly property real room_: Math.max(collectionCard.bodyHeight, artLeft.height) - herStrip.height - 28
+            readonly property real room_: Math.max(collectionCard.bodyHeight, artLeft.y + artLeft.height) - collectionCard.headTall - herStrip.height - 28 - (root.pictures.length ? 0 : bareWords.height + 6)
             readonly property int across: { const n = root.pictures.length + 2; for (let a = 2; a < most; a++) if (Math.ceil(n / a) * (tallOf(a) + 10) - 10 <= room_) return a; return most }
             readonly property real each: wideOf(across)
             function wideOf(a) { return Math.floor((width - (a - 1) * 10) / a) }
@@ -8086,7 +8103,7 @@ Item {
             readonly property real least: root.pictures.length ? collectionWall.y + collectionWall.height + 24 : bareWords.y + bareWords.height + 16
             readonly property var next: Lessons.ALL.filter((l) => root.lessonsKnown.indexOf(l.key) < 0).concat(Lessons.ALL.filter((l) => root.lessonsKnown.indexOf(l.key) >= 0))
             readonly property int fits: Math.max(1, Math.min(4, Math.floor((width - stripFace.width - 14 - 168) / 98)))
-            x: artRight.x; width: artRight.width; height: 86; y: collectionCard.twoUp ? Math.max(least, Math.max(collectionCard.bodyHeight, artLeft.height) - height - 4) : least
+            x: artRight.x; width: artRight.width; height: 86; y: collectionCard.twoUp ? Math.max(least, Math.max(collectionCard.bodyHeight, artLeft.y + artLeft.height) - height - 4) : least
             Rectangle { width: parent.width; height: 1; color: root.rule }
             Image { id: stripFace; objectName: "easel.bagira"; y: 14; height: 72; width: height * 822 / 768; source: "tex/bagira.png"; asynchronous: true; mipmap: true; smooth: true
                     Hat { } }
@@ -8881,6 +8898,15 @@ Item {
     component Small: Text { textFormat: Text.PlainText
         font.family: root.sans; font.pixelSize: 13; lineHeight: 1.4; lineHeightMode: Text.ProportionalHeight
         wrapMode: Text.Wrap; color: root.paper
+    }
+    // The name over a half of the art page, and a line about it.
+    component ArtHead: Item {
+        property string title: ""
+        property string words: ""
+        property int lines: 1
+        height: 30 + lines * 17
+        Display { width: parent.width; size: 23; maximumLineCount: 1; elide: Text.ElideRight; text: parent.title }
+        Small { y: 30; width: parent.width; font.pixelSize: 12; color: root.fog; maximumLineCount: parent.lines; elide: Text.ElideRight; text: parent.words }
     }
     component Meta: Text { textFormat: Text.PlainText; font.family: root.mono; font.pixelSize: 12; color: root.grey }
     // A column that can be taller than the room it is given: then it scrolls, and the thin mark the lists

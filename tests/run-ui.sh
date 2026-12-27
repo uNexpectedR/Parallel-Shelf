@@ -137,8 +137,8 @@ g++ -std=c++17 -fPIC -o "$work/sound_player" \
 g++ -std=c++17 -fPIC -o "$work/recorded_voice" \
   -I"$repo/core/src" \
   "$here/recorded_voice.cpp" \
-  $qt_core_flags -lz $sound_flags
-"$work/recorded_voice"
+  $qt_core_flags -lz -lopus $sound_flags
+"$work/recorded_voice" "$repo/core/voice/bagira-english-voice.zip"
 
 # shellcheck disable=SC2086
 g++ -std=c++17 -fPIC -o "$work/extras" \

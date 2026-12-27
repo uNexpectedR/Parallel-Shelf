@@ -12,7 +12,7 @@
   "dependencies": [],
   "nix": {
     "packages": {
-      "build": ["qt6.qtbase", "zlib", "zstd"],
+      "build": ["qt6.qtbase", "zlib", "zstd", "libopus"],
       "runtime": ["poppler_utils"]
     },
     "external_libraries": [],

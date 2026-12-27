@@ -16,6 +16,7 @@ import "claim.mjs" as Claim
 import "logic.mjs" as Logic
 import "comebacks.mjs" as Comebacks
 import "serbian-lines.mjs" as Srpski
+import "english-lines.mjs" as English
 import "books.mjs" as Read
 import "paint.mjs" as Paint
 import "lessons.mjs" as Lessons
@@ -2983,7 +2984,7 @@ Item {
     // voice at the speed the core asks for: 47 ms a letter, half a second at a full stop or a colon, a fifth
     // at a comma. (Too short, and the next line cut the last words off; before the core cut it, they talked
     // over each other.)
-    function lineSecs(l) { const own = Lang.serbian ? Srpski.seconds(l) : 0; return own ? own + 0.5 : 0.45 + l.length * 0.047 + (l.match(/[.:!?]/g) || []).length * 0.52 + (l.match(/,/g) || []).length * 0.19 }
+    function lineSecs(l) { const own = Lang.serbian && Srpski.seconds(l) || English.seconds(l); return own ? own + 0.5 : 0.45 + l.length * 0.047 + (l.match(/[.:!?]/g) || []).length * 0.52 + (l.match(/,/g) || []).length * 0.19 }
     function catTalks(lines, aside) {                  // aside: a word in passing (a reminder): your eyes stay where they are
         if (!aside) { catWatch = true; catSetYaw = null }
         if (Lang.serbian) lines = Srpski.allSerbian(lines) || lines
@@ -3021,11 +3022,14 @@ Item {
     // her own voice for those) her name, which it reads right in its English spelling, and rakija, which it reads with an English J. "" stops the voice.
     function catAloud(text) {
         if (catMuted && text) return
-        // (a Serbian line is a recording, or it is only read: the system's English voice is never given one)
+        // (a Serbian line is a recording, or it is only read: no English voice is ever given one)
         const own = Lang.serbian && text ? Srpski.spoken(text) : null
         if (own && lib && lib.herVoice === "here") { lib.sayRecorded("sr/" + own.join(" ")); return }
         if (own || /^„/.test(text)) text = ""
-        if (lib && typeof lib.speak === "function") lib.speak(String(text).replace(/\b(?:Mrr+|Meow)\b[.,]?\s*/g, "").replace(/\bBagira\b/g, "Bagheera").replace(/\b([Rr])akija/g, "$1akiya"))
+        const words = String(text).replace(/\b(?:Mrr+|Meow)\b[.,]?\s*/g, "").replace(/\bBagira\b/g, "Bagheera").replace(/\b([Rr])akija/g, "$1akiya")
+        const line = text ? English.spoken(text) : null               // (recorded too, and in the package; what has a title or a number in it is not)
+        if (line && lib && typeof lib.sayRecorded === "function") { lib.sayRecorded("en/" + line.join(" "), words); return }
+        if (lib && typeof lib.speak === "function") lib.speak(words)
     }
     // What she says in Serbian where the app is in Serbian and she has a line of her own for it (serbian-lines.mjs); the others stay English.
     function her(line) { const own = Lang.serbian ? Srpski.serbian(line) : null; return own === null ? line : own }

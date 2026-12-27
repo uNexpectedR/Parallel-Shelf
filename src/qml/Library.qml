@@ -596,7 +596,9 @@ Item {
         running: lib.musicWorks && (lib.musicOn || lib.musicHeard); repeat: true
         onTriggered: lib.tellMusic()
     }
+    property int saidTurn: 0               // counts what she was given to say, so that nothing late is said over it
     function speak(text) {
+        saidTurn += 1
         if (!voiceWorks) return
         call("parallel_shelf_core", "speak", [String(text)], function (r) {
             if (!(r && r.ok) && r && (/can speak/i.test(String(r.error || "")) || Catalog.isNoSuchMethodError(r.error))) {
@@ -608,7 +610,7 @@ Item {
     // Whether the voice is still on what it was last given. done(true / false), or done(null) where this
     // core cannot tell (an older one, or no voice here): the room then keeps its own time.
     function speaking(done) {
-        if (!voiceWorks && herVoice !== "here") { done(null); return }
+        if (!voiceWorks && herVoice !== "here" && !recordedHeard) { done(null); return }
         call("parallel_shelf_core", "speaking", [], function (r) { done(r && r.ok ? r.value === true : null) }, 2000)
     }
     // Bagira's recorded Serbian lines (the core's voiceFile): "here"; "none", and it could be added; "" where that is not known, or
@@ -650,9 +652,18 @@ Item {
             over(ok, ok ? "Bagira's Serbian voice is here." : "Her voice did not come: " + why)
         }, 20000)
     }
-    function sayRecorded(what) {
+    // words: said by the system's voice where the core has no such recording (an older core, or its file is gone).
+    property bool recordedHeard: false     // a recording was played, so speaking() can tell even where the system has no voice
+    function sayRecorded(what, words) {
+        const turn = saidTurn += 1
         call("parallel_shelf_core", "sayRecorded", [String(what)], function (r) {
-            if (r && !r.ok && /not on this machine/i.test(String(r.error || ""))) herVoice = "none"
+            if (r && r.ok) { recordedHeard = true; return }
+            const why = String(r && r.error || "")
+            if (words) {
+                if (turn === saidTurn && (Catalog.isNoSuchMethodError(why) || /not on this machine|no such line|could not be read|cannot be played/i.test(why))) speak(words)
+                return
+            }
+            if (/not on this machine/i.test(why)) herVoice = "none"
         }, 3000)
     }
     function alreadySubscribed(error) { return Catalog.alreadyDone(error) }

@@ -81,9 +81,10 @@ public:
     // (Basecamp comes forward), "close"; "here": { here, can (it can be downloaded for this machine), got, size }.
     std::string roomWindow(const std::string& what, const std::string& data);
     std::string speak(const std::string& text);
-    // A recorded line of the cat's (recorded_voice.h), "sr/T08" or "sr/T14b T16", in the place of whatever is being said.
+    // A recorded line of the cat's (recorded_voice.h), "en/T08" or "sr/T14b T16", in the place of whatever is being said.
+    // The English ones come with this core.
     std::string sayRecorded(const std::string& what);
-    // The voice those lines are in, an extra the reader may add. what: "here" (is it on this machine?), "add" (take it from the
+    // The voice the Serbian lines are in, an extra the reader may add. what: "here" (is it on this machine?), "add" (take it from the
     // Downloads folder, if it is there). The answer: { here, name, size, got (bytes, while it is being downloaded) }.
     std::string voiceFile(const std::string& what);
     // Whether the voice speak() or sayRecorded() started is still talking (true/false), told at once.

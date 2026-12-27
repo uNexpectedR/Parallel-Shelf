@@ -7,7 +7,9 @@ What changed in each version of Parallel Shelf, newest first.
 ### Better
 
 - **Look inside before you keep it.** A book from another reader waits in the hatch until you have looked at it: its cover, its size and how it begins. Then you put it on Your Shelf or discard it. Until you choose, your machine offers it to nobody. A discarded book is taken out of Logos Storage and its file is deleted.
+- **Bagira has a voice of her own in English.** Her lines are recorded and come with the app, so she sounds the same on every computer. What has a title or a number in it is still said by your computer's own voice.
 - **Get Books shows how a book begins** too, before you put it on Your Shelf.
+- **Claim an NFT for beating Bagira at darts.** The card under the dartboard hands the finished game to Logos Pioneers, another Basecamp app, when you press **Claim an NFT**. Pioneers shows what it costs and asks before anything is paid.
 
 ### Fixed
 

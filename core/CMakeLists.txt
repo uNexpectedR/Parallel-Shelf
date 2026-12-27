@@ -32,6 +32,9 @@ else()
     set(PARALLELSHELF_ZSTD_TARGET parallelshelf_zstd)
 endif()
 
+find_path(PARALLELSHELF_OPUS_INCLUDE opus/opus.h REQUIRED)
+find_library(PARALLELSHELF_OPUS NAMES opus REQUIRED)
+
 logos_module(
     NAME ${MODULE_NAME}
     SOURCES
@@ -68,6 +71,20 @@ if(TARGET ${MODULE_NAME}_plugin)
     target_link_libraries(${MODULE_NAME}_plugin PRIVATE ZLIB::ZLIB Qt6::Network ${PARALLELSHELF_ZSTD_TARGET})
 elseif(TARGET ${MODULE_NAME})
     target_link_libraries(${MODULE_NAME} PRIVATE ZLIB::ZLIB Qt6::Network ${PARALLELSHELF_ZSTD_TARGET})
+endif()
+
+# The decoder of Bagira's English lines (src/recorded_voice.h). It is linked to the target by the name the module builder gives
+# it, so that the packager sees it and puts it in the package.
+set(PARALLELSHELF_OPUS_LINKED FALSE)
+foreach(t ${MODULE_NAME}_module_plugin ${MODULE_NAME}_plugin ${MODULE_NAME})
+    if(TARGET ${t} AND NOT PARALLELSHELF_OPUS_LINKED)
+        target_include_directories(${t} PRIVATE "${PARALLELSHELF_OPUS_INCLUDE}")
+        target_link_libraries(${t} PRIVATE "${PARALLELSHELF_OPUS}")
+        set(PARALLELSHELF_OPUS_LINKED TRUE)
+    endif()
+endforeach()
+if(NOT PARALLELSHELF_OPUS_LINKED)
+    message(FATAL_ERROR "The core's target was not found: Opus is not linked.")
 endif()
 
 # The room's sounds on a Mac (src/sound_player.h). Left out, the core would still link and then fail with the first

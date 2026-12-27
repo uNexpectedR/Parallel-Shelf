@@ -9,6 +9,7 @@ import "../../src/qml/room/logic.mjs" as RoomLogic
 import "../../src/qml/room/comebacks.mjs" as Comebacks
 import "../../src/qml/room/books.mjs" as HerBooks
 import "../../src/qml/room/lessons.mjs" as LessonBook
+import "../../src/qml/room/serbian-lines.mjs" as HerLines
 import "../../src/qml/room/hoop.mjs" as HoopRules
 import "../../src/qml/room/serbian-lines.mjs" as HerSerbian
 
@@ -483,6 +484,13 @@ Item {
             verify(!room.dartsCat && !room.kitty.tour, "and afterwards she is her own again")
         }
 
+        // Every line she was given to say, as words: read by the system's voice, or one of her recordings.
+        function saidAloud(calls) {
+            return calls.filter(function (c) { return c.method === "speak" || c.method === "sayRecorded" }).map(function (c) {
+                return c.method === "speak" ? String(c.args[0]) : c.args[0].slice(3).split(" ").map(function (n) { return HerLines.LINES.filter(function (l) { return l[0] === n })[0][2] }).join(" ")
+            })
+        }
+
         // Now and then she asks for a game herself: Y takes you to the line and she comes; N, or no answer, and it is let be.
         // A game won from Bagira can be claimed as an NFT in Logos Pioneers: only when asked, and never twice at once.
         function test_a_game_won_from_bagira_can_be_claimed() {
@@ -873,7 +881,7 @@ Item {
             var darts = find(room, "darts"), words = find(room, "darts.words")
             tryVerify(function () { return darts.awake }, 9000)
             ownPace(room)
-            var spoken = function () { return reader.basecamp.calls.filter(function (c) { return c.method === "speak" }).map(function (c) { return String(c.args[0]) }) }
+            var spoken = function () { return saidAloud(reader.basecamp.calls) }
             var beat = function (until, secs) { for (var t = 0; t < secs && !until(); t += 0.05) darts.step(0.05); return until() }
             var says = function (kind) { return beat(function () { return Comebacks.SAID[kind].indexOf(darts.words) >= 0 }, 3) }
             var hushed = function () { return beat(function () { return darts.words === "" && !darts.next }, 12) }
@@ -2599,14 +2607,14 @@ Item {
             var reader = install({}), room = openRoom(reader), card = find(room, "hero.cat.says"), idle = room.doorWait
             reader.shelf.library.catMuted = false
             tryCompare(room, "fade", 1, 5000)
-            var spoken = function () { return reader.basecamp.wordsSpoken.filter(function (w) { return w !== "" }) }, before = spoken().length
+            var spoken = function () { return reader.basecamp.wordsSpoken.concat(reader.basecamp.linesSaid).filter(function (w) { return w !== "" }) }, before = spoken().length
             compare(room.doorSaid, ""); verify(!card.visible, "nothing at first"); room.notice = ""
             compare(idle.interval, 7000, "a few seconds, the first time")
             verify(room.doorSpeak(0.5)); compare(room.doorSaid, room.doorLines[0], "the way in comes first")
             verify(/Press T/.test(room.doorSaid) && /Ninety seconds/.test(room.doorSaid), room.doorSaid)
             compare(find(room, "hero.tour.way").small, "90 seconds", "and it is the length the menu gives")
             tryVerify(function () { return card.visible && card.opacity > 0.99 }, 3000)
-            compare(spoken().length, before + 1, "said aloud, once"); verify(spoken()[before].indexOf("Press T") === 0, "without the Mrr: " + spoken()[before])
+            compare(spoken().length, before + 1, "said aloud, once"); compare(reader.basecamp.linesSaid[reader.basecamp.linesSaid.length - 1], "en/D01", "in her own voice")
             var boxOf = function (it) { var p = it.mapToItem(room, 0, 0); return { x: p.x, y: p.y, w: it.width, h: it.height } }
             var apart = function (a, b) { return a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y }
             var c = boxOf(card), her = boxOf(find(room, "hero.tour"))
@@ -2632,9 +2640,9 @@ Item {
             tryCompare(room, "fade", 1, 5000)
             var lib = reader.shelf.library
             lib.catMuted = true; verify(room.catMuted); room.notice = ""
-            var n = reader.basecamp.wordsSpoken.filter(function (w) { return w !== "" }).length
+            var n = reader.basecamp.wordsSpoken.concat(reader.basecamp.linesSaid).filter(function (w) { return w !== "" }).length
             verify(room.doorSpeak(0.5)); tryVerify(function () { return card.visible && card.opacity > 0.99 }, 3000)
-            compare(reader.basecamp.wordsSpoken.filter(function (w) { return w !== "" }).length, n, "nothing heard")
+            compare(reader.basecamp.wordsSpoken.concat(reader.basecamp.linesSaid).filter(function (w) { return w !== "" }).length, n, "nothing heard")
             room.doorHush()
             room.say("A notice."); verify(!room.doorSpeak(0.5), "and she does not talk over a notice")
             lib.catMuted = false
@@ -2778,7 +2786,7 @@ Item {
             verify(room.notice.indexOf("Press M") >= 0, "how to hear her again: " + room.notice)
             ownPace(room)
             room.setMode("roam")
-            var heard = function () { return reader.basecamp.wordsSpoken.filter(function (w) { return w !== "" }).length + reader.basecamp.soundsPlayed.filter(function (s) { return /^(meow|trill|chirrup|purr)$/.test(s) }).length }, before = heard()
+            var heard = function () { return reader.basecamp.wordsSpoken.concat(reader.basecamp.linesSaid).filter(function (w) { return w !== "" }).length + reader.basecamp.soundsPlayed.filter(function (s) { return /^(meow|trill|chirrup|purr)$/.test(s) }).length }, before = heard()
             room.catTalks(["Mrr. I am Bagira."])
             tryVerify(function () { for (var t = 0; t < 0.5; t += 0.05) room.step(0.05); return room.catSaid === "Mrr. I am Bagira." }, 8000)
             for (var k = 0; k < (room.lineSecs(room.catSaid) + 0.5) / 0.05; k++) room.step(0.05)
@@ -3133,13 +3141,13 @@ Item {
             // she says it, the key under her words opens it, and she is not cut off for it
             room.bookTurn = 1; room.bookT = 1199.9; room.idleT = 0; room.tipsTold = []
             tryVerify(function () { run(0.5); return room.tip !== null && room.catSaid.indexOf(room.tip.title) >= 0 }, 5000)
-            var spoken = reader.basecamp.wordsSpoken.length, title = room.tip.title
+            var spoken = reader.basecamp.wordsSpoken.length + reader.basecamp.linesSaid.length, title = room.tip.title
             verify(room.bookOffer > 0)
             room.openFavourite()
             compare(room.panel, "favourite")
             compare(findChild(room, "favourite.title").text, title)
             compare(room.catLine, -1)
-            compare(reader.basecamp.wordsSpoken.length, spoken, "she goes on, and does not say it twice")
+            compare(reader.basecamp.wordsSpoken.length + reader.basecamp.linesSaid.length, spoken, "she goes on, and does not say it twice")
             // of two with one title, the one she means
             room.showTip({ title: "The Quiet Net", author: "", words: "This one.", work: twin, own: false })
             compare(findChild(room, "favourite.book").work.cid, "zDvTwin")
@@ -3942,6 +3950,7 @@ Item {
                 verify(!room.touring, "the tour ends by itself"); verify(shown.length > 10, shown.join(" | "))
                 shown.forEach(function (l) { verify(HerSerbian.spoken(l) !== null, "in Serbian, and recorded: " + l) })
                 wait(50)
+                compare(reader.basecamp.linesSaid.filter(function (l) { return !/^sr\//.test(l) }), [], "and none of the English ones")
                 verify(reader.basecamp.linesSaid.length > 0, "her recordings are played: " + reader.basecamp.linesSaid.length)
                 compare(reader.basecamp.wordsSpoken.slice(english).filter(function (w) { return w !== "" }), [], "nothing for the English voice")
             } finally { lib.setSerbian(false) }
@@ -3998,7 +4007,11 @@ Item {
             try {
                 lib.catMuted = false
                 compare(lib.herVoice, "", "in English nobody asks for it")
+                room.catAloud(room.her(line)); tryCompare(core, "linesSaid", ["en/M04"], 2000); compare(heard(), [], "her English lines are recorded too")
+                core.englishVoice = false; core.linesSaid = []          // (a core that has none: the system's voice, as before)
                 room.catAloud(room.her(line)); tryVerify(function () { return heard().length === 1 }, 2000); compare(heard()[0], "Over here."); compare(core.linesSaid, [])
+                room.catAloud(room.her(line)); room.catAloud(""); wait(80); compare(heard().length, 1, "hushed at once: it does not come after all")
+                core.englishVoice = true
                 lib.setSerbian(true)
                 tryCompare(lib, "herVoice", "none", 5000)
                 compare(room.her(line), "Mrr. Ovamo."); compare(room.her("No Serbian for this."), "No Serbian for this.")
@@ -5614,7 +5627,7 @@ Item {
         function test_bagira_gives_the_drawing_lesson_data() { return [{ tag: "1440x860", w: 1440, h: 860, card: true }, { tag: "800x600", w: 800, h: 600, card: false }] }
         function test_bagira_gives_the_drawing_lesson(size) {
             var room = studioAt(size.w, size.h), studio = find(room, "studio"), her = find(room, "studio.teacher"), card = find(room, "studio.teacher.said"), paints = find(room, "studio.paints"), board = find(room, "studio.bench")
-            function spoken() { return room.shelf.parent.basecamp.calls.filter(function (c) { return c.method === "speak" && c.args[0] !== "" }).map(function (c) { return c.args[0] }) }
+            function spoken() { return saidAloud(room.shelf.parent.basecamp.calls).filter(function (w) { return w !== "" }) }
             try {
                 verify(!her.visible, "no lesson, no teacher")
                 room.learn("mug"); tryCompare(her, "up", 1, 3000)

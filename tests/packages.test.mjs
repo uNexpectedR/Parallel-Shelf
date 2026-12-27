@@ -317,7 +317,7 @@ test("Open retrieves with downloadToUrl, Share uses uploadUrl like muster", () =
   const coreMeta = JSON.parse(readFileSync(new URL("../core/metadata.json", import.meta.url), "utf8"))
   const nixBuild = coreMeta.nix.packages.build || []
   const nixRuntime = coreMeta.nix.packages.runtime || []
-  assert.deepEqual(nixBuild, ["qt6.qtbase", "zlib", "zstd"])
+  assert.deepEqual(nixBuild, ["qt6.qtbase", "zlib", "zstd", "libopus"])
   assert.deepEqual(nixRuntime, ["poppler_utils"])
   assert.deepEqual(coreMeta.include || [], ["pdftoppm", "pdftotext", "pdfinfo"])
   const nixBlob = JSON.stringify(coreMeta.nix)

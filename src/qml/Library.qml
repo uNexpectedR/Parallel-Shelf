@@ -273,7 +273,7 @@ Item {
         return false
     }
     readonly property bool hasKeptWorks: {
-        var _ = lib.keptRev, hidden = privateCids()
+        var _ = lib.keptRev, hidden = unofferedCids()
         return Catalog.readKept(saved.kept).some(function (w) { return hidden.indexOf(w.cid) < 0 })
     }
     readonly property bool hasAnnounceWorks: hasOwnWorks || hasKeptWorks
@@ -459,6 +459,8 @@ Item {
         property string withdrawn: ""
         property string hiddenCards: ""
         property string kept: ""
+        // CIDs of books that have come and wait for your choice: on Your Shelf, or away. JSON array.
+        property string waiting: ""
         // CIDs of books downloaded privately. JSON array.
         property string privates: ""
         // Cover packs sent from here: [[CID, size, [book CIDs]], …]. JSON.
@@ -2179,7 +2181,7 @@ Item {
         var mine = onlyMine(works)
         var i
         for (i = 0; i < mine.length; i++) add(mine[i].cid)
-        readKeptList().forEach(function (w) { if (!isPrivate(w.cid)) add(w.cid) })
+        readKeptList().forEach(function (w) { if (isOffered(w.cid)) add(w.cid) })
         if (saved.catalog) add(saved.catalog)
         sentPacks().forEach(function (p) { add(p[0]) })
         return out
@@ -2251,7 +2253,7 @@ Item {
             out.push({ book: w, cid: cid, name: "", size: size, paths: paths, staged: "", session: "", early: null })
         }
         works.filter(function (w) { return isMine(w) }).concat(readKeptList()).forEach(function (w) {
-            if (isWithdrawnCid(w.cid) || (isPrivate(w.cid) && !isMine(w))) return
+            if (isWithdrawnCid(w.cid) || (!isOffered(w.cid) && !isMine(w))) return
             add(w, w.cid, Number(w.size) || 0, function () { return [cardHold(w), destById[destKey(w)], cardSource(w)] })
             if (w.cover) add(w, w.cover, 0, function () {
                 var made = String(destRoot() || "").replace(/\/+$/, "") + "/parallel-shelf-cover-stage-" + Catalog.holdName(w.cid)
@@ -2561,8 +2563,9 @@ Item {
         var cid = Catalog.cleanText(work.cid, 200)
         if (!cid || isWithdrawnCid(cid)) return
         var resolvedPath = Catalog.safeSource(localPath)
+        // (Said for a waiting one as well: Storage offers what it fetched the direct way.)
         if (!isKept(work) && !isPrivate(cid) && storageState === "running")
-            call("storage_module", "setAdvertise", [cid, true], function () {})
+            call("storage_module", "setAdvertise", [cid, isOffered(cid)], function () {})
         saved.kept = Catalog.addKept(saved.kept, work)
         works = stampLocals(Catalog.uniqueCards(works || []))
         persistUniqueKept()
@@ -2593,7 +2596,7 @@ Item {
             })
         }
         keptRev++
-        if (deliveryState === "running" && !isPrivate(cid))
+        if (deliveryState === "running" && isOffered(cid))
             scheduleReannounceOwn()
     }
 
@@ -4035,7 +4038,7 @@ Item {
             var cid = w && Catalog.cleanText(w.cid, 200)
             if (!cid) continue
             if (isMine(w)) ownMap[cid] = true
-            else if (isKept(w) && !isPrivate(cid)) keptMap[cid] = true
+            else if (isKept(w) && isOffered(cid)) keptMap[cid] = true
         }
         return { ownCids: ownMap, keptCids: keptMap, coverTurn: announceCoverTurn++, packOf: packOf }
     }
@@ -4044,7 +4047,7 @@ Item {
     // too: on its own it would say that you have it.
     function worksToSend() {
         var hidden = {}
-        privateCids().forEach(function (cid) { hidden[cid] = !heardCids.has(cid) })
+        unofferedCids().forEach(function (cid) { hidden[cid] = !heardCids.has(cid) })
         return works.filter(function (w) { return !(w && hidden[w.cid] && !isMine(w)) })
     }
 
@@ -4246,7 +4249,7 @@ Item {
         // Made here even when a message brought one: that one may be damaged.
         // Not for a private book: sent on, it would say the book is here.
         for (i = 0; i < (list || []).length; i++) {
-            if (list[i] && (isMine(list[i]) || (isKept(list[i]) && !isPrivate(list[i].cid)))
+            if (list[i] && (isMine(list[i]) || (isKept(list[i]) && isOffered(list[i].cid)))
                     && !(smallCoverTries[list[i].cid] >= 3))
                 mine.push(list[i])
         }
@@ -4737,6 +4740,7 @@ Item {
             hiddenCards: saved.hiddenCards,
             kept: saved.kept,
             privates: saved.privates,
+            waiting: saved.waiting,
             dests: saved.dests,
             topicOverride: saved.topicOverride
         }
@@ -4758,6 +4762,7 @@ Item {
         saved.hiddenCards = snap.hiddenCards
         saved.kept = snap.kept
         saved.privates = snap.privates
+        saved.waiting = snap.waiting
         saved.dests = snap.dests
         saved.topicOverride = snap.topicOverride
         try { saved.sync() } catch (e4) {}
@@ -4791,7 +4796,7 @@ Item {
 
     // Those that found no place on the shelf are forgotten.
     function forgetUnshown() {
-        var here = new Set(privateCids())
+        var here = new Set(unofferedCids())
         works.forEach(function (w) { here.add(String(w.cid)) })
         heardCids.forEach(function (yes, cid) { if (!here.has(cid)) heardCids.delete(cid) })
     }
@@ -6540,6 +6545,63 @@ Item {
     }
 
     function privateCids() { return parsedSaved("privates", saved.privates || "[]", []) }
+
+    function waitingCids() { return parsedSaved("waiting", saved.waiting || "[]", []) }
+
+    function isWaiting(cid) { return waitingCids().indexOf(Catalog.cleanText(cid, 200)) >= 0 }
+
+    // Here, but not offered to other readers: downloaded privately, or still waiting for your choice.
+    function unofferedCids() { return privateCids().concat(waitingCids()) }
+
+    function isOffered(cid) { return unofferedCids().indexOf(Catalog.cleanText(cid, 200)) < 0 }
+
+    // Written at once, like the private mark: lost in a crash, the book would be shared unasked.
+    function setWaiting(cid, on) {
+        cid = Catalog.cleanText(cid, 200)
+        if (!cid || isWaiting(cid) === on) return
+        saved.waiting = JSON.stringify(waitingCids().filter(function (c) { return c !== cid }).concat(on ? [cid] : []))
+        try { saved.sync() } catch (e) {}
+    }
+
+    // The books that wait: those that are here, and those still on their way.
+    function waitingBooks() {
+        var kept = readKeptList()
+        return waitingCids().map(function (cid) {
+            var here = kept.find(function (w) { return w.cid === cid })
+            var job = here ? null : privateFetches[cid] || findInFlightJob(cid) || activeDestFetches[cid]
+            return here ? { work: here, here: true } : job && job.work ? { work: job.work, here: false } : null
+        }).filter(function (b) { return !!b })
+    }
+
+    // Chosen for Your Shelf: from now on it is offered like any other, unless it came privately.
+    function keepWaiting(work) {
+        setWaiting(work.cid, false)
+        keptRev++
+        if (!isOffered(work.cid) || !isKept(work)) return
+        if (storageState === "running")
+            call("storage_module", "setAdvertise", [work.cid, true], function () {})
+        if (deliveryState === "running") scheduleReannounceOwn()
+    }
+
+    // Not wanted: off Your Shelf, out of Storage, and its file deleted. done(true) once the file is gone.
+    function discardWaiting(work, done) {
+        var cid = Catalog.cleanText(work.cid, 200)
+        var path = destById[destKey(work)] || destById[cid] || ""
+        function gone() {
+            if (storageState === "running") call("storage_module", "remove", [cid], function () {})
+            saved.downloaded = JSON.stringify(readDownloaded().filter(function (c) { return c !== cid }))
+            downloadedRev++
+            destById = Catalog.without(Catalog.without(destById, destKey(work)), cid)
+            persistDests()
+            if (files && typeof files.forgetSize === "function") files.forgetSize(path)
+            setWaiting(cid, false)
+            // A file that is also a book of your own stays.
+            if (!path || onlyMine(works).some(function (w) { return cardSource(w) === path || cardHold(w) === path })) { done(false); return }
+            call("parallel_shelf_core", "discardFetched", [path], function (r) { done(!!(r && r.ok)) }, 15000)
+        }
+        if (isKept(work)) removeKept(work, gone)
+        else gone()
+    }
 
     function isPrivate(cid) { return privateCids().indexOf(Catalog.cleanText(cid, 200)) >= 0 }
 
@@ -9429,7 +9491,7 @@ Item {
         if (storageState !== "running" || !hasAnnounceWorks) return
         if (catalogBusy || shareActive || stoppingShare || job) { packSend.restart(); return }
         var packs = sentPacks(), sent = worksToSend(), gone = []
-        var here = function (w) { return w.coverPng && !isPrivate(w.cid) && !Catalog.inlineCoverLooksBlank(w.coverPng) }
+        var here = function (w) { return w.coverPng && isOffered(w.cid) && !Catalog.inlineCoverLooksBlank(w.coverPng) }
         packs = packs.filter(function (p) {
             if (!p[2].some(isWithdrawnCid) && !packsDue[p[0]]) return true
             gone.push(p)

@@ -1310,6 +1310,30 @@ inline bool parallelShelfIsOwnStagedDownload(const QString &resolvedFile, const 
     return !parent.isEmpty() && parent == want;
 }
 
+// A book the core fetched itself (parallelShelfFetchDest): it lies in the cache folder under
+// the name given there. Never one of the core's own lists, a hold or a staged file.
+inline bool parallelShelfIsOwnFetchedBook(const QString &resolvedFile)
+{
+    const QString dir = parallelShelfCacheDir();
+    const QFileInfo fi(resolvedFile);
+    if (dir.isEmpty() || parallelShelfIsGlobalTmp(dir) || !fi.isFile() || fi.isSymLink())
+        return false;
+    static const QRegularExpression name(QStringLiteral(
+        "^parallel-shelf-(?!hold-|stage-|cover-)[A-Za-z0-9._-]+\\.(txt|md|pdf|epub|mp3|m4a|ogg)$"));
+    return name.match(fi.fileName()).hasMatch()
+        && QDir::cleanPath(parallelShelfResolvePath(fi.absolutePath())) == QDir::cleanPath(parallelShelfResolvePath(dir));
+}
+
+// Deletes a book the core fetched, once it is not wanted. Refuses anything else.
+inline bool parallelShelfDiscardFetched(const QString &raw)
+{
+    const QString given = parallelShelfPath(raw);
+    if (given.isEmpty() || given.at(0) != QLatin1Char('/') || QFileInfo(given).isSymLink())
+        return false;
+    const QString src = parallelShelfResolvePath(given);
+    return parallelShelfIsOwnFetchedBook(src) && parallelShelfAllowDiskWrite(src) && QFile::remove(src);
+}
+
 // Deletes a download the core staged itself (and its folder once empty). Refuses anything else.
 inline bool parallelShelfDiscardStaged(const QString &raw)
 {

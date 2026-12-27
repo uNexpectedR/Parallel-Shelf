@@ -4,6 +4,11 @@ What changed in each version of Parallel Shelf, newest first.
 
 ## Unreleased
 
+### Better
+
+- **Look inside before you keep it.** A book from another reader waits in the hatch until you have looked at it: its cover, its size and how it begins. Then you put it on Your Shelf or discard it. Until you choose, your machine offers it to nobody. A discarded book is taken out of Logos Storage and its file is deleted.
+- **Get Books shows how a book begins** too, before you put it on Your Shelf.
+
 ### Fixed
 
 - **Privacy is off on a first start**, as intended. In 0.4.2 a new user found it switched on. Where it is on now it stays on: the switch is by the door.

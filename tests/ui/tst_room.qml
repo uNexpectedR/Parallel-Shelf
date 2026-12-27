@@ -1061,6 +1061,99 @@ Item {
             compare(room.waiting, 1, "the book lies there until you take it")
         }
 
+        // Sent for: it waits in the hatch, offered to nobody, until you have looked inside and chosen.
+        function arrived(privately, title) {
+            var ana = install()
+            tryVerify(function () { return ana.shelf.library.storageState === "running" && ana.shelf.library.deliveryState === "running" }, 5000)
+            ana.shelf.library.share(title, "Jarrad Hope and Peter Ludlow", pdf)
+            tryVerify(function () { return !ana.shelf.library.sharing && ana.shelf.library.works.length > 0 }, 20000)
+            var cid = ana.shelf.library.works[0].cid
+            forget()
+            var ben = install(), room = openRoom(ben), lib = ben.shelf.library
+            tryVerify(function () { return lib.storageState === "running" && ben.shelf.shownOthers.some(function (w) { return w.cid === cid }) }, 10000)
+            lib.privateWarmUpMs = 0
+            room.order(ben.shelf.shownOthers.find(function (w) { return w.cid === cid }), privately, "read")
+            tryVerify(function () { return room.waiting === 1 }, 30000, "it has come")
+            room.go("hatch")
+            tryCompare(room, "panel", "delivery", 8000)
+            tryVerify(function () { var b = find(room, "take.0"); return b && b.visible && b.enabled }, 3000)
+            compare(find(room, "take.0").label, "Look inside")
+            wait(500)
+            press(find(room, "take.0"), "Look inside")
+            compare(room.panel, "preview")
+            wait(500)
+            return { ben: ben, room: room, lib: lib, cid: cid }
+        }
+        function offers(ben, cid) {              // what Storage was last told about it
+            var said = ben.basecamp.calls.filter(function (c) { return c.method === "setAdvertise" && c.args[0] === cid })
+            return said.length ? said[said.length - 1].args[1] : undefined
+        }
+        function test_what_arrives_is_looked_at_first_data() { return [{ tag: "directly", quiet: false }, { tag: "through the mixnet", quiet: true }] }
+        function test_what_arrives_is_looked_at_first(way) {
+            var a = arrived(way.quiet, "A Book To Keep"), room = a.room, lib = a.lib
+            verify(lib.isKept({ cid: a.cid }) && lib.isWaiting(a.cid) && !lib.isOffered(a.cid), "here, and offered to nobody")
+            verify(offers(a.ben, a.cid) !== true, "Storage does not offer it either")
+            verify(lib.wantedReadvertiseCids().indexOf(a.cid) < 0 && !lib.announcePriority().keptCids[a.cid], "nor does the list")
+            compare(find(room, "preview.title").text, "A Book To Keep")
+            tryVerify(function () { return !room.previewReading }, 20000)
+            verify(find(room, "preview.text").text.length > 0)
+            verify(!find(room, "preview.read").visible, "first the choice")
+            compare(find(room, "preview.keep").label, way.quiet ? "Keep it" : "Put it on Your Shelf")
+            press(find(room, "preview.keep"), "the choice")
+            verify(!lib.isWaiting(a.cid) && lib.isKept({ cid: a.cid }))
+            compare(lib.isOffered(a.cid), !way.quiet)
+            if (!way.quiet) compare(offers(a.ben, a.cid), true, "now it is offered")
+            else verify(offers(a.ben, a.cid) !== true)
+            compare(room.waiting, 0)
+            verify(find(room, "preview.read").visible && !find(room, "preview.discard").visible)
+            wait(200)
+            press(find(room, "preview.read"), "Read it")
+            tryVerify(function () { return a.ben.shelf.reading && a.ben.shelf.reading.cid === a.cid }, 10000)
+        }
+        function test_a_discarded_book_leaves_nothing_behind() {
+            var a = arrived(false, "A Book To Let Go"), room = a.room, lib = a.lib
+            var path = lib.destKnownPath(room.previewed.work)
+            verify(TestFileBytes.fileSize(path) > 0, path)
+            press(find(room, "preview.discard"), "Discard it")
+            compare(room.panel, "delivery")
+            tryVerify(function () { return TestFileBytes.fileSize(path) <= 0 }, 5000, "the file is deleted")
+            verify(!lib.isKept({ cid: a.cid }) && !lib.isWaiting(a.cid) && !lib.downloadedSet()[a.cid])
+            compare(offers(a.ben, a.cid), false)
+            verify(a.ben.basecamp.calls.some(function (c) { return c.method === "remove" && c.args[0] === a.cid }), "and Storage lets it go")
+            compare(room.waiting, 0)
+            verify(!find(room, "delivery.0"), "its line is gone")
+            verify(a.ben.shelf.shownOthers.some(function (w) { return w.cid === a.cid }), "it still stands on the Parallel Shelf")
+        }
+        function test_the_look_inside_fits_every_window() {
+            var a = arrived(false, "A Book With A Name So Long That It Takes Three Lines Of The Card When It Is Set Out There"), room = a.room
+            room.previewText = Array(30).join("A line of the book that says a little more than the one before it. ").slice(0, 900)
+            for (var size of [[1280, 760], [1000, 560], [900, 480]]) {
+                sized(a.ben, room, size[0], size[1]); wait(300)
+                var card = find(room, "preview.close").parent, top = card.mapToItem(room, 0, 0).y
+                verify(top >= 44 && top + card.height <= size[1] - 32, size + ": from " + top + " to " + (top + card.height))
+                verify(find(room, "preview.view").height >= 40, size + ": some of the text is seen, " + find(room, "preview.view").height)
+            }
+        }
+        function test_a_file_on_the_computer_shows_how_it_begins() {
+            var reader = install(), room = openRoom(reader), path = TestFileBytes.stageDest("Night Train.txt"), got = null
+            tryCompare(room, "fade", 1, 5000)
+            var line = "The night train was late again, and the woman with the green suitcase had counted the lamps along the platform three times before anybody told her why it had stopped at the bridge."
+            TestFileBytes.writePiece(path, 0, "NIGHT TRAIN\n\nContents\n\n" + line + "\n\nThen it came.")
+            room.pcFile = { path: path, size: 200, title: "Night Train", author: "Nobody", source: "Project Gutenberg" }
+            tryCompare(room, "pcBegins", line + "\n\nThen it came.", 5000)
+            room.pcFile = null
+            compare(room.pcBegins, "")
+        }
+        function test_what_waits_is_still_there_after_a_restart() {
+            var a = arrived(false, "A Book That Waits"), room = a.room
+            room.emptyHatch()
+            compare(room.waiting, 0)
+            room.bringWaiting()
+            compare(room.waiting, 1, "it lies in the hatch again")
+            room.bringWaiting()
+            compare(room.waiting, 1, "once")
+        }
+
         // Two entries of one book, the first out of reach: what an install that knows them sees. New contents each time.
         property int pair: 0
         function twoCopies(near) {
@@ -1455,6 +1548,8 @@ Item {
             // all have: each button says what happens when you press it
             room.landed(list[1].cid, ""); room.landed(list[2].cid, "")
             compare(room.waiting, 3)
+            compare([0, 1, 2].map(function (i) { return take(i).label }), ["Look inside", "Look inside", "Look inside"], "you look before you choose")
+            list.forEach(function (w) { lib.setWaiting(w.cid, false) })
             compare([0, 1, 2].map(function (i) { return take(i).label }), ["Take it", "Listen", "Read it"])
             verify(!stop(1).visible, "nothing left to stop")
             compare(has(1, "The route"), 0)

@@ -508,6 +508,7 @@ Item {
             const title = d.title, opens = d.opens, stopped = /stopped/i.test(why)
             if (why) {
                 deliveryModel.remove(i); setComing(cid, -1)
+                if (undecided(cid)) lib.setWaiting(cid, false)
                 say(stopped ? "“" + title + "” was stopped before it was whole." : "“" + title + "” could not be fetched: " + why, true)
                 if (!stopped) offerOther(ordered[cid], opens ? "read" : "keep")
                 return
@@ -580,7 +581,7 @@ Item {
         function onKeptRevChanged() { root.landIfHere() }
         function onSaveReady(work) { root.ping(); if (!root.covered) root.say("“" + (work && work.title || "The book") + "” is saved on this computer.") }
     }
-    onMineChanged: landIfHere()
+    onMineChanged: { bringWaiting(); landIfHere() }
     readonly property var westphalia: live ? byTitle(/westphalia/i) : null              // the book on the wall, if somebody shares it
     // books on their way to you right now: being opened, saved as a copy, or coming through the mixnet
     readonly property var fetching: {
@@ -595,7 +596,7 @@ Item {
         }
         return out
     }
-    onShelfChanged: if (shelf) { deliveryModel.clear(); ordered = ({}); countWaiting() }     // the sample lines go
+    onShelfChanged: if (shelf) { emptyHatch(); bringWaiting() }     // the sample lines go
     // The privacy switch is the Shelf's private download. On: a book of somebody else's that is not on this
     // machine yet is fetched through the Logos mixnet and comes down the hatch under the desk, where you take it.
     // Off, or when the book is already here: it opens at once, fetched the direct way if need be.
@@ -629,13 +630,76 @@ Item {
         deliveryModel.insert(0, { title: title, got: 0, readers: 0, collected: false, cid: work.cid, how: privately ? "through the mixnet" : "directly", opens: what !== "keep" })
         setComing(work.cid, 0)
         if (what === "keep") { const k = Object.assign({}, keepingNow); k[work.cid] = title; keepingNow = k }
+        if (typeof lib.setWaiting === "function") lib.setWaiting(work.cid, true)      // you look at it first: until then it is offered to nobody
         if (privately) lib.downloadPrivately(whole, false)          // through the mixnet: slower, and hard to trace back to you
         else { if (typeof lib.setPrivate === "function") lib.setPrivate(work.cid, false); lib.fetch(whole) }    // fetched and kept; nothing opens
         say(privately ? "“" + title + "” is coming through the mixnet. It will come down the hatch under the desk."
                       : "Fetching “" + title + "”. It will come down the hatch under the desk.")
     }
+    // What has come waits for your choice: you look inside, and put it on Your Shelf or discard it (previewPanel).
+    function undecided(cid) { return live && !!lib && typeof lib.isWaiting === "function" && lib.isWaiting(cid) }
+    property var previewed: null             // { cid, work, opens, kept } while you look
+    property string previewText: ""
+    property bool previewReading: false
+    property string previewCover: ""
+    function dropPreviewCover() { if (previewCover && live && typeof shelf.releaseSandboxImageUrl === "function") shelf.releaseSandboxImageUrl(previewCover); previewCover = "" }
+    function lookInside(index) {
+        const d = deliveryModel.get(index), work = ordered[d.cid]
+        previewed = { cid: d.cid, work: work, opens: d.opens, kept: false }
+        dropPreviewCover()
+        previewText = ""; previewReading = false
+        panel = "preview"
+        const same = () => previewed && previewed.cid === work.cid
+        if (work.kind !== "audiobook" && typeof shelf.howItBegins === "function") {
+            previewReading = true
+            shelf.howItBegins(work, "", (text) => { if (same()) { previewText = text; previewReading = false } })
+        }
+        if (typeof shelf.coverHere === "function") shelf.coverHere(work, (url) => {
+            url = String(url || "")
+            if (!url) return
+            if (same()) { dropPreviewCover(); previewCover = url } else if (typeof shelf.releaseSandboxImageUrl === "function") shelf.releaseSandboxImageUrl(url)
+        })
+    }
+    function decided(cid) {                  // its line in the hatch, which has done waiting; -1: it has none
+        for (let i = 0; i < deliveryModel.count; i++) if (deliveryModel.get(i).cid === cid && !deliveryModel.get(i).collected) {
+            deliveryModel.setProperty(i, "collected", true); countWaiting(); setComing(cid, -1)
+            return i
+        }
+        return -1
+    }
+    function previewKeep() {
+        const p = previewed
+        if (!p || p.kept) return
+        lib.keepWaiting(p.work); decided(p.cid)
+        previewed = Object.assign({}, p, { kept: true })
+        say("“" + (p.work.title || "Untitled") + "” " + standsAt(p.cid))
+    }
+    function previewDiscard() {
+        const p = previewed
+        if (!p || p.kept) return
+        const title = p.work.title || "Untitled", i = decided(p.cid)
+        if (i >= 0) deliveryModel.remove(i)
+        ordered = Logic.without(ordered, p.cid)
+        previewed = null; dropPreviewCover()
+        panel = "delivery"
+        lib.discardWaiting(p.work, (gone) => say(gone ? "“" + title + "” is discarded, and its file is deleted from this machine." : "“" + title + "” is discarded and offered to nobody. Its file could not be deleted from this machine."))
+    }
+    function emptyHatch() { deliveryModel.clear(); ordered = ({}); coming = ({}); countWaiting() }
+    // What came while the room was away, or before the Shelf was started again, still waits in the hatch.
+    function bringWaiting() {
+        if (!live || !lib || typeof lib.waitingBooks !== "function") return
+        for (const b of lib.waitingBooks()) {
+            if (ordered[b.work.cid]) continue
+            const next = Object.assign({}, ordered); next[b.work.cid] = b.work; ordered = next
+            deliveryModel.insert(0, { title: b.work.title || "Untitled", got: b.here ? 1 : 0, readers: 0, collected: false, cid: b.work.cid,
+                                      how: typeof lib.isPrivate === "function" && lib.isPrivate(b.work.cid) ? "through the mixnet" : "directly", opens: true })
+            setComing(b.work.cid, b.here ? 1 : 0)
+        }
+        countWaiting()
+    }
     function take(index) {
         const d = deliveryModel.get(index), work = ordered[d.cid]
+        if (work && undecided(d.cid)) { lookInside(index); return }
         deliveryModel.setProperty(index, "collected", true); countWaiting()
         arrivals = arrivals.filter((a) => a.key !== (d.cid || d.title))
         if (d.cid) setComing(d.cid, -1)
@@ -761,6 +825,12 @@ Item {
     property string pcLanding: ""           // where a paper lives, when its free copy could not be fetched
     property string pcStage: ""             // "" → fetching → ready → sharing → done
     property var pcFile: null               // the fetched file: { path, size, title, author, source }
+    property string pcBegins: ""            // and how it begins
+    onPcFileChanged: {
+        pcBegins = ""
+        const file = pcFile
+        if (file && live && typeof shelf.howItBegins === "function") shelf.howItBegins(null, file.path, (text) => { if (pcFile === file) pcBegins = text })
+    }
     property string pcDone: ""              // the title that went on the shelf
     property int pcGen: 0
     readonly property bool pcBusy: pcLooking || pcStage === "fetching" || pcStage === "sharing"
@@ -5535,7 +5605,7 @@ Item {
         }
         Panel {
             id: hatchPanel
-            at: "delivery"; kicker: "What you sent for"; title: Lang.t("The Hatch"); sub: "Every book you send for from other readers comes down here, whichever way it comes. The lamp on it lights when one has arrived."; width: 400
+            at: "delivery"; kicker: "What you sent for"; title: Lang.t("The Hatch"); sub: "Every book you send for from other readers comes down here, whichever way it comes. Look inside, then keep it or let it go."; width: 400
             why: "Fetching takes a moment, and through the mixnet it can take minutes. So a book is never opened under your hands: it is delivered here when it is whole, the lamp lights, you are told, and you carry on meanwhile. Through the mixnet or directly is your choice each time; the room asks before it fetches."
             full: deliveryModel.count > 1                                    // more than one book in it: the list comes first, and the reasons fold away as in a low window
             Scroll {
@@ -5573,8 +5643,8 @@ Item {
                     Rectangle { x: 100; y: 85; width: parent.width - 108; height: 4; color: root.rule; visible: parent.got < 1
                                 Rectangle { width: parent.width * parent.parent.got; height: 4; color: root.signal } }
                     Btn { id: takeIt; anchors.right: parent.right; anchors.rightMargin: 8; y: 13; visible: parent.here
-                          objectName: "take." + parent.index; arrow: label !== "Take it"                                   // (the arrow: it opens, and you go to the armchair with it. A book you only take stays here)
-                          label: Lang.t((() => { const d = deliveryModel.get(parent.index), w = root.live && d && d.opens ? root.ordered[parent.cid] : null; return !w ? "Take it" : w.kind === "audiobook" ? "Listen" : "Read it" })())   // (one you sent for to read opens, and you sit down with it)
+                          objectName: "take." + parent.index; arrow: label !== "Take it" && label !== "Look inside"                                   // (the arrow: it opens, and you go to the armchair with it. A book you only take stays here)
+                          label: Lang.t((() => { const d = deliveryModel.get(parent.index), w = root.live && d && d.opens ? root.ordered[parent.cid] : null; return root.undecided(parent.cid) ? "Look inside" : !w ? "Take it" : w.kind === "audiobook" ? "Listen" : "Read it" })())   // (one you sent for to read opens, and you sit down with it)
                           onClicked: root.take(parent.index) }
                     Btn { id: stopIt; anchors.right: parent.right; anchors.rightMargin: 8; y: 13; visible: parent.mixing
                           objectName: "stop." + parent.index; label: Lang.t("Stop"); outlined: true; arrow: false
@@ -5603,6 +5673,50 @@ Item {
                        : root.waiting ? root.waiting + (root.waiting === 1 ? " book waiting" : " books waiting") + "  ·  fetched over Logos Storage"
                        : root.fetching.length || deliveryModel.count ? "Fetched over Logos Storage"
                        : "Nothing on its way. Send for a book from the shelves and it comes down here.") }
+        }
+        // What has come down the hatch, before it is yours: how it looks, how it begins, and the choice.
+        Panel {
+            id: previewPanel
+            at: "preview"; kicker: "It has arrived"; title: Lang.t("Look inside"); width: 460
+            readonly property var p: root.previewed
+            readonly property var work: p ? p.work : null
+            readonly property bool low: root.height < 620
+            readonly property bool quiet: !!p && !!root.lib && typeof root.lib.isPrivate === "function" && root.lib.isPrivate(p.cid)
+            Row {
+                id: previewHead
+                spacing: 20; topPadding: previewPanel.low ? 0 : 6
+                Bound { width: previewPanel.low ? 52 : 88; height: Math.round(width * 1.42); lit: true; work: previewPanel.work; cloth: othersScreen.clothOf({ title: previewPanel.work ? previewPanel.work.title : "" }); picture: root.previewCover; pictureName: "preview.cover" }
+                Column {
+                    width: previewPanel.width - 40 - 20 - (previewPanel.low ? 52 : 88); spacing: previewPanel.low ? 3 : 6
+                    Display { objectName: "preview.title"; width: parent.width; size: previewPanel.low ? 19 : 24; maximumLineCount: previewPanel.low ? 2 : 3; elide: Text.ElideRight; text: previewPanel.work ? previewPanel.work.title || Lang.t("Untitled") : "" }
+                    Small { width: parent.width; maximumLineCount: 1; wrapMode: Text.NoWrap; elide: Text.ElideRight; color: root.fog; visible: text !== ""; text: previewPanel.work ? previewPanel.work.author || "" : "" }
+                    Meta { objectName: "preview.meta"; width: parent.width; elide: Text.ElideRight; font.pixelSize: 11
+                           text: previewPanel.work ? [String(previewPanel.work.filename || "").split(".").pop().toUpperCase(), root.sizeOf(Number(previewPanel.work.size) || 0)].filter((t) => !!t).join("  ·  ") : "" }
+                }
+            }
+            Label { id: previewLabel; visible: !previewPanel.low; text: Lang.t("How it begins"); color: root.grey; size: 11; topPadding: 4 }
+            Scroll {
+                id: previewView
+                objectName: "preview.view"
+                width: parent.width + gutter; contentHeight: previewLines.implicitHeight
+                readonly property real rest: previewHead.height + (previewPanel.low ? 0 : previewLabel.height + 12) + previewNote.height + previewActs.height + 12 * 3      // what the card holds beside it
+                height: Math.min(contentHeight, Math.max(46, Math.min(240, previewPanel.room - rest)))
+                Text { id: previewLines; objectName: "preview.text"; textFormat: Text.PlainText; width: previewView.inner; wrapMode: Text.Wrap; lineHeight: 1.4; lineHeightMode: Text.ProportionalHeight
+                       font.family: root.previewText ? root.serif : root.sans; font.pixelSize: root.previewText ? 16 : 13; color: root.previewText ? root.paper : root.grey
+                       text: root.previewText || Lang.t(root.previewReading ? "Opening…" : "This file has no lines to show here.") }
+            }
+            Small { id: previewNote; objectName: "preview.note"; width: parent.width; color: root.fog
+                    text: Lang.t(!previewPanel.p ? "" : previewPanel.p.kept ? (previewPanel.quiet ? "It is kept on this machine, and not offered to other readers." : "It stands on Your Shelf, and other readers can get it from you.")
+                        : previewPanel.quiet ? "It came through the mixnet. Keep it and it stays on this machine: it is not offered to other readers."
+                        : "So far it is offered to nobody. On Your Shelf, other readers can get it from you too.") }
+            Row {
+                id: previewActs
+                spacing: 8
+                Btn { objectName: "preview.keep"; visible: !!previewPanel.p && !previewPanel.p.kept; arrow: false; label: Lang.t(previewPanel.quiet ? "Keep it" : "Put it on Your Shelf"); onClicked: root.previewKeep() }
+                Btn { objectName: "preview.discard"; visible: !!previewPanel.p && !previewPanel.p.kept; outlined: true; arrow: false; label: Lang.t("Discard it"); onClicked: root.previewDiscard() }
+                Btn { objectName: "preview.read"; visible: !!previewPanel.p && previewPanel.p.kept; label: Lang.t(previewPanel.work && previewPanel.work.kind === "audiobook" ? "Listen" : "Read it"); onClicked: root.openSeated(previewPanel.work) }
+                Btn { objectName: "preview.back"; visible: !!previewPanel.p && previewPanel.p.kept; outlined: true; arrow: false; label: Lang.t("Back to the hatch"); onClicked: root.panel = "delivery" }
+            }
         }
         Panel {
             id: namesPanel
@@ -6501,6 +6615,9 @@ Item {
                         Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideMiddle; font.family: root.mono; font.pixelSize: 11; color: root.grey; topPadding: 4
                                text: Lang.t(root.pcFile ? [String(root.pcFile.path).split("/").pop(), root.sizeOf(root.pcFile.size), "from " + root.pcFile.source].filter((t) => !!t).join("  ·  ") : "") }
                     }
+                    Label { visible: pcBeginning.visible; text: Lang.t("How it begins"); color: root.grey; size: 11; topPadding: 14; bottomPadding: 6 }
+                    Text { id: pcBeginning; objectName: "pc.begins"; visible: root.pcStage === "ready" && root.pcBegins !== ""; width: parent.width; textFormat: Text.PlainText; wrapMode: Text.Wrap; text: root.pcBegins
+                           font.family: root.serif; font.pixelSize: 16; lineHeight: 1.4; lineHeightMode: Text.ProportionalHeight; color: root.paper }
                     Item { width: 1; height: 12 }
                     Small { objectName: "pc.rights"; width: parent.width; visible: root.pcStage === "ready"; color: root.grey; text: Lang.t(root.rightsLine) }
                     Item { width: 1; height: 12 }

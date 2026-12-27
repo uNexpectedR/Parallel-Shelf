@@ -651,6 +651,28 @@ Item {
         else fromFile()
     }
 
+    // How a book on this machine begins, for the room's look inside: done(text), "" when it has no lines to
+    // show. A file that is not a shelf's book yet is read by its path, under a name of its own.
+    property int lookGen: 0
+    function howItBegins(work, path, done) {
+        var gen = ++lookGen, ext = Catalog.extensionOf(path || work.filename)
+        var cid = path ? "look-inside" : work.cid
+        function answer(blocks) { if (gen === lookGen) done(Catalog.beginningOf(blocks, 900)) }
+        function readIt(file) {
+            if (gen !== lookGen) return
+            if (ext === "epub") disk.epubChapters(cid, 0, 8, function (data) {
+                answer((data && data.chapters || []).reduce(function (all, c) { return all.concat(c.blocks || []) }, []))
+            })
+            else if (ext === "pdf") disk.pdfText(cid, function (data) { answer(data && data.blocks) })
+            else if (Catalog.isText("x." + ext) && file) disk.readPiece(file, 0, 6000, function (raw) {
+                answer(Catalog.utf8decode(raw).replace(/\ufffd+$/, "").split(/\r?\n\s*\r?\n/).map(function (t) { return { text: t.replace(/</g, "&lt;") } }))
+            })
+            else answer([])
+        }
+        if (path) disk.rememberSource(cid, path, function () { readIt(path) })
+        else readIt(library.destKnownPath(work))
+    }
+
     // For the room's shelves: looking along them asks nobody for anything.
     function coverHere(work, done) { root.coverFor(work, done, true) }
 

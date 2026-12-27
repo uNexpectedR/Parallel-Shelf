@@ -269,6 +269,13 @@ std::string ParallelShelfCoreImpl::discardStaged(const std::string& path)
     return reply(true, QJsonValue(true), QString());
 }
 
+std::string ParallelShelfCoreImpl::discardFetched(const std::string& path)
+{
+    if (!parallelShelfDiscardFetched(QString::fromStdString(path)))
+        return reply(false, QJsonValue(), QStringLiteral("Not a fetched book."));
+    return reply(true, QJsonValue(true), QString());
+}
+
 std::string ParallelShelfCoreImpl::stageDest(const std::string& filename)
 {
     const QString dest = parallelShelfStageDest(QString::fromStdString(filename));

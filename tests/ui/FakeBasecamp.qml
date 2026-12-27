@@ -703,6 +703,10 @@ Item {
             fake.stagedAgain[again] = true
             return ok(again)
         }
+        if (method === "discardFetched") {
+            if (wrong(method, args, ["string"])) return failed("bad arguments")
+            return TestFileBytes.discardFetched(args[0]) ? ok(true) : failed("Not a fetched book.")
+        }
         if (method === "discardStaged") {
             if (wrong(method, args, ["string"])) return failed("bad arguments")
             fake.discardCalls = fake.discardCalls.concat([args[0]])

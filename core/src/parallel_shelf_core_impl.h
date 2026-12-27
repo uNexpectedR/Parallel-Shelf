@@ -28,6 +28,8 @@ public:
     std::string stageAs(const std::string& path, const std::string& name);
     // Delete a download staged by the core (Add from LEZ / free books) that was not shared.
     std::string discardStaged(const std::string& path);
+    // Deletes a book the core fetched into its own folder.
+    std::string discardFetched(const std::string& path);
     std::string stageDest(const std::string& filename);
     std::string writeBase64Piece(const std::string& path, int64_t offset, const std::string& b64Piece);
     std::string sha256File(const std::string& path);

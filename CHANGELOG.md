@@ -7,6 +7,7 @@ What changed in each version of Parallel Shelf, newest first.
 ### Fixed
 
 - **Privacy is off on a first start**, as intended. In 0.4.2 a new user found it switched on. Where it is on now it stays on: the switch is by the door.
+- **Bagira's dunk.** The ball no longer shows up by the door for a moment when she lets go of it.
 
 ## 0.4.2: Bagira - The Guardian of the Parallel Shelf Multiverse
 

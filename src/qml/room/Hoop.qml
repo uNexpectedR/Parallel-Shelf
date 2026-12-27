@@ -61,8 +61,9 @@ Item {
     property var loose: null
     property real opens: 0                      // she goes through the ring herself: so wide the net stands open round her
     onCarriedChanged: place()
-    function dunked(slam) { carried = null; loose = Game.newBall([Game.RING.x, Game.RING.y + 0.06, Game.RING.z], slam ? Game.SLAM : Game.DROP); if (room) room.sound("dart") }
-    function dropped(at) { carried = null; opens = 0; loose = Game.newBall(at, [-0.7, 0.5, -0.5]) }      // (on her feet again she lets go of it, and it rolls away)
+    function letFall(b) { loose = b; carried = null; show([b.x, b.y, b.z], b.net) }       // (loose first: with neither of the two it would be drawn at its resting place)
+    function dunked(slam) { letFall(Game.newBall([Game.RING.x, Game.RING.y + 0.06, Game.RING.z], slam ? Game.SLAM : Game.DROP)); if (room) room.sound("dart") }
+    function dropped(at) { opens = 0; letFall(Game.newBall(at, [-0.7, 0.5, -0.5])) }      // (on her feet again she lets go of it, and it rolls away)
     function falls(b, dt) {                     // a step of its way, with what is heard of it
         quietFor += dt; Game.ballStep(b, dt)
         for (const n of b.news.splice(0)) if (room && n[0] !== "net" && n[1] > 0.22 && quietFor > 0.09) { quietFor = 0; room.sound("dart") }

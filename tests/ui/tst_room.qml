@@ -9,6 +9,7 @@ import "../../src/qml/room/logic.mjs" as RoomLogic
 import "../../src/qml/room/comebacks.mjs" as Comebacks
 import "../../src/qml/room/books.mjs" as HerBooks
 import "../../src/qml/room/lessons.mjs" as LessonBook
+import "../../src/qml/room/hoop.mjs" as HoopRules
 import "../../src/qml/room/serbian-lines.mjs" as HerSerbian
 
 // The Shelf as it opens for a reader: in its room. (The other tests start on
@@ -809,6 +810,21 @@ Item {
             verify(Comebacks.SAID[d.word].indexOf(hoop.words) >= 0, "her word on it: " + hoop.words)
         }
         function hoop0(room) { find(room, "hoop").fresh(); room.toGame("hoop") }
+        // She lets go of it where she has it: it is not seen at its resting place in between.
+        function test_the_ball_falls_from_where_she_lets_go_data() {
+            return [{ tag: "dunked", at: [HoopRules.RING.x, HoopRules.RING.y + 0.06, HoopRules.RING.z] }, { tag: "slammed", at: [HoopRules.RING.x, HoopRules.RING.y + 0.06, HoopRules.RING.z], slam: true },
+                    { tag: "dropped", at: [0.3, 0.2, 0.9] }]
+        }
+        function test_the_ball_falls_from_where_she_lets_go(way) {
+            var hoop = find(openRoom(install()), "hoop"), seen = []
+            hoop.carried = way.at
+            var note = () => seen.push(hoop.ballAt)
+            hoop.ballAtChanged.connect(note)
+            if (way.tag === "dropped") hoop.dropped(way.at); else hoop.dunked(!!way.slam)
+            hoop.ballAtChanged.disconnect(note)
+            verify(!hoop.carried && hoop.loose)
+            seen.concat([hoop.ballAt]).forEach((b) => verify(Math.hypot(b.x - way.at[0], b.y - way.at[1], b.z - way.at[2]) < 0.01, "seen at " + b))
+        }
         // She is called away, or you turn to something else: the ball lies in its place again, and she is free.
         function test_a_dunk_can_be_broken_off() {
             var room = openRoom(install()), hoop = find(room, "hoop")

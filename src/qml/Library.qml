@@ -2813,7 +2813,12 @@ Item {
         return next
     }
 
+    // Basecamp's bridge can be found before the start is done. What the last start left is read by settlePrivacy
+    // first: restoreShelf writes the epoch, and a first start would then look like an update.
+    property bool privacyRead: false
+
     function restoreShelf() {
+        if (!privacyRead) return
         pinSettingsToDataFolder()
         forgetOldShelf()
         if (Catalog.cleanText(saved.catalog, 200) === Catalog.CLEAN_CATALOG_CID)
@@ -10486,6 +10491,7 @@ Item {
     Component.onCompleted: {
         pinSettingsToDataFolder()
         settlePrivacy()
+        privacyRead = true
         loadPublisherFromDisk()
         restoreShelf()
         dropFolder.load(saved.dropFolderSeen, saved.dropFolderPlan)

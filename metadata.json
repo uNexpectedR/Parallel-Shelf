@@ -1,7 +1,7 @@
 {
   "name": "parallel_shelf",
   "display_name": "Parallel Shelf",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "author": "lns:parallelshelf",
   "type": "ui_qml",
   "category": "books",
@@ -11,7 +11,7 @@
   "dependencies": [
     "delivery_module",
     "storage_module",
-    { "name": "parallel_shelf_core", "version": ">=0.4.2" }
+    { "name": "parallel_shelf_core", "version": ">=0.4.3" }
   ],
   "optional_dependencies": [
     "blockchain_module"

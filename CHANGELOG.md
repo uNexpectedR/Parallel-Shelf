@@ -2,7 +2,7 @@
 
 What changed in each version of Parallel Shelf, newest first.
 
-## Unreleased
+## 0.4.3: Bagira - The Guardian of the Parallel Shelf Multiverse
 
 ### Better
 
@@ -11,6 +11,7 @@ What changed in each version of Parallel Shelf, newest first.
 - **The Art names its two halves**: the easel, and the collection of every picture there is. It asks for a like where you enjoy a picture; the most liked one hangs by the door.
 - **Get Books shows how a book begins** too, before you put it on Your Shelf.
 - **Claim an NFT for beating Bagira at darts.** The card under the dartboard hands the finished game to Logos Pioneers, another Basecamp app, when you press **Claim an NFT**. Pioneers shows what it costs and asks before anything is paid.
+- **The packages name their publisher**, the LNS name `parallelshelf`.
 
 ### Fixed
 

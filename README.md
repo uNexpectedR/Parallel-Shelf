@@ -13,9 +13,11 @@ There are two shelves:
 
 ## What's new
 
-**Bagira - The Guardian of the Parallel Shelf Multiverse**, version 0.4.2
+**Bagira - The Guardian of the Parallel Shelf Multiverse**, version 0.4.3
 
 - **[Bagira](#the-room):** the cat who guards the shelf. She shows you around, recommends books, plays darts and basketball with you, and teaches you to draw.
+- **[Her English voice](#the-room):** recorded lines that come with the app, the same on every computer.
+- **Look inside first:** a book from another reader shows its cover, its size and how it begins, and then you keep it or not.
 - **[The room](#the-room):** your library as a place. Books stand on the shelves, and computers on the desk find new ones.
 - **Three ways to see it:** a still picture, the room itself, or an optional [3D view](#three-views) in its own window.
 - **[Another copy](#available-books):** a book that cannot be fetched offers a copy somebody else shares.

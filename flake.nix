@@ -91,15 +91,15 @@
                 mf = json.load(tar.extractfile("manifest.json"))
                 if mf.get("type") != "ui_qml":
                     raise SystemExit("manifest type is %r, want ui_qml" % (mf.get("type"),))
-                if mf.get("version") != "0.4.2":
-                    raise SystemExit("manifest version is %r, want 0.4.2" % (mf.get("version"),))
+                if mf.get("version") != "0.4.3":
+                    raise SystemExit("manifest version is %r, want 0.4.3" % (mf.get("version"),))
                 main = mf.get("main")
                 if main not in (None, "", {}):
                     raise SystemExit("manifest main must be empty for in-process QML open, got %r" % (main,))
                 deps = mf.get("dependencies") or []
-                if {"name": "parallel_shelf_core", "version": ">=0.4.2"} not in deps:
-                    raise SystemExit("view must depend on parallel_shelf_core 0.4.2 or newer, got %r" % (deps,))
-                print("openLgx type=ui_qml version=0.4.2 main=empty native=0 qml=" + qml_main[0], file=sys.stderr)
+                if {"name": "parallel_shelf_core", "version": ">=0.4.3"} not in deps:
+                    raise SystemExit("view must depend on parallel_shelf_core 0.4.3 or newer, got %r" % (deps,))
+                print("openLgx type=ui_qml version=0.4.3 main=empty native=0 qml=" + qml_main[0], file=sys.stderr)
           '';
           extractVariant = ''
             variant=$(tar -tzf "$work/pkg.lgx" \

@@ -63,11 +63,18 @@ Item {
             memory.destroy()
             var reader = createTemporaryObject(installMaker, bench, { network: network, width: bench.width, height: bench.height })
             reader.shelf.canDrawRoom = true
-            reader.shelf.openRoom()
             waiting = null
-            tryVerify(function () { return reader.shelf.roomView.item }, 25000)
-            reader.shelf.roomView.item.warmer = function (url, done) { if (shader === "ready") done("ready"); else { waiting = done; done("working") } }
-            tryVerify(function () { return reader.shelf.roomView.item && reader.shelf.roomView.item.mode === "menu" }, 25000)
+            // (as soon as the room is there. A slow machine is longer than a second and a half at building it, and then it has asked
+            // for its shader already, without this: it is to ask again)
+            var view = reader.shelf.roomView, given = function () {
+                var room = view.item, asked = room.warm || room.asking
+                room.warmer = function (url, done) { if (shader === "ready") done("ready"); else { waiting = done; done("working") } }
+                if (asked) { room.warm = room.asking = room.warming = false; room.askWarm() }
+            }
+            view.loaded.connect(given)
+            reader.shelf.openRoom()
+            tryVerify(function () { return view.item }, 60000)
+            tryVerify(function () { return view.item && view.item.mode === "menu" }, 60000)
             return reader
         }
 

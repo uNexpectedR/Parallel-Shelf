@@ -297,7 +297,8 @@ Item {
             ben.shelf.library.claimsByCid = new Map()
             strangerSays([])
             ana.shelf.library.reannounceOwn()
-            tryVerify(function () { return (ben.shelf.library.claimsByCid.get(work.cid) || []).length === 2 }, 8000)
+            // (a list may be held for 8 seconds after the last one, announceMinMs: wait well past that)
+            tryVerify(function () { return (ben.shelf.library.claimsByCid.get(work.cid) || []).length === 2 }, 20000)
             strangerSays([Catalog.retractEvent(stranger, work.cid, 2, Date.now())])
             tryVerify(function () { return ben.shelf.library.retractedList.length === 1 }, 8000,
                       "Ben hears the stranger's take-back")
@@ -314,7 +315,7 @@ Item {
             stop()
             tryVerify(function () { return ben.shelf.shownOthers.length === 0 }, 8000, "Ana takes it back")
             share(ana, "Mine Alone", "Ana", path)
-            tryVerify(function () { return ben.shelf.shownOthers.length === 1 }, 8000, "shared again, it is back")
+            tryVerify(function () { return ben.shelf.shownOthers.length === 1 }, 20000, "shared again, it is back")
             compare(ben.shelf.shownOthers[0].cid, work.cid)
             stop()
             tryVerify(function () { return ben.shelf.shownOthers.length === 0 }, 8000, "and it can be taken back again")

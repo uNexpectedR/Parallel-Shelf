@@ -25,6 +25,7 @@ Item {
     // is for an empty one). It lies over the foot of the shelf, so no card
     // moves when it comes and goes. With canRetry, a tap retries.
     property string note: ""
+    property bool noteWaits: true       // something is under way: the note has the spinner
     signal retryRequested()
     // Retry shows it was heard: "Retrying…" (disabled) until the shelf is
     // reachable again or retryWaitMs passes, then a line says how it went.
@@ -807,7 +808,7 @@ Item {
     Rectangle {
         id: notePill
         objectName: "shelfNote"
-        visible: bay.note.length > 0 && bay.works.length > 0 && bay.fadedCount > 0
+        visible: bay.note.length > 0 && bay.works.length > 0 && (bay.fadedCount > 0 || !bay.noteWaits)
         anchors.bottom: foot.top
         anchors.bottomMargin: 8
         anchors.horizontalCenter: parent.horizontalCenter
@@ -826,7 +827,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             width: 14
             height: 14
-            active: notePill.visible && (bay.syncing || !bay.canRetry)
+            active: notePill.visible && bay.noteWaits && (bay.syncing || !bay.canRetry)
             sourceComponent: cardSpinner
         }
 

@@ -1410,13 +1410,17 @@ Item {
         if (root.query) return "Nothing from others matches that search."
         if (library.deliveryState === "starting" || root.othersSyncing()) return "Looking for books from others…"
         if (library.deliveryState === "down") return "Logos Delivery is not running, so no books from others can arrive."
+        if (library.onOtherNetwork) return root.otherNetworkLine
         if (library.reconnectNeeded) return "Could not load books from others."
         return "No books from others yet."
     }
 
+    readonly property string otherNetworkLine: "Basecamp is on another network, so books on the Shelf's own network cannot arrive. Quit Basecamp and open Parallel Shelf first."
+
     // Parallel Shelf shows last session's books at once. Until the Store has
     // answered in this one, say what new books are still waiting for.
     function othersNote() {
+        if (library && library.onOtherNetwork && library.deliveryState === "running") return root.otherNetworkLine
         if (!library || library.historyAnswered) return ""
         if (library.deliveryState === "down")
             return "Delivery is not running. Showing last time's books. Tap to retry."
@@ -1454,7 +1458,7 @@ Item {
             return true
         if (library.deliveryState === "down")
             return false
-        if (root.othersWarmup && !library.reconnectNeeded && (root.shownOthers || []).length === 0)
+        if (root.othersWarmup && !library.reconnectNeeded && !library.onOtherNetwork && (root.shownOthers || []).length === 0)
             return true
         var j = library.job
         if (j && j.kind === "catalog")
@@ -2870,6 +2874,7 @@ Item {
             note: root.othersNote()
             syncing: root.othersSyncing()
             canRetry: library.storageState === "down" || library.deliveryState === "down" || library.reconnectNeeded
+            noteWaits: !library.onOtherNetwork
             onRetryRequested: root.retryShelf()
             x: parent.width - 18 - width
             y: root.narrow ? leftCase.y + leftCase.height + 8 : 148

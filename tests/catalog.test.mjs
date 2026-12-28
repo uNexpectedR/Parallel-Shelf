@@ -811,6 +811,15 @@ test("a node's network is read from its own ID", () => {
     assert.equal(c.enrNetwork(none), "")
 })
 
+test("Store nodes are those of the network asked for", () => {
+  for (const network of ["logos.test", "logos.dev"]) {
+    const nodes = c.storeNodes(network)
+    assert.equal(nodes.length, 6)
+    for (const node of nodes) assert.ok(node.includes("." + network + ".status.im/tcp/30303/p2p/16Uiu2HA"), node)
+  }
+  for (const none of ["", "twn", "cluster 42", undefined]) assert.equal(c.storeNodes(none).length, 0)
+})
+
 test("bytes decode as UTF-8", () => {
   const text = "Река тече. 川は流れる 🌊"
   assert.equal(c.utf8decode(bytes(text)), text)

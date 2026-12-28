@@ -73,7 +73,7 @@ Item {
         // The settings a node could have name every network; its own ID names the one it is on.
         function test_network_name_comes_from_the_node_id_data() {
             return [
-                { tag: "no ID yet", enr: "", network: "logos.dev" },
+                { tag: "no ID yet", enr: "", network: "logos.test" },
                 { tag: "logos.dev", enr: "enr:-AKCaWSCdjSCcnOFAAMCAAE", network: "logos.dev" },
                 { tag: "logos.test", enr: "enr:-AKCaWSCdjSCcnOFAAICAAE", network: "logos.test" }
             ]

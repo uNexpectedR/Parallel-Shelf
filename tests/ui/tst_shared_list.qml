@@ -12,6 +12,9 @@ Item {
     QtObject {
         id: basecamp
         property string deliveryState: "running"
+        property string deliveryNetwork: "logos.test"
+        property bool onOtherNetwork: false
+        function keepSent(value, topic, text) { return "" }
         property var page: null                 // what Store answers
         function stampLog(line) {}
         function afterMs(ms, fn) {}

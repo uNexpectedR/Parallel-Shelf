@@ -204,6 +204,7 @@ Item {
         if (!live || typeof shelf.retryShelf !== "function") return
         shelf.retryShelf(); say("Reconnecting to Logos Storage and Logos Messaging…", true); retryLook.restart()
     }
+    readonly property string networkSays: !lib || !lib.deliveryNetwork ? "not known yet" : lib.deliveryNetwork + (lib.onOtherNetwork ? "  ·  not the Shelf's own" : "")
     Timer { id: retryLook; interval: 9000; onTriggered: root.say(root.needsRetry ? "Still not connected. The Shelf log at the System computer says why."
         : root.lib && root.lib.storageState === "running" && root.lib.deliveryState === "running" && String(root.lib.deliveryConnection) === "Connected" ? "Connected."
         : "Still starting. The Shelf log at the System computer shows how far it is.", true) }
@@ -5792,7 +5793,7 @@ Item {
                ["Privacy Switch", root.switchSays, root.privacy]]
             : !root.lib ? [] : [["Logos Storage", root.stateWord(root.lib.storageState), root.lib.storageState === "running"],
                ["Logos Messaging", root.stateWord(root.lib.deliveryState) + (root.lib.deliveryConnection ? "  ·  " + root.peersWord(root.lib.deliveryConnection) : ""), root.lib.deliveryState === "running"],
-               ["Network", root.lib.deliveryNetwork || "not known yet", !!root.lib.deliveryNetwork],
+               ["Network", root.networkSays, !!root.lib.deliveryNetwork && !root.lib.onOtherNetwork],
                ["Requests", root.ledger ? (root.ledger.listening ? "listening" : "not listening yet") : "not in this version", !!root.ledger && root.ledger.listening],
                ["Privacy Switch", root.switchSays, root.privacy]]
         // each way: what it is, the stations a book passes on its way here, what leaves this machine for it
@@ -8453,10 +8454,10 @@ Item {
                 x: dash.width + 40; width: dash.width; topPadding: 6
                 Label { text: Lang.t("What it is connected to"); color: root.grey; size: 11; bottomPadding: 10 }
                 Repeater {
-                    model: !root.live ? [["Logos Storage", "running", true], ["Logos Messaging", "running  ·  Connected", true], ["Network", "logos.dev", true], ["Privacy Switch", root.switchSays, root.privacy]]
+                    model: !root.live ? [["Logos Storage", "running", true], ["Logos Messaging", "running  ·  Connected", true], ["Network", "logos.test", true], ["Privacy Switch", root.switchSays, root.privacy]]
                         : !root.lib ? [] : [["Logos Storage", root.stateWord(root.lib.storageState), root.lib.storageState === "running"],
                            ["Logos Messaging", root.stateWord(root.lib.deliveryState) + (root.lib.deliveryConnection ? "  ·  " + root.peersWord(root.lib.deliveryConnection) : ""), root.lib.deliveryState === "running"],
-                           ["Network", root.lib.deliveryNetwork || "not known yet", !!root.lib.deliveryNetwork],
+                           ["Network", root.networkSays, !!root.lib.deliveryNetwork && !root.lib.onOtherNetwork],
                            ["Delivery node", root.lib.deliveryVersion || "not known yet", !!root.lib.deliveryVersion],
                            ["Its Peer ID", root.shortId(root.lib.deliveryPeerId) || "not known yet", !!root.lib.deliveryPeerId],
                            ["Requests", root.ledger ? (root.ledger.listening ? "listening" : "not listening yet") : "not in this version", !!root.ledger && root.ledger.listening],

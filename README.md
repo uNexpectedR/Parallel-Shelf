@@ -9,6 +9,12 @@ There are two shelves:
 - **Your Shelf**: books you added, and books you kept from other people.
 - **Parallel Shelf**: books other people share.
 
+> **The Shelf is moving to another network.** Versions up to 0.4.3 meet on `logos.dev`. The next version meets on `logos.test`, where Chat is too, so both work in the same Basecamp.
+>
+> - **Update when it comes out.** Older and newer versions do not see each other's new books.
+> - **Your own books stay on your computer**, and the new version shares them again by itself. Leave Basecamp open for a while after the update: a new node may need about ten minutes before others see its books.
+> - **Requests and shared drawings are not sent again by themselves.** If you still need a book, put your request up again. Likes and dart scores follow on their own within about ten days.
+
 **Contents:** [What's new](#whats-new) · [Install](#install) · [The room](#the-room) · [Use](#use) · [What gets shared](#what-gets-shared) · [Limits](#limits) · [Troubleshooting](#troubleshooting) · [Build and test](#build-and-test) · [License](#license)
 
 ## What's new
@@ -95,7 +101,7 @@ Choose one on the right of the doorway, under **View**. The choice is kept.
 
 <img src="docs/shelf.png" alt="The two bookcases: Your Shelf on the left, Parallel Shelf on the right" width="560">
 
-Where the room cannot be drawn, because Basecamp has no graphics card to use, the app opens on two bookcases instead. Everything about books works there too.
+Where Basecamp has no graphics card to use, the app stays in the still picture (**Static view**). Everything about books works there too; walking around, Bagira's tour, her wool and basketball need the room itself.
 
 ### Language
 

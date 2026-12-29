@@ -78,6 +78,39 @@ Item {
             return reader
         }
 
+        // Without a graphics card the app is the picture: every way to the drawn room says why it stays, and what was chosen before is kept.
+        function test_without_a_graphics_card_the_picture_stays() {
+            var memory = memoryMaker.createObject(bench)
+            memory.setValue("roomFull", true); memory.setValue("roomWindow", false); memory.sync(); memory.destroy()
+            var reader = createTemporaryObject(installMaker, bench, { network: network, width: bench.width, height: bench.height }), shelf = reader.shelf, asked = 0
+            shelf.canDrawRoom = false; shelf.openRoom()
+            tryVerify(function () { return shelf.roomView.item }, 25000)
+            var room = shelf.roomView.item
+            room.warmer = function () { asked++ }
+            tryVerify(function () { return room.mode === "menu" && room.fade === 1 }, 25000)
+            wait(1700)                                              // (the shader would have been asked for by now)
+            compare([shelf.roomOpen, room.still, room.wanted, room.drawing, asked], [true, true, "", false, 0])
+            compare(room.lib.roomFull, true, "what was chosen is kept")
+            verify(!find(room, "hero.roam").visible); verify(!find(room, "hero.keys").visible); verify(!find(room, "hero.room.full")); verify(find(room, "hero.room.still"))
+            var ways = [function () { room.go("roam") }, function () { room.tourFromDoor() }, function () { room.woolFromDoor() }, function () { room.hoopFromDoor() }, function () { room.chooseRoom(true) },
+                        function () { room.forceActiveFocus(); keyClick(Qt.Key_T) }, function () { keyClick(Qt.Key_G) }, function () { keyClick(Qt.Key_B) }]
+            for (var i = 0; i < ways.length; i++) {
+                room.notice = ""; ways[i]()
+                compare([room.still, room.wanted, room.mode, room.notice], [true, "", "menu", "This needs a graphics card."], "way " + i)
+            }
+            room.walkOff(); compare(room.mode, "menu")
+            compare(room.lib.roomFull, true)
+            for (var place of ["shelves", "desk", "chair", "easel"]) { room.go(place); compare(room.at, place); verify(room.panel !== "", place + " opens"); room.go("door") }
+            shelf.canDrawRoom = true; verify(find(room, "hero.roam").visible, "with a card nothing is held back")
+        }
+
+        // Basecamp can say so only when the room has been asked for already.
+        function test_a_graphics_card_found_missing_later_brings_the_picture_back() {
+            var reader = start("ready", false), room = reader.shelf.roomView.item
+            room.wanted = "menu"; reader.shelf.canDrawRoom = false
+            compare([room.wanted, room.still], ["", true]); compare(room.lib.roomFull, false)
+        }
+
         // The room's file takes seconds to read: beside the window's own work, never in it.
         function test_the_window_stays_alive_while_the_room_is_read() {
             var reader = createTemporaryObject(installMaker, bench, { network: network, width: bench.width, height: bench.height }), shelf = reader.shelf

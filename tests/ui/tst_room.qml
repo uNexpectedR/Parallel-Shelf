@@ -161,17 +161,17 @@ Item {
             compare(room.panel, "")
         }
 
-        // Without a graphics card the room would be a black screen.
-        function test_no_graphics_card_opens_the_bookcases() {
-            failOnWarning(/invalid context/)        // (nothing of the room may come due once the room has gone)
-            var shelf = install().shelf
-            openRoom({ shelf: shelf })
-            shelf.canDrawRoom = false
-            compare(shelf.roomOpen, false)
-            verify(find(shelf, "readingRoom").visible)
-            shelf.shownMine = books(5)
-            compare(find(shelf, "leftCase").works.length, 5)
-            verify(!find(shelf, "shelf.roomToggle").visible)
+        // A room whose file cannot be read says so and can be asked for again. The bookcases never stand in for it.
+        function test_a_room_that_cannot_be_read_says_so() {
+            var shelf = install().shelf, room = shelf.roomView, source = room.source
+            ignoreWarning(/no-such-room/)
+            room.source = "room/no-such-room.qml"
+            shelf.openRoom()
+            tryCompare(room, "status", Loader.Error, 5000)
+            compare(shelf.roomOpen, true); verify(!find(shelf, "readingRoom").visible)
+            var again = find(shelf, "shelf.roomAgain"); verify(again.visible && find(shelf, "shelf.roomComing").visible)
+            room.source = source; again.clicked()
+            tryVerify(function () { return room.item }, 25000); verify(!again.visible)
         }
 
         function test_a_coming_book_does_not_rebuild_the_list() {
@@ -4115,7 +4115,7 @@ Item {
             room.shelf.reading = { title: "A book", filename: "a.txt" }
             verify(room.quiet, "a book is open")
             compare(room.catSaid, "", "she stops at once")
-            compare(reader.basecamp.wordsSpoken[reader.basecamp.wordsSpoken.length - 1], "", "and so does the voice")
+            tryVerify(function () { return reader.basecamp.wordsSpoken[reader.basecamp.wordsSpoken.length - 1] === "" }, 2000, "and so does the voice")   // (the core is told a moment later)
             var sounds = reader.basecamp.soundsPlayed.length
             room.sound("meow"); room.sound("purr")
             compare(reader.basecamp.soundsPlayed.length, sounds, "none of her own sounds")
@@ -4137,7 +4137,7 @@ Item {
             tryCompare(room, "catSaid", "One.", 8000)
             bench.isActiveTab = false
             compare(room.catSaid, "", "she stops at once")
-            compare(reader.basecamp.wordsSpoken[reader.basecamp.wordsSpoken.length - 1], "", "and so does the voice")
+            tryVerify(function () { return reader.basecamp.wordsSpoken[reader.basecamp.wordsSpoken.length - 1] === "" }, 2000, "and so does the voice")   // (the core is told a moment later)
             from = room.clock; wait(400); compare(room.clock, from, "the clock stands")
             bench.isActiveTab = true
             tryCompare(room, "catSaid", "One.", 4000, "the line she was cut off in, again")

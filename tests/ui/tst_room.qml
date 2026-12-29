@@ -4114,7 +4114,7 @@ Item {
             room.shelf.reading = { title: "A book", filename: "a.txt" }
             verify(room.quiet, "a book is open")
             compare(room.catSaid, "", "she stops at once")
-            compare(reader.basecamp.wordsSpoken[reader.basecamp.wordsSpoken.length - 1], "", "and so does the voice")
+            tryVerify(function () { return reader.basecamp.wordsSpoken[reader.basecamp.wordsSpoken.length - 1] === "" }, 2000, "and so does the voice")   // (the core is told a moment later)
             var sounds = reader.basecamp.soundsPlayed.length
             room.sound("meow"); room.sound("purr")
             compare(reader.basecamp.soundsPlayed.length, sounds, "none of her own sounds")
@@ -4136,7 +4136,7 @@ Item {
             tryCompare(room, "catSaid", "One.", 8000)
             bench.isActiveTab = false
             compare(room.catSaid, "", "she stops at once")
-            compare(reader.basecamp.wordsSpoken[reader.basecamp.wordsSpoken.length - 1], "", "and so does the voice")
+            tryVerify(function () { return reader.basecamp.wordsSpoken[reader.basecamp.wordsSpoken.length - 1] === "" }, 2000, "and so does the voice")   // (the core is told a moment later)
             from = room.clock; wait(400); compare(room.clock, from, "the clock stands")
             bench.isActiveTab = true
             tryCompare(room, "catSaid", "One.", 4000, "the line she was cut off in, again")

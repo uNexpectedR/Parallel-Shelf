@@ -2,6 +2,19 @@
 
 What changed in each version of Parallel Shelf, newest first.
 
+## Not released yet
+
+### Changed
+
+- **The Shelf is on the logos.test network now, like Chat.** All apps in Basecamp share one Delivery node, and the first app opened picks its network. Until now the Shelf picked logos.dev and Chat logos.test, so whichever was opened second reached nobody. Books shared by older versions are on logos.dev: they come back as their readers update and open the Shelf.
+- **A new install needs some minutes before others see its books.** On logos.test a node has to get its (free) membership first, which took 4 to 9 minutes when we tried it. What you share meanwhile is sent again by itself.
+
+### Fixed
+
+- **When another app has started Delivery, the Shelf asks the servers of the network it is on.** If that is not the Shelf's own network, it says so and does not keep trying. Your notes, pictures, scores and likes wait until the Shelf is back on its own network.
+- **What did not get out is sent again.** Delivery first says "sent" and only later that a message reached nobody. That went unnoticed for everything but the book list.
+- **The room keeps its words in place on a computer without the fonts it expects.** The notes board no longer hides the room's name in a middle-sized window, the score and the buttons under the dartboard stay on one line where the window has the room, the line of her tour fits a narrow window, and Bagira's longer lines and the Wiki's name on its screen are set smaller instead of being cut.
+
 ## 0.4.3: Bagira - The Guardian of the Parallel Shelf Multiverse
 
 ### Better

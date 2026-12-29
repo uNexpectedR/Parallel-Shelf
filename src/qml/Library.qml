@@ -204,13 +204,20 @@ Item {
     property bool deliveryProbeBusy: false
     property int deliveryStartGen: 0
     property int storePeer: 0
-    // Prefer delivery-01.do-ams3.logos.dev. If it cannot be dialed, try
-    // the other logos.dev Store nodes. Never send an empty peer.
-    property string cachedStoreAddr: "/dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmQabBHENv6kgCHAT8Cic517WQqE6RRtrmKVRCDVfazVNj"
+    // Prefer the first Store node of the network. If it cannot be dialed, try
+    // the others. Never send an empty peer.
+    property string cachedStoreAddr: ""
     property var failedStoreAddrs: ({})
     property bool storeQueryPending: false
     property int storeRetryMs: 8000
+    // Every app in Basecamp shares one Delivery node, and the first app to make
+    // it picks its network. The Shelf starts it on homeNetwork, as Chat does.
+    // deliveryNetwork is the one the node is really on, "" until it is known.
+    readonly property string homeNetwork: "logos.test"
     property string deliveryNetwork: ""
+    readonly property bool onOtherNetwork: deliveryNetwork !== "" && deliveryNetwork !== homeNetwork
+    property int networkTries: 0
+    property int networkRetryMs: 2000
     property string deliveryConnection: ""
     property bool deliveryConnected: false
     property bool deliveryNodeReused: false
@@ -247,7 +254,9 @@ Item {
     property string lastAnnounceHash: ""
     property int announceBackoffStep: 0
     property int announceGen: 0
-    property var announceBackoffMs: [5000, 30000, 120000, 600000]
+    // (A new install gets its RLN membership some 4 to 10 minutes after its first
+    // start, and nothing it sends on logos.test gets out before.)
+    property var announceBackoffMs: [5000, 30000, 60000, 120000, 120000, 120000, 120000, 600000]
     property int periodicAnnounceMs: 900000
     property bool announcePending: false
     property int announceMinMs: 8000
@@ -424,18 +433,9 @@ Item {
     property int shareTimeoutMs: 60000
     property int shareWaitTimeoutMs: 180000
 
-    // The logos.dev store nodes, copied from logos-delivery
-    // logos_delivery/waku/factory/networks_config.nim, LogosDevConf.storeNodes,
-    // at the revision Delivery 0.4.0 pins (686d3b78). The peer ids change when
-    // the fleet is redeployed: copy them again on every Delivery bump.
-    readonly property var storePeers: [
-        "/dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmQabBHENv6kgCHAT8Cic517WQqE6RRtrmKVRCDVfazVNj",
-        "/dns4/delivery-02.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmHCgyhHbfhoSdWcsU1ka7Dpx9ZEXfi2qDqSGL2RwnNv4t",
-        "/dns4/delivery-01.gc-us-central1-a.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAkwEoBh8ALMQDQbK2augCbpc4Ex8mt4e2JWpP9xnSPetoi",
-        "/dns4/delivery-02.gc-us-central1-a.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAm9FDUrL2iGDsEFYntjLAFrZEoENgEYjHvPvM14acFCZ3Z",
-        "/dns4/delivery-01.ac-cn-hongkong-c.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmGrh92YTu2UpCHeY8tWAfUhwCkzt48zcX2jjrimQrbEbq",
-        "/dns4/delivery-02.ac-cn-hongkong-c.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAm4e3iRT5XumvXDGy2Xa2XybTJsLtqkTiEQacjs2zq661K"
-    ]
+    // Store nodes of the network the node is on; none while that is not known,
+    // or when it is a network without known ones.
+    readonly property var storePeers: Catalog.storeNodes(deliveryNetwork)
 
     Settings {
         id: saved
@@ -1496,8 +1496,12 @@ Item {
         var left = events.length
         var anyOk = false
         for (i = 0; i < events.length; i++) {
-            call("delivery_module", "send", [lib.catalogTopic, Catalog.retractDocument(events[i])], function (sent) {
-                if (sent && sent.ok) anyOk = true
+            const text = Catalog.retractDocument(events[i])
+            call("delivery_module", "send", [lib.catalogTopic, text], function (sent) {
+                if (sent && sent.ok) {
+                    anyOk = true
+                    keepSent(sent.value, lib.catalogTopic, text)
+                }
                 if (--left === 0 && typeof done === "function") done(anyOk)
             }, Math.max(200, Math.min(15000, lib.shareTimeoutMs)))
         }
@@ -1976,7 +1980,7 @@ Item {
     function deliveryWentDown() {
         if (deliveryState !== "down")
             deliveryState = "down"
-        cachedStoreAddr = storePeers[0]
+        cachedStoreAddr = storePeers[0] || ""
         failedStoreAddrs = ({})
         scheduleReconnect()
     }
@@ -2020,7 +2024,7 @@ Item {
         if (manual) {
             historyBackoffStep = 0
             failedStoreAddrs = ({})
-            cachedStoreAddr = storePeers[0]
+            cachedStoreAddr = storePeers[0] || ""
         }
         stampLog(manual ? "Retry." : "Reconnecting.")
         historyStoreBusy = false
@@ -3542,7 +3546,7 @@ Item {
         var i
         for (i = 0; i < raw.length; i++) {
             var a = String(raw[i] || "")
-            if (a && a.indexOf("logos.dev") >= 0)
+            if (a && deliveryNetwork && a.indexOf("." + deliveryNetwork + ".") >= 0)
                 logos.push(a)
         }
         if (logos.length)
@@ -3565,7 +3569,7 @@ Item {
         addr = String(addr || "")
         if (!addr) {
             if (!cachedStoreAddr)
-                cachedStoreAddr = storePeers[0]
+                cachedStoreAddr = storePeers[0] || ""
             return
         }
         var next = {}
@@ -3574,28 +3578,59 @@ Item {
             next[k] = failedStoreAddrs[k]
         next[addr] = true
         failedStoreAddrs = next
-        cachedStoreAddr = unusedStoreAddr() || storePeers[0]
+        cachedStoreAddr = unusedStoreAddr() || storePeers[0] || ""
     }
 
     function storePeerForQuery() {
-        // Never empty. One Store for the catalog history, not per book.
-        // Prefer a logos.dev addr that has not failed to dial.
+        // Empty only for a network without known Store nodes. One Store for the catalog history, not per book.
+        // Prefer an addr that has not failed to dial.
         var pick = unusedStoreAddr()
         if (pick)
             return pick
         var a = String(cachedStoreAddr || "")
         if (a)
             return a
-        return storePeers[0]
+        return storePeers[0] || ""
+    }
+
+    // Which network the node is on: its own ID says. A node made just now is on
+    // the network asked for; one that another app made has to be asked first.
+    function readNetwork(gen) {
+        call("delivery_module", "getNodeInfo", ["ENR"], function (enr) {
+            if (gen !== deliveryStartGen) return
+            var network = Catalog.enrNetwork(unwrapValue(enr && enr.value))
+            if (!network && !deliveryNetwork) {
+                if (++networkTries === 6) stampLog("Delivery has not said which network it is on. Asking on.")
+                afterMs(networkTries < 6 ? networkRetryMs : 5 * networkRetryMs,
+                        function () { if (gen === lib.deliveryStartGen) lib.readNetwork(gen) })
+                return
+            }
+            if (network && network !== deliveryNetwork) {
+                deliveryNetwork = network
+                failedStoreAddrs = ({})
+                cachedStoreAddr = storePeers[0] || ""
+            }
+            stampLog("Network: " + deliveryNetwork + ".")
+            if (onOtherNetwork)
+                stampLog("The Shelf's own network is " + homeNetwork + ". Another app started Delivery on " + deliveryNetwork
+                    + ". To change it, quit Basecamp and open Parallel Shelf first.")
+            startStoreWhenReady()
+            ledger.sendWaiting()
+            gallery.sendWaiting()
+            scores.sendWaiting()
+            likes.sendWaiting()
+        })
     }
 
     function inspectDeliveryNode(reused) {
         deliveryNodeReused = !!reused
         stampLog(reused
             ? "Delivery was already running on this machine."
-            : "Starting Delivery with the logos.dev preset.")
-        if (!reused)
-            deliveryNetwork = "logos.dev"
+            : "Starting Delivery with the " + homeNetwork + " preset.")
+        deliveryNetwork = reused ? "" : homeNetwork
+        cachedStoreAddr = storePeers[0] || ""
+        networkTries = 0
+        readNetwork(deliveryStartGen)
         pollConnection()
         if (!connectionPoll.running)
             connectionPoll.start()
@@ -3615,13 +3650,7 @@ Item {
                         stampLog("Using " + addrs.length + " Store node"
                             + (addrs.length === 1 ? "" : "s") + " from this node.")
                     else
-                        stampLog("This node did not list Store nodes. Using the logos.dev list ("
-                            + storePeers.length + ").")
-                    call("delivery_module", "getNodeInfo", ["ENR"], function (enr) {
-                        deliveryNetwork = Catalog.enrNetwork(unwrapValue(enr && enr.value))
-                            || deliveryNetwork || "unknown"
-                        stampLog("Network: " + deliveryNetwork + ".")
-                    })
+                        stampLog("This node did not list Store nodes. Using the known ones of its network.")
                 })
             })
         })
@@ -3632,7 +3661,7 @@ Item {
             return
         if (historyStoreStarted)
             return
-        if (!deliveryConnected)
+        if (!deliveryConnected || !deliveryNetwork)
             return
         historyWaitingConnected = false
         connectedGiveUp.stop()
@@ -3649,7 +3678,7 @@ Item {
     }
 
     function onConnectedGiveUp() {
-        if (historyStoreStarted)
+        if (historyStoreStarted || !deliveryNetwork)
             return
         stampLog("Still not Connected after 2 minutes ("
             + (deliveryConnection || "unknown") + "). Asking Store anyway.")
@@ -3665,6 +3694,8 @@ Item {
     }
 
     function scheduleStoreRetry() {
+        // Asking over and over does not bring the Shelf's readers to another network.
+        if (onOtherNetwork) return
         if (deliveryState === "running" && deliveryConnected) {
             if (storeRetrySoon.running) return
             stampLog("Will ask Store again in " + (Math.max(2000, storeRetryMs) / 1000) + "s.")
@@ -3680,8 +3711,8 @@ Item {
     // createNode may answer "already initialized" and start() "already
     // running" or "a start is in progress". All of those mean "wait": the
     // probe below asks subscribe() until it stops saying "not started".
-    // If createNode is already initialized, inspect the live node and show
-    // its real network — do not silently continue as logos.dev.
+    // If createNode is already initialized, another app chose the network:
+    // ask the live node which one, and use the Store nodes of that one.
     function startDelivery() {
         if (deliveryState === "running") return
         deliverySubscribed = false
@@ -3691,7 +3722,7 @@ Item {
         historyWaitingConnected = false
         historyStoreStarted = false
         storeQueryPending = false
-        cachedStoreAddr = storePeers[0]
+        cachedStoreAddr = storePeers[0] || ""
         failedStoreAddrs = ({})
         deliveryConnected = false
         deliveryConnection = ""
@@ -3700,9 +3731,9 @@ Item {
         deliveryProbe.stop()
         deliveryStartPending = false
         var startGen = ++deliveryStartGen
-        stampLog("Starting Delivery (logos.dev preset).")
+        stampLog("Starting Delivery (" + homeNetwork + " preset).")
         call("delivery_module", "createNode",
-             ['{"mode":"Edge","preset":"logos.dev","messagingOverrides":{"backfillEnabled":true}}'],
+             [JSON.stringify({ mode: "Edge", preset: homeNetwork, messagingOverrides: { backfillEnabled: true } })],
              function (created) {
             if (startGen !== deliveryStartGen) return
             var reused = !!(created && (created.already
@@ -3770,6 +3801,9 @@ Item {
             // subscribe already in flight may still answer "not started".
             onDeliveryStarted()
             if (deliveryStartPending && !deliveryProbe.running) startDeliveryProbe()
+        } else if (Catalog.startInProgress(msg) || Catalog.alreadyDone(msg)) {
+            // The answer to another app's start() while the node comes up: every app hears it.
+            return
         } else {
             deliveryFailed("nodeStarted", msg || "node failed to start")
         }
@@ -3801,12 +3835,49 @@ Item {
             + (err ? (" error=" + err) : "")
         lastDeliveryError = line
         log(line)
+        if (kind === "NotPropagated") sendOnceMore(hash)
         if (hash && lastAnnounceHash && hash === lastAnnounceHash
                 && (lastAnnounceCid || hasAnnounceWorks)) {
             if (lastAnnounceCid) unannounced = lastAnnounceCid
             announcePending = true
             scheduleAnnounceRetry()
         }
+    }
+
+    // Delivery says "sent" at once, and about 15 seconds later that a message
+    // went nowhere. That is how every message ends on logos.test in the first
+    // minutes of a new install, before its node has an RLN membership. The book
+    // list is sent again by announce(); what is sent only once is kept here.
+    property var sentOnce: []               // { hash, topic, text, wanted, tries }, the latest 60
+    property var sendAgainMs: [30000, 60000, 120000, 240000, 480000]
+
+    // wanted(), if given, says whether it is still to go out by then.
+    function keepSent(value, topic, text, wanted, tries) {
+        var hash = extractMessageHash(value)
+        if (hash) sentOnce = sentOnce.concat([{ hash: hash, topic: topic, text: text, wanted: wanted, tries: tries || 0 }]).slice(-60)
+        return hash
+    }
+
+    function sendOnceMore(hash) {
+        var m = hash ? sentOnce.find(function (o) { return o.hash === hash }) : null
+        if (!m) return
+        sentOnce = sentOnce.filter(function (o) { return o !== m })
+        sendLater(m)
+    }
+
+    function sendLater(m) {
+        if (onOtherNetwork || m.tries >= sendAgainMs.length) return
+        stampLog("A message did not get out yet. It is sent again in " + sendAgainMs[m.tries] / 1000 + "s.")
+        afterMs(sendAgainMs[m.tries], function () { lib.sendKept(m) })
+    }
+
+    function sendKept(m) {
+        if (m.wanted && !m.wanted()) return
+        call("delivery_module", "send", [m.topic, m.text], function (sent) {
+            if (!sent.ok) return sendLater({ topic: m.topic, text: m.text, wanted: m.wanted, tries: m.tries + 1 })
+            var hash = keepSent(sent.value, m.topic, m.text, m.wanted, m.tries + 1)
+            if (hash) rememberSeenMessage(hash)
+        }, 20000)
     }
 
     function onDeliveryStarted() {
@@ -3929,9 +4000,9 @@ Item {
             return
         }
         storeRetrySoon.stop()
-        var peer = storePeerForQuery() || storePeers[0]
+        var peer = storePeerForQuery()
         if (!peer) {
-            stampLog("Could not ask Store: no Store address.")
+            stampLog("Could not ask Store: no Store node is known for " + (deliveryNetwork || "this network") + ".")
             scheduleStoreRetry()
             return
         }
@@ -3959,14 +4030,14 @@ Item {
                 if (isPeerDialFail(err) || isPeerAddrParseFail(err)) {
                     markStoreFail(peer)
                     if (unusedStoreAddr()) {
-                        stampLog("That Store could not be reached. Asking another logos.dev Store.")
+                        stampLog("That Store could not be reached. Asking another " + deliveryNetwork + " Store.")
                         storeQueryPending = false
                         afterMs(400, function () { lib.readHistory() })
                         return
                     }
-                    stampLog("Every logos.dev Store failed to dial. Will retry.")
+                    stampLog("Every " + deliveryNetwork + " Store failed to dial." + (onOtherNetwork ? "" : " Will retry."))
                     failedStoreAddrs = ({})
-                    cachedStoreAddr = storePeers[0]
+                    cachedStoreAddr = storePeers[0] || ""
                     scheduleStoreRetry()
                     return
                 }
@@ -4063,9 +4134,9 @@ Item {
     }
 
     function scheduleAnnounceRetry() {
-        if (deliveryState !== "running") return
+        if (deliveryState !== "running" || onOtherNetwork) return
         var steps = (announceBackoffMs && announceBackoffMs.length)
-            ? announceBackoffMs : [5000, 30000, 120000, 600000]
+            ? announceBackoffMs : [5000]
         var idx = Math.min(Math.max(0, announceBackoffStep), steps.length - 1)
         var delay = Math.max(10, Number(steps[idx]) || 5000)
         announceBackoffStep = Math.min(announceBackoffStep + 1, steps.length - 1)

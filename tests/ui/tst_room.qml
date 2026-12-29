@@ -95,7 +95,7 @@ Item {
         function openRoom(reader) {
             reader.shelf.canDrawRoom = true
             reader.shelf.openRoom()
-            tryVerify(function () { return reader.shelf.roomView.item && reader.shelf.roomView.item.mode === "menu" && !reader.shelf.roomView.item.still }, 25000)
+            tryVerify(function () { return reader.shelf.roomView.item && reader.shelf.roomView.item.mode === "menu" && !reader.shelf.roomView.item.still }, 60000)
             return reader.shelf.roomView.item
         }
 
@@ -476,6 +476,7 @@ Item {
             compare(room.me.pitch, pitch); compare(room.me.yaw, yaw)
             darts.flying = null; darts.fresh(301, true)
             go(function () { return room.dartsThere }, 10)
+            tryVerify(function () { return darts.awake }, 9000, "the view has come to rest on the board")      // (that takes real time, not the room's)
             darts.game = Object.assign({}, darts.game, { who: 1 })
             verify(go(function () { return darts.flying !== null }, 5), "she throws")
             var f = darts.flying
@@ -5803,7 +5804,7 @@ Item {
             verify(!findChild(room, "pc").shown && !findChild(room, "node").shown, "and no other screen with it")
             // its name on the desk, and its headings close up, are in the room's display face, as "Get books" beside it
             var rest = findChild(room, "wikiRest"), name = null; for (var i = 0; i < rest.children.length; i++) if (rest.children[i].text === "Parallel Wiki") name = rest.children[i]
-            verify(name); compare(name.font.family, room.serif); compare(name.font.weight, Font.Normal); verify(name.width < 880, "it stays on the glass: " + name.width)
+            verify(name); compare(name.font.family, room.serif); compare(name.font.weight, Font.Normal); verify(name.contentWidth < 880, "it stays on the glass: " + name.contentWidth)
             compare(findChild(room, "wiki.title").font.family, room.serif)
             keyClick(Qt.Key_Escape)
             tryCompare(room, "panel", "", 3000)

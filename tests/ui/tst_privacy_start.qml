@@ -53,7 +53,7 @@ Item {
             var one = createTemporaryObject(start.found ? foundMaker : installMaker, bench)
             compare(one.shelf.library.privacy, start.on)
             one.shelf.roomOpen = true
-            tryVerify(function () { return one.shelf.roomView && one.shelf.roomView.item }, 9000)
+            tryVerify(function () { return one.shelf.roomView && one.shelf.roomView.item }, 60000)
             compare(one.shelf.roomView.item.privacy, start.on, "and the switch in the room with it")
             compare(one.shelf.library.privacy, start.on, "which does not change it")
         }

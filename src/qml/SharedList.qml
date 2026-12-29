@@ -24,6 +24,7 @@ QtObject {
     property bool historyBusy: false
     property double historyAt: 0
     property var sending: []        // ids on their way out: never sent twice at once
+    property var doneTexts: ({})    // id -> its takedown, as sent
     property int sendFails: 0
     property string spareSecret: "" // for the next entry, from the core's secure random source
     property bool askingSecret: false
@@ -130,9 +131,12 @@ QtObject {
     }
 
     function sendWaiting() {
-        if (!listening || !library) return
+        // On another network than the Shelf's own they would reach none of its
+        // readers and count as sent: they wait for the next start.
+        if (!listening || !library || !library.deliveryNetwork || library.onOtherNetwork) return
         takenDown.forEach(function (t) {
-            send(t.id, doneDocument(t.id, t.secret), function () {
+            doneTexts[t.id] = doneDocument(t.id, t.secret)
+            send(t.id, doneTexts[t.id], function () {
                 shared.saveTakenDown(shared.takenDown.filter(function (o) { return o.id !== t.id }))
             })
         })
@@ -160,7 +164,10 @@ QtObject {
                 return
             }
             shared.sendFails = 0
-            var hash = shared.library.extractMessageHash(sent.value)
+            // (Sent again if it got nowhere; but an entry taken down meanwhile must not come after its takedown.)
+            var hash = shared.library.keepSent(sent.value, shared.topic, text, function () {
+                return !!shared.find(id) || text === shared.doneTexts[id]
+            })
             if (hash) shared.library.rememberSeenMessage(hash)
             done()
         }, 20000)

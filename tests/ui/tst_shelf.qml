@@ -2370,14 +2370,14 @@ Item {
             var seen = ({})
             for (i = 0; i < peers.length; i++) {
                 verify(String(peers[i]).length > 0, "storeQuery never sends empty peer")
-                verify(String(peers[i]).indexOf("logos.dev") >= 0, "storeQuery uses a logos.dev Store")
+                verify(String(peers[i]).indexOf("logos.test") >= 0, "storeQuery uses a logos.test Store")
                 seen[peers[i]] = true
             }
             compare(Object.keys(seen).length, 1, "one cached Store multiaddr, not a six-peer walk")
-            compare(String(late.shelf.library.cachedStoreAddr).indexOf("delivery-01.do-ams3.logos.dev") >= 0, true)
+            compare(String(late.shelf.library.cachedStoreAddr).indexOf("node-01.do-ams3.logos.test") >= 0, true)
         }
 
-        function test_store_asks_another_logos_dev_peer_when_ams_cannot_dial() {
+        function test_store_asks_another_logos_test_peer_when_ams_cannot_dial() {
             var ana = install()
             running(ana)
             share(ana, "Early Book", "Ana", file("early.txt", "early"))
@@ -2385,19 +2385,19 @@ Item {
 
             forget()
             network.storeQueryPeers = []
-            network.storeDialFail = "delivery-01.do-ams3.logos.dev"
+            network.storeDialFail = "node-01.do-ams3.logos.test"
             var late = install()
             running(late)
             tryVerify(function () {
                 var peers = network.storeQueryPeers || []
                 var i
                 for (i = 0; i < peers.length; i++) {
-                    if (String(peers[i]).indexOf("delivery-01.do-ams3") < 0
-                            && String(peers[i]).indexOf("logos.dev") >= 0)
+                    if (String(peers[i]).indexOf("node-01.do-ams3") < 0
+                            && String(peers[i]).indexOf("logos.test") >= 0)
                         return true
                 }
                 return false
-            }, 5000, "asked another logos.dev Store after AMS dial fail")
+            }, 5000, "asked another logos.test Store after AMS dial fail")
             has(late, 1)
             compare(titles(late), ["Early Book"])
             var peers = network.storeQueryPeers || []
@@ -2408,24 +2408,24 @@ Item {
             var sawOther = false
             for (i = 0; i < peers.length; i++) {
                 verify(String(peers[i]).length > 0, "storeQuery never sends empty peer")
-                verify(String(peers[i]).indexOf("logos.dev") >= 0, "storeQuery uses a logos.dev Store")
+                verify(String(peers[i]).indexOf("logos.test") >= 0, "storeQuery uses a logos.test Store")
                 seen[peers[i]] = true
-                if (String(peers[i]).indexOf("delivery-01.do-ams3") >= 0)
+                if (String(peers[i]).indexOf("node-01.do-ams3") >= 0)
                     sawAms = true
                 else
                     sawOther = true
             }
             verify(sawAms, "tried the pinned AMS Store first")
-            verify(sawOther, "fell back to another logos.dev Store")
+            verify(sawOther, "fell back to another logos.test Store")
             verify(Object.keys(seen).length >= 2, "did not keep asking only AMS")
-            compare(String(late.shelf.library.cachedStoreAddr).indexOf("delivery-01.do-ams3.logos.dev") >= 0, false)
-            compare(String(late.shelf.library.cachedStoreAddr).indexOf("logos.dev") >= 0, true)
+            compare(String(late.shelf.library.cachedStoreAddr).indexOf("node-01.do-ams3.logos.test") >= 0, false)
+            compare(String(late.shelf.library.cachedStoreAddr).indexOf("logos.test") >= 0, true)
         }
 
         function test_empty_parallel_shows_retry_when_every_store_fails_to_dial() {
             forget()
             network.storeQueryPeers = []
-            network.storeDialFail = "logos.dev"
+            network.storeDialFail = "logos.test"
             var late = install()
             running(late)
             tryVerify(function () {

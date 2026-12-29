@@ -78,6 +78,10 @@ Item {
     property bool resultBeforeAnswer: false   // events overtake the answer to the call
     property string connectionStatus: "Connected"   // getConnectionStatus answer once Delivery runs
     property string nodeEnr: ""                       // getNodeInfo "ENR"
+    property bool nodeMadeByAnother: false            // another app made the node: createNode says so
+    property var createNodeArgs: []
+    property bool sendsLost: false                    // sends are taken and go nowhere, as with no RLN membership
+    property int lostSends: 0
     property bool base64Messages: false       // message bodies arrive base64 encoded
     property bool uploadEvents: true          // Basecamp 0.3 sometimes drops these
     property bool downloadEvents: true        // one Basecamp build dropped Storage done events
@@ -1605,6 +1609,8 @@ Item {
                 network.mistake("createNode needs JSON, got " + args[0])
                 return failed("bad config")
             }
+            createNodeArgs = createNodeArgs.concat([JSON.parse(args[0])])
+            if (nodeMadeByAnother) return failed("Context already initialized")
             return ok()
         }
         if (method === "start") {
@@ -1642,6 +1648,11 @@ Item {
         if (method === "send") {
             if (wrong(method, args, ["string", "string"])) return failed("bad arguments")
             if (fake.sendFails) return failed("not connected")
+            if (sendsLost) {
+                var lost = "0xlost" + (++lostSends)
+                events.push(function () { emit("delivery_module", "messageError", [lost, "NotPropagated", "Unable to send within the delivery window"]) })
+                return ok(lost)
+            }
             var msgHash = network.send(fake, args[0], args[1])
             return ok(msgHash || "")
         }

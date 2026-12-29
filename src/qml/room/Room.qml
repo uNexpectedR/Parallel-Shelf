@@ -204,6 +204,7 @@ Item {
         if (!live || typeof shelf.retryShelf !== "function") return
         shelf.retryShelf(); say("Reconnecting to Logos Storage and Logos Messaging…", true); retryLook.restart()
     }
+    readonly property string networkSays: !lib || !lib.deliveryNetwork ? "not known yet" : lib.deliveryNetwork + (lib.onOtherNetwork ? "  ·  not the Shelf's own" : "")
     Timer { id: retryLook; interval: 9000; onTriggered: root.say(root.needsRetry ? "Still not connected. The Shelf log at the System computer says why."
         : root.lib && root.lib.storageState === "running" && root.lib.deliveryState === "running" && String(root.lib.deliveryConnection) === "Connected" ? "Connected."
         : "Still starting. The Shelf log at the System computer shows how far it is.", true) }
@@ -3576,7 +3577,7 @@ Item {
             x: 2048; width: 1024; height: 768; clip: true
             Rectangle { anchors.fill: parent; color: root.ink }
             Image { source: root.drawing ? "tex/lambda.png" : ""; anchors.horizontalCenter: parent.horizontalCenter; y: 66; height: 470; fillMode: Image.PreserveAspectFit; mipmap: true; smooth: true; onStatusChanged: tubesSrc.scheduleUpdate() }
-            Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; anchors.baseline: parent.top; anchors.baselineOffset: 706; text: Lang.t("Parallel Wiki"); font.family: root.serif; font.pixelSize: 160; font.letterSpacing: -3; color: root.paper }
+            Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; anchors.baseline: parent.top; anchors.baselineOffset: 706; width: 872; horizontalAlignment: Text.AlignHCenter; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 80; text: Lang.t("Parallel Wiki"); font.family: root.serif; font.pixelSize: 160; font.letterSpacing: -3; color: root.paper }          // (as wide as the glass, whatever face there is)
         }
     }
     ShaderEffectSource { id: tubesSrc; sourceItem: tubes; textureSize: Qt.size(3072, 768); mipmap: true; live: false; visible: false }
@@ -5503,16 +5504,19 @@ Item {
         Row {
             id: tourRow
             anchors.centerIn: parent; spacing: 12
-            Display { anchors.verticalCenter: parent.verticalCenter; wrapMode: Text.NoWrap; size: 22; text: Lang.t("Tour with Bagira") }
-            Key { anchors.verticalCenter: parent.verticalCenter; size: 12; visible: root.tourSwitch !== "" && !root.tourHand; cap: "E"; lit: true }      // (she waits for it: the one key to press)
-            Label { anchors.verticalCenter: parent.verticalCenter; visible: root.tourSwitch !== "" && !root.tourHand; text: Lang.t(root.tourSwitch === "party" ? "Turn the party off" : "Turn privacy on") }
-            Key { anchors.verticalCenter: parent.verticalCenter; size: 12; visible: root.guided && root.tourStage === "talk"; cap: "Space" }
-            Label { anchors.verticalCenter: parent.verticalCenter; visible: root.guided && root.tourStage === "talk"; text: Lang.t("Next") }
-            readonly property bool tight: root.width < (Lang.serbian ? 760 : 680)          // (no room for all of it: the line at the foot names the walking keys too)
-            Key { anchors.verticalCenter: parent.verticalCenter; size: 12; visible: root.guided && !tourRow.tight; cap: "W A S D" }
-            Label { anchors.verticalCenter: parent.verticalCenter; visible: root.guided && !tourRow.tight; text: Lang.t("Walk on your own") }
-            Key { anchors.verticalCenter: parent.verticalCenter; size: 12; cap: "T" }
-            Label { anchors.verticalCenter: parent.verticalCenter; text: Lang.t("End the tour") }                     // (the name T has wherever it ends her tour)
+            Display { id: tourName; anchors.verticalCenter: parent.verticalCenter; wrapMode: Text.NoWrap; size: 22; text: Lang.t("Tour with Bagira") }
+            Key { id: tourAskKey; anchors.verticalCenter: parent.verticalCenter; size: 12; visible: root.tourSwitch !== "" && !root.tourHand; cap: "E"; lit: true }      // (she waits for it: the one key to press)
+            Label { id: tourAsk; anchors.verticalCenter: parent.verticalCenter; visible: root.tourSwitch !== "" && !root.tourHand; text: Lang.t(root.tourSwitch === "party" ? "Turn the party off" : "Turn privacy on") }
+            Key { id: tourNextKey; anchors.verticalCenter: parent.verticalCenter; size: 12; visible: root.guided && root.tourStage === "talk"; cap: "Space" }
+            Label { id: tourNext; anchors.verticalCenter: parent.verticalCenter; visible: root.guided && root.tourStage === "talk"; text: Lang.t("Next") }
+            // (no room for all of it: the line at the foot names the walking keys too)
+            readonly property real whole: 28 + tourName.width + 24 + tourEndKey.width + tourEnd.width + 24 + tourWalkKey.width + tourWalk.width
+                + (root.tourSwitch !== "" && !root.tourHand ? 24 + tourAskKey.width + tourAsk.width : 0) + (root.guided && root.tourStage === "talk" ? 24 + tourNextKey.width + tourNext.width : 0)
+            readonly property bool tight: root.width < whole + 4
+            Key { id: tourWalkKey; anchors.verticalCenter: parent.verticalCenter; size: 12; visible: root.guided && !tourRow.tight; cap: "W A S D" }
+            Label { id: tourWalk; anchors.verticalCenter: parent.verticalCenter; visible: root.guided && !tourRow.tight; text: Lang.t("Walk on your own") }
+            Key { id: tourEndKey; anchors.verticalCenter: parent.verticalCenter; size: 12; cap: "T" }
+            Label { id: tourEnd; anchors.verticalCenter: parent.verticalCenter; text: Lang.t("End the tour") }                     // (the name T has wherever it ends her tour)
         }
     }
     // status line: where you are, like a prompt; on the right, the keys
@@ -5792,7 +5796,7 @@ Item {
                ["Privacy Switch", root.switchSays, root.privacy]]
             : !root.lib ? [] : [["Logos Storage", root.stateWord(root.lib.storageState), root.lib.storageState === "running"],
                ["Logos Messaging", root.stateWord(root.lib.deliveryState) + (root.lib.deliveryConnection ? "  ·  " + root.peersWord(root.lib.deliveryConnection) : ""), root.lib.deliveryState === "running"],
-               ["Network", root.lib.deliveryNetwork || "not known yet", !!root.lib.deliveryNetwork],
+               ["Network", root.networkSays, !!root.lib.deliveryNetwork && !root.lib.onOtherNetwork],
                ["Requests", root.ledger ? (root.ledger.listening ? "listening" : "not listening yet") : "not in this version", !!root.ledger && root.ledger.listening],
                ["Privacy Switch", root.switchSays, root.privacy]]
         // each way: what it is, the stations a book passes on its way here, what leaves this machine for it
@@ -6098,7 +6102,9 @@ Item {
         readonly property int pages: Math.max(1, Math.ceil(root.requests.length / perPage))
         readonly property int page: Math.max(0, Math.min(root.requestPage, pages - 1))
         anchors.centerIn: parent
-        anchors.verticalCenterOffset: Math.max(-6, Math.min(46 - (root.height - height * scale) / 2, (root.height - height * scale) / 2 - 8))          // (below the top line where the window is low)
+        readonly property real over: (root.height - height * scale) / 2          // above it and below it, when it hangs in the middle
+        anchors.verticalCenterOffset: over >= 47 ? Math.max(-6, 50 - over)       // (between the top line, to 50, and the status line, from height - 44, where it fits there)
+            : Math.max(-6, Math.min(46 - over, over - 8))                        // (below the top line where the window is low)
         width: wide ? 36 + 300 + 40 + cols * cellW - 14 + 2 * corkPad + 36 : Math.min(36 + cols * cellW - 14 + 2 * corkPad + 36, root.width - 40)      // (the last note has no gap after it: both margins are 36)
         scale: Math.min(1, (root.height - 16) / height)        // never taller than the window
         height: wide ? Math.max(36 + writing.height + (roomy ? 14 + smallPrint.height + 30 : 36), corkFoot + (roomy ? 0 : smallPrint.height + 12)) : corkFoot + smallPrint.height + 20
@@ -8139,7 +8145,7 @@ Item {
         height: 20
         Rectangle { visible: hers.visible; y: 7; width: 7; height: 7; color: root.signal }
         Label { id: hersWho; visible: hers.visible; x: 15; anchors.baseline: hers.baseline; text: Lang.t("BAGIRA"); font.pixelSize: 11; font.letterSpacing: 1.6; color: root.signal }
-        Text { id: hers; visible: text !== ""; x: hersWho.width + 27; width: parent.width - x; textFormat: Text.PlainText; elide: Text.ElideRight; font.family: root.serif; font.pixelSize: 17; color: root.paper }
+        Text { id: hers; visible: text !== ""; x: hersWho.width + 27; width: parent.width - x; textFormat: Text.PlainText; elide: Text.ElideRight; font.family: root.serif; font.pixelSize: 17; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 11; color: root.paper }          // (a long line in a narrow window: smaller, not cut)
     }
     // Under the hoop: the points, what Bagira says, and what to do.
     Rectangle {
@@ -8189,7 +8195,7 @@ Item {
         readonly property bool tight: root.height < 660             // (no line to spare: Bagira's words take the place of the other while she talks)
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom; anchors.bottomMargin: 40          // (the line at the foot of the window says what has come meanwhile)
-        width: Math.min(920, root.width - 32); height: dartsWords.y + dartsWords.height + (low ? 12 : 16)
+        width: Math.min(Math.max(920, Math.ceil(dartsLeft.width + 24 + dartsPick.width) + 40), root.width - 32); height: dartsWords.y + dartsWords.height + (low ? 12 : 16)         // (920, or what one line of the score and the buttons takes)
         color: root.card; border.color: root.rule
         opacity: shown ? 1 : 0; visible: opacity > 0.01; enabled: shown
         Behavior on opacity { NumberAnimation { duration: dartsCard.shown ? 380 : 180; easing.type: Easing.OutCubic } }
@@ -8453,10 +8459,10 @@ Item {
                 x: dash.width + 40; width: dash.width; topPadding: 6
                 Label { text: Lang.t("What it is connected to"); color: root.grey; size: 11; bottomPadding: 10 }
                 Repeater {
-                    model: !root.live ? [["Logos Storage", "running", true], ["Logos Messaging", "running  ·  Connected", true], ["Network", "logos.dev", true], ["Privacy Switch", root.switchSays, root.privacy]]
+                    model: !root.live ? [["Logos Storage", "running", true], ["Logos Messaging", "running  ·  Connected", true], ["Network", "logos.test", true], ["Privacy Switch", root.switchSays, root.privacy]]
                         : !root.lib ? [] : [["Logos Storage", root.stateWord(root.lib.storageState), root.lib.storageState === "running"],
                            ["Logos Messaging", root.stateWord(root.lib.deliveryState) + (root.lib.deliveryConnection ? "  ·  " + root.peersWord(root.lib.deliveryConnection) : ""), root.lib.deliveryState === "running"],
-                           ["Network", root.lib.deliveryNetwork || "not known yet", !!root.lib.deliveryNetwork],
+                           ["Network", root.networkSays, !!root.lib.deliveryNetwork && !root.lib.onOtherNetwork],
                            ["Delivery node", root.lib.deliveryVersion || "not known yet", !!root.lib.deliveryVersion],
                            ["Its Peer ID", root.shortId(root.lib.deliveryPeerId) || "not known yet", !!root.lib.deliveryPeerId],
                            ["Requests", root.ledger ? (root.ledger.listening ? "listening" : "not listening yet") : "not in this version", !!root.ledger && root.ledger.listening],

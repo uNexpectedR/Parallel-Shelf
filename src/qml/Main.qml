@@ -135,13 +135,13 @@ Item {
     property double dashClickReadyAt: 0
 
     // The room (room/Room.qml) is the app: the Shelf opens in it, and everything
-    // else opens inside it. The two bookcases, the first shape of this app, stand
-    // in where the room cannot be drawn: it needs a graphics card. startInRoom
-    // false starts on them, as the app's own tests expect.
+    // else opens inside it. Where there is no graphics card it stays a picture
+    // (Static view). The two bookcases, the first shape of this app, are
+    // never shown to a reader: startInRoom false starts on them, for the app's
+    // own tests.
     property bool startInRoom: true
     property bool roomOpen: startInRoom
     property bool canDrawRoom: GraphicsInfo.api !== GraphicsInfo.Software
-    onCanDrawRoomChanged: if (!canDrawRoom) roomOpen = false
     property alias roomView: room3d
     function openRoom() { root.notice = ""; root.roomOpen = true }
     // Closing the reader or a dialog hands the keys back to this screen: pass
@@ -3176,14 +3176,23 @@ Item {
         }
     }
 
-    // Until the room is there: its ground, and the name.
+    // Until the room is there: its ground, and the name. If its file cannot be read, what to do about it.
     Rectangle {
         objectName: "shelf.roomComing"
         anchors.fill: parent
-        visible: room3d.active && room3d.status === Loader.Loading
+        visible: room3d.active && (room3d.status === Loader.Loading || failed)
+        readonly property bool failed: room3d.status === Loader.Error
         color: "#152521"
-        Text { anchors.centerIn: parent; text: "Parallel Shelf"; color: "#F5F5EF"; font.family: "Georgia"; font.pixelSize: 30 }
         MouseArea { anchors.fill: parent }
+        Text { id: comingName; anchors.centerIn: parent; text: "Parallel Shelf"; color: "#F5F5EF"; font.family: "Georgia"; font.pixelSize: 30 }
+        Column {
+            visible: parent.failed
+            anchors.horizontalCenter: parent.horizontalCenter; anchors.top: comingName.bottom; anchors.topMargin: 20; spacing: 18
+            Text { width: Math.min(440, root.width - 40); wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; color: "#B8BDB8"; font.family: "Public Sans"; font.pixelSize: 15
+                   text: Lang.t("Parallel Shelf could not open. A file is missing or damaged. Your books are safe. Try again, or install it anew in Basecamp.") }
+            ShelfButton { objectName: "shelf.roomAgain"; anchors.horizontalCenter: parent.horizontalCenter; pal: root.readerPal; primary: true; text: Lang.t("Try again")
+                          onClicked: { root.roomOpen = false; Qt.callLater(function () { root.roomOpen = true }) } }
+        }
     }
 
     // Dims the shelf behind a panel. A click outside the panel closes it.

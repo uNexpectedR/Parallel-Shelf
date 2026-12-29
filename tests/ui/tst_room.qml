@@ -161,17 +161,17 @@ Item {
             compare(room.panel, "")
         }
 
-        // Without a graphics card the room would be a black screen.
-        function test_no_graphics_card_opens_the_bookcases() {
-            failOnWarning(/invalid context/)        // (nothing of the room may come due once the room has gone)
-            var shelf = install().shelf
-            openRoom({ shelf: shelf })
-            shelf.canDrawRoom = false
-            compare(shelf.roomOpen, false)
-            verify(find(shelf, "readingRoom").visible)
-            shelf.shownMine = books(5)
-            compare(find(shelf, "leftCase").works.length, 5)
-            verify(!find(shelf, "shelf.roomToggle").visible)
+        // A room whose file cannot be read says so and can be asked for again. The bookcases never stand in for it.
+        function test_a_room_that_cannot_be_read_says_so() {
+            var shelf = install().shelf, room = shelf.roomView, source = room.source
+            ignoreWarning(/no-such-room/)
+            room.source = "room/no-such-room.qml"
+            shelf.openRoom()
+            tryCompare(room, "status", Loader.Error, 5000)
+            compare(shelf.roomOpen, true); verify(!find(shelf, "readingRoom").visible)
+            var again = find(shelf, "shelf.roomAgain"); verify(again.visible && find(shelf, "shelf.roomComing").visible)
+            room.source = source; again.clicked()
+            tryVerify(function () { return room.item }, 25000); verify(!again.visible)
         }
 
         function test_a_coming_book_does_not_rebuild_the_list() {

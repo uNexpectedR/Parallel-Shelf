@@ -1496,6 +1496,7 @@ Item {
     }
     function go(name) {
         if (still && name === "roam" && inWindow) { outside.open(); return }
+        if (still && name === "roam" && cardless()) { wantRoom(name); return }
         if (still && name === "roam") { if (at !== "door" || panel) go("door"); wantRoom("roam"); return }        // (from a page: that closes first, as the room does not come while one is open)
         if (name === "roam") {
             const back = mode === "menu" && at === "door" ? leftAt : null
@@ -3281,6 +3282,7 @@ Item {
     // a card or screen open, means "let me walk": the card closes, you stand up if you sat, and you walk on.
     property real walkHold: 0
     function walkOff() {
+        if (cardless()) return
         if (mode !== "roam") setMode("roam")
         panel = ""
         if (seat) standUp()
@@ -3915,10 +3917,15 @@ Item {
     property string wanted: ""           // the full room is asked for, and what then: "menu", "roam", "tour", "wool"
     property bool holding: false         // back to the picture: the room stays until that is there
     property int behind: 0               // how often the room had been drawn when its textures were in
+    // Without a graphics card (Main.qml says so) the picture is all there is: nothing brings the room, and what the Shelf kept stays
+    // as it was. That can become known only after the room has opened.
+    function cardless() { return !!shelf && shelf.canDrawRoom === false }
+    readonly property bool noCard: cardless()
+    onNoCardChanged: if (noCard) toPicture()
     readonly property bool drawing: !still || holding || viewport.opacity > 0.02 || (wanted !== "" && warm)
     // The choice the Shelf kept. It can come after the room: in Basecamp the room opens while the saved settings are still being read.
     readonly property bool fullKept: !!lib && lib.roomFull === true
-    onFullKeptChanged: if (fullKept && still && !wanted) { wanted = "menu"; behind = draws; if (opened) askWarm() }
+    onFullKeptChanged: if (fullKept && still && !wanted && !cardless()) { wanted = "menu"; behind = draws; if (opened) askWarm() }
     function stillUp() {                 // the picture is there
         if (!still || opened) return
         opened = true; fadeIn.duration = 350; fadeIn.start()
@@ -3935,6 +3942,7 @@ Item {
     }
     readonly property string readying: "The full room is getting ready. It opens by itself, and everything works from here meanwhile."
     function wantRoom(then) {
+        if (cardless()) { say("This needs a graphics card.", true); return }
         wanted = then; behind = draws
         if (!warm) { askWarm(); if (!warm) say(readying, true) }
     }
@@ -4012,10 +4020,14 @@ Item {
         outside.open()
     }
     function chooseRoom(full) {          // the switch. Walking about, a tour or the wool bring the full room too, but only for this visit
+        if (full && cardless()) { wantRoom("menu"); return }
         if (lib && lib.roomFull !== undefined) lib.roomFull = full
         if (lib && lib.roomWindow) lib.roomWindow = false
         outside.close()
         if (full) { if (still) wantRoom("menu"); return }
+        toPicture()
+    }
+    function toPicture() {
         wanted = ""
         if (still) return
         if (panel === "hoop") panel = ""
@@ -4047,7 +4059,7 @@ Item {
     // warmer(url, done): done("working"), or anything else once there is nothing to wait for. Only macOS makes the drawing wait that long.
     property var warmer: GraphicsInfo.api === GraphicsInfo.Metal ? warmth.make : null
     function askWarm() {
-        if (warm || asking) return
+        if (warm || asking || cardless()) return
         if (typeof warmer !== "function") { warm = true; return }
         asking = true; warmAlive = false
         warmer(Qt.resolvedUrl("room.frag.qsb"), function (state) { if (state === "alive") root.warmAlive = true; else if (state === "working") root.warming = !root.warm; else root.warm = true })
@@ -4395,7 +4407,7 @@ Item {
         // not move under the hand when one of them is chosen.
         Item {
             width: navRoam.width; height: navRoam.height
-            Btn { id: navRoam; objectName: "nav.roam"; visible: !door.shown && root.mode === "menu"; outlined: true; label: Lang.t("Walk around"); onClicked: root.go("roam") }
+            Btn { id: navRoam; objectName: "nav.roam"; visible: !door.shown && root.mode === "menu" && (!root.noCard || root.inWindow); outlined: true; label: Lang.t("Walk around"); onClicked: root.go("roam") }
         }
     }
 
@@ -4969,11 +4981,11 @@ Item {
             x: Math.round(bagira.wide / 2 - bagira.cheek) - width; y: tourWords.y; width: tourWords.width; height: tourWords.height
         }
         WayIn { id: wayTour; objectName: "hero.tour.way"; tapName: "hero.tour.tap"; slot: 0; stop: 0; onChosen: root.tourFromDoor()
-                words: Lang.t(bagira.tight ? "Bagira's tour" : "Tour with Bagira"); cap: "T"; small: "90 seconds"; pic: "door-compass"; hot: bagira.hot; waits: bagira.waits }
+                words: Lang.t(bagira.tight ? "Bagira's tour" : "Tour with Bagira"); cap: "T"; small: root.noCard ? "Needs a graphics card" : "90 seconds"; pic: "door-compass"; hot: bagira.hot; waits: bagira.waits }
         WayIn { id: wayWool; objectName: "hero.wool.way"; tapName: "hero.wool"; slot: 1; visible: bagira.shows(1); stop: 1; onChosen: root.woolFromDoor()
-                words: Lang.t(bagira.tight ? "Throw wool" : "Throw her the wool"); cap: "G"; small: "Until she has had enough"; pic: "wool"; rolls: true; hot: bagira.woolHot; waits: bagira.woolWaits }
+                words: Lang.t(bagira.tight ? "Throw wool" : "Throw her the wool"); cap: "G"; small: root.noCard ? "Needs a graphics card" : "Until she has had enough"; pic: "wool"; rolls: true; hot: bagira.woolHot; waits: bagira.woolWaits }
         WayIn { id: wayHoop; objectName: "hero.hoop.way"; tapName: "hero.hoop"; slot: 2; visible: bagira.shows(2); stop: 2; onChosen: root.hoopFromDoor()
-                words: Lang.t("Basketball"); cap: "B"; small: "At her hoop, first to seven"; pic: "door-ball"; rolls: true; hot: bagira.hoopHot; waits: bagira.hoopWaits }
+                words: Lang.t("Basketball"); cap: "B"; small: root.noCard ? "Needs a graphics card" : "At her hoop, first to seven"; pic: "door-ball"; rolls: true; hot: bagira.hoopHot; waits: bagira.hoopWaits }
         WayIn { id: wayDraw; objectName: "hero.draw.way"; tapName: "hero.draw"; slot: 3; visible: bagira.shows(3); stop: 3; onChosen: root.drawFromDoor()
                 words: Lang.t("Learn to draw"); cap: "L"; small: Lessons.ALL.length + " lessons, she teaches"; pic: "door-palette"; hot: bagira.drawHot }
         MouseArea {                                                                            // a click on her is her tour, too
@@ -5135,14 +5147,14 @@ Item {
         Column {                                                             // how you go in: the words, close over the button they lead on to
             id: doorFoot
             spacing: 8
-            Label { id: doorKeys; objectName: "hero.keys"; visible: root.height >= 480                    // over the middle of the button it leads on to (a window lower than that keeps the room for the rows)
+            Label { id: doorKeys; objectName: "hero.keys"; visible: root.height >= 480 && roamBtn.shown                    // over the middle of the button it leads on to (a window lower than that keeps the room for the rows)
                     x: Math.max(0, Math.round((roamBtn.width - implicitWidth) / 2)); size: 11; color: root.signal; text: Lang.t("Use the numbers or") }
             Row {
                 id: doorButtons
                 spacing: 12
                 readonly property var others: [doorPrivacy, doorLanguage].filter((b) => b.shown)
-                readonly property real spare: Math.max(0, doorList.width - roamBtn.width - others.reduce((w, b) => w + 12 + b.fit, 0))      // (shared out, so the buttons end where the rows end)
-                Btn { id: roamBtn; objectName: "hero.roam"; big: !door.low; label: Lang.t("Walk around"); onClicked: root.go("roam")
+                readonly property real spare: Math.max(0, doorList.width - (roamBtn.shown ? roamBtn.width : -12) - others.reduce((w, b) => w + 12 + b.fit, 0))      // (shared out, so the buttons end where the rows end)
+                Btn { id: roamBtn; objectName: "hero.roam"; readonly property bool shown: !root.noCard || root.inWindow; visible: shown; big: !door.low; label: Lang.t("Walk around"); onClicked: root.go("roam")
                       // pressed, and the room is still being made ready: a light runs along the foot of the button you pressed
                       Item { id: roamWait; objectName: "hero.roam.wait"; visible: root.still && root.wanted === "roam"; x: 12; y: parent.height - 7; width: parent.width - 24; height: 3; clip: true
                           Rectangle { width: Math.round(parent.width * 0.45); height: 3
@@ -5214,7 +5226,7 @@ Item {
             Repeater {
                 id: kindList
                 property int made: 0; onItemAdded: made++
-                model: [["still", "Static view", "Picture", "pictures"], ["full", "Room view", "QML", "room"]].concat(root.lib && root.lib.canWindow === false ? [] : [["window", "3D view", "", "window"]])
+                model: [["still", "Static view", "Picture", "pictures"]].concat(root.noCard ? [] : [["full", "Room view", "QML", "room"]]).concat(root.lib && root.lib.canWindow === false ? [] : [["window", "3D view", "", "window"]])
                 Item {
                     id: kind
                     required property var modelData

@@ -95,7 +95,7 @@ Choose one on the right of the doorway, under **View**. The choice is kept.
 
 <img src="docs/shelf.png" alt="The two bookcases: Your Shelf on the left, Parallel Shelf on the right" width="560">
 
-Where the room cannot be drawn, because Basecamp has no graphics card to use, the app opens on two bookcases instead. Everything about books works there too.
+Where Basecamp has no graphics card to use, the app stays in the still picture (**Static view**). Everything about books works there too; walking around, Bagira's tour, her wool and basketball need the room itself.
 
 ### Language
 

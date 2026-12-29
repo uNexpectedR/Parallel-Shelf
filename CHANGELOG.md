@@ -2,12 +2,13 @@
 
 What changed in each version of Parallel Shelf, newest first.
 
-## Not released yet
+## 0.4.4: Bagira - The Guardian of the Parallel Shelf Multiverse
 
 ### Changed
 
 - **The Shelf is on the logos.test network now, like Chat.** All apps in Basecamp share one Delivery node, and the first app opened picks its network. Until now the Shelf picked logos.dev and Chat logos.test, so whichever was opened second reached nobody. Books shared by older versions are on logos.dev: they come back as their readers update and open the Shelf.
 - **A new install needs some minutes before others see its books.** On logos.test a node has to get its (free) membership first, which took 4 to 9 minutes when we tried it. What you share meanwhile is sent again by itself.
+- **Static view where there is no graphics card.** Instead of falling back to the two bookcases, the app opens in Static view with the same places, cards and reader. Walking around and Room view are not offered, and a saved Room view setting is kept. If the room's file cannot be read, a message says so and offers to try again.
 
 ### Fixed
 

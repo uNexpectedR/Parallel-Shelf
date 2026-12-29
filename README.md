@@ -9,7 +9,7 @@ There are two shelves:
 - **Your Shelf**: books you added, and books you kept from other people.
 - **Parallel Shelf**: books other people share.
 
-> **The Shelf is moving to another network.** Versions up to 0.4.3 meet on `logos.dev`. The next version meets on `logos.test`, where Chat is too, so both work in the same Basecamp.
+> **The Shelf moved to another network.** Versions up to 0.4.3 meet on `logos.dev`. Version 0.4.4 and newer meet on `logos.test`, where Chat is too, so both work in the same Basecamp.
 >
 > - **Update when it comes out.** Older and newer versions do not see each other's new books.
 > - **Your own books stay on your computer**, and the new version shares them again by itself. Leave Basecamp open for a while after the update: a new node may need about ten minutes before others see its books.
@@ -19,8 +19,10 @@ There are two shelves:
 
 ## What's new
 
-**Bagira - The Guardian of the Parallel Shelf Multiverse**, version 0.4.3
+**Bagira - The Guardian of the Parallel Shelf Multiverse**, version 0.4.4
 
+- **One network with Chat:** Delivery now starts on `logos.test` and asks the Stores of whichever network the node is on.
+- **Static view without a graphics card:** Basecamp without a GPU now opens in Static view with the same places, cards and reader.
 - **[Bagira](#the-room):** the cat who guards the shelf. She shows you around, recommends books, plays darts and basketball with you, and teaches you to draw.
 - **[Her English voice](#the-room):** recorded lines that come with the app, the same on every computer.
 - **Look inside first:** a book from another reader shows its cover, its size and how it begins, and then you keep it or not.
